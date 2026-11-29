@@ -233,6 +233,15 @@ class MiniRecorderWindowController: NSObject {
                 }
             )
 
+            if result == .returnNotSent && !Task.isCancelled {
+                NotificationCenter.default.post(
+                    name: .recordingShowMessageRequested,
+                    object: nil,
+                    userInfo: ["message": PermissionService.shared.isAccessibilityGranted
+                        ? "Not sent. Press Return to send."
+                        : "Turn on Accessibility so Hum can press Return."]
+                )
+            }
             if result == .copiedOnly && !Task.isCancelled {
                 MiniRecorderView.logStage("clipboard_only", id: id, startedAt: pasteStarted)
                 MiniRecorderView.logStage("release_to_clipboard", id: id, startedAt: releasedAt)

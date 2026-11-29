@@ -31,6 +31,8 @@ final class SendCommandTests: XCTestCase {
         assertStrip("Please resend", "Please resend", found: false)
         assertStrip("Vi ses imorgon.", "Vi ses imorgon.", found: false)
         assertStrip("The presenter", "The presenter", found: false)
+        assertStrip("Use git-send.", "Use git-send.", found: false)
+        assertStrip("run_send", "run_send", found: false)
         assertStrip("Enter the room and sit down.", "Enter the room and sit down.", found: false)
         assertStrip("", "", found: false)
     }

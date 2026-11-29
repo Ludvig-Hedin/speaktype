@@ -54,10 +54,10 @@ enum SendCommand {
         for phrase in phrases {
             guard let range = trimmed.range(
                 of: phrase, options: [.caseInsensitive, .backwards, .anchored]) else { continue }
-            // Whole words only: "resend" or "presenter" must not count.
+            // Whole words only: "resend", "presenter" or "git-send" must not count.
             if range.lowerBound > trimmed.startIndex {
                 let before = trimmed[trimmed.index(before: range.lowerBound)]
-                if before.isLetter || before.isNumber { continue }
+                if before.isLetter || before.isNumber || "-_/@'’".contains(before) { continue }
             }
             let rest = String(trimmed[..<range.lowerBound]).trimmingTrailing(danglingSeparators)
             return (rest, true)

@@ -23,7 +23,7 @@ class ClipboardService {
     private static let restoreDelay: Duration = .milliseconds(500)
     /// Pause between ⌘V and Return so apps that paste asynchronously (Electron, web) insert
     /// the text before the Return arrives; otherwise an empty message could be sent.
-    private static let returnDelay: Duration = .milliseconds(150)
+    private static let returnDelay: Duration = .milliseconds(200)
     /// Longest wait for the target app to come forward before pasting.
     private static let activationTimeout: TimeInterval = 0.2
 
@@ -48,6 +48,9 @@ class ClipboardService {
         case cancelled
         /// Accessibility is off: the text is on the clipboard for a manual ⌘V.
         case copiedOnly
+        /// Only Return was asked for and it could not be sent safely (no Accessibility, or the
+        /// app or text field changed). Nothing was typed.
+        case returnNotSent
     }
 
     /// Copy text to the system clipboard. `transient` marks the write so clipboard managers
@@ -114,16 +117,19 @@ class ClipboardService {
 
         guard !Task.isCancelled else { return .cancelled }
         guard trusted else {
-            if !text.isEmpty { copy(text: text) }
+            if text.isEmpty { return .returnNotSent }
+            copy(text: text)
             return .copiedOnly
         }
 
         beforePaste()
         await activate(target)
         guard !Task.isCancelled else { return .cancelled }
+        // Where the keystrokes land. Return is only sent if focus is still exactly there.
+        let destination = pressReturn ? FocusSnapshot.current(expecting: target) : nil
 
         if text.isEmpty {
-            guard pressReturn else { return .cancelled }
+            guard let destination, destination.isStillFocused() else { return .returnNotSent }
             postReturn()
             afterPaste()
             return .pasted
@@ -131,11 +137,16 @@ class ClipboardService {
 
         let previous = snapshot()
         let ourChangeCount = copy(text: text, transient: true)
+        let clipboardReady = pasteboard.string(forType: .string) == wrapTextIfNeeded(text)
         paste()
         if pressReturn {
             try? await Task.sleep(for: Self.returnDelay)
-            // Esc during the pause keeps the pasted text but does not send it.
-            if !Task.isCancelled { postReturn() }
+            // Esc during the pause keeps the pasted text but does not send it. Never send when
+            // the paste may not have landed: an old draft in the field would go out instead.
+            if !Task.isCancelled, clipboardReady, let destination,
+               destination.isStillFocused(), destination.textChanged() != false {
+                postReturn()
+            }
         }
         // The keystroke is sent; the clipboard restore below runs later and is invisible.
         afterPaste()
@@ -197,6 +208,59 @@ class ClipboardService {
         cmdUp?.post(tap: .cghidEventTap)
 
         print("Simulated Cmd+V")
+    }
+
+    /// The app and text field that had focus when the paste was sent.
+    private struct FocusSnapshot {
+        let pid: pid_t
+        /// Nil when the app does not expose its focused field (some Electron apps).
+        let element: AXUIElement?
+        let value: String?
+
+        /// Nil when the expected app is not frontmost (quit, or activation failed).
+        static func current(expecting target: NSRunningApplication?) -> FocusSnapshot? {
+            guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+            if let target, target.isTerminated || target.processIdentifier != front.processIdentifier {
+                return nil
+            }
+            let element = focusedElement(of: front.processIdentifier)
+            return FocusSnapshot(
+                pid: front.processIdentifier, element: element, value: element.flatMap(Self.value(of:)))
+        }
+
+        func isStillFocused() -> Bool {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            guard let element else { return true }
+            guard let now = Self.focusedElement(of: pid) else { return false }
+            return CFEqual(now, element)
+        }
+
+        /// False when the field's text is readable and did not change (the paste did not land).
+        /// Nil when it cannot be read.
+        func textChanged() -> Bool? {
+            guard let element, let value, let now = Self.value(of: element) else { return nil }
+            return now != value
+        }
+
+        private static func focusedElement(of pid: pid_t) -> AXUIElement? {
+            let app = AXUIElementCreateApplication(pid)
+            // A hung app must not freeze Hum.
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &ref) == .success,
+                  let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+            let element = ref as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, 0.1)
+            return element
+        }
+
+        private static func value(of element: AXUIElement) -> String? {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &ref) == .success else {
+                return nil
+            }
+            return ref as? String
+        }
     }
 
     /// Return with no modifiers, even if a hotkey modifier is still held (no ⌘↩ by accident).

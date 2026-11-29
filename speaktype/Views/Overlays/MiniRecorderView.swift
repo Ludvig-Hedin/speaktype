@@ -948,10 +948,17 @@ struct MiniRecorderView: View {
                 }
             }
             if saidOnlyCommand {
-                // Only "send" was said: press Return on what is already typed, keep no entry.
-                await history.deleteItem(id: id)
+                // Only "send" was said: press Return on what is already typed.
+                try Task.checkCancellation()
+                guard !cancelCommit, history.containsDictation(id: id) else {
+                    dismissAfterFade()
+                    isProcessing = false
+                    return
+                }
                 awaitPasteResult()
                 onCommit?("", id, releasedAt, true)
+                // The audio is only the word "send": nothing worth keeping in History.
+                await history.deleteItem(id: id)
                 return
             }
             guard !raw.isEmpty else {
