@@ -156,7 +156,9 @@ class ClipboardService {
             let deadline = ContinuousClock.now + Self.landingTimeout
             try? await Task.sleep(for: Self.returnDelay)
             let length = text.count
-            var landed = destination.pasteLanded(ending: needle, length: length)
+            // Pasting over a selection of the same words leaves the field unchanged: nothing to wait for.
+            let unchangedByPaste = destination.selected == text
+            var landed = unchangedByPaste ? nil : destination.pasteLanded(ending: needle, length: length)
             while landed == false, !Task.isCancelled, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(50))
                 landed = destination.pasteLanded(ending: needle, length: length)
@@ -234,6 +236,8 @@ class ClipboardService {
         let element: AXUIElement?
         /// The field's text before the paste. Nil when it cannot be read.
         let before: String?
+        /// The selected text before the paste, which the paste replaces. Nil when unreadable.
+        let selected: String?
 
         /// Nil when the expected app is not frontmost (quit, or activation failed).
         static func current(expecting target: NSRunningApplication?) -> FocusSnapshot? {
@@ -243,7 +247,9 @@ class ClipboardService {
             }
             let element = focusedElement(of: front.processIdentifier)
             return FocusSnapshot(
-                pid: front.processIdentifier, element: element, before: element.flatMap(Self.value(of:)))
+                pid: front.processIdentifier, element: element,
+                before: element.flatMap { Self.string(kAXValueAttribute, of: $0) },
+                selected: element.flatMap { Self.string(kAXSelectedTextAttribute, of: $0) })
         }
 
         func isStillFocused() -> Bool {
@@ -260,7 +266,7 @@ class ClipboardService {
         /// Landed means the dictated ending newly appears, or the field grew or shrank by more
         /// than a typed character (terminals like Claude Code show long pastes as a placeholder).
         func pasteLanded(ending needle: String, length: Int) -> Bool? {
-            guard let element, let before, let now = Self.value(of: element) else { return nil }
+            guard let element, let before, let now = Self.string(kAXValueAttribute, of: element) else { return nil }
             if !needle.isEmpty, !before.contains(needle), now.contains(needle) { return true }
             return now != before && abs(now.count - before.count) >= min(max(length, 1), 3)
         }
@@ -277,9 +283,9 @@ class ClipboardService {
             return element
         }
 
-        private static func value(of element: AXUIElement) -> String? {
+        private static func string(_ attribute: String, of element: AXUIElement) -> String? {
             var ref: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &ref) == .success else {
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else {
                 return nil
             }
             return ref as? String
