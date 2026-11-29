@@ -129,8 +129,8 @@ class MiniRecorderWindowController: NSObject {
     private func setupPanel() {
         // Initialize View with callbacks
         let recorderView = MiniRecorderView(
-            onCommit: { [weak self] text, id, releasedAt in
-                self?.handleCommit(text: text, id: id, releasedAt: releasedAt)
+            onCommit: { [weak self] text, id, releasedAt, pressReturn in
+                self?.handleCommit(text: text, id: id, releasedAt: releasedAt, pressReturn: pressReturn)
             },
             onCancel: { [weak self] in
                 self?.hidePanel()
@@ -211,7 +211,9 @@ class MiniRecorderWindowController: NSObject {
         })
     }
 
-    private func handleCommit(text: String, id: UUID, releasedAt: ContinuousClock.Instant) {
+    private func handleCommit(
+        text: String, id: UUID, releasedAt: ContinuousClock.Instant, pressReturn: Bool
+    ) {
         let pasteStarted = ContinuousClock.now
         let pasteTarget = pendingPasteTarget ?? lastActiveApp
         pendingPasteTarget = nil
@@ -220,6 +222,7 @@ class MiniRecorderWindowController: NSObject {
             let result = await ClipboardService.shared.pasteText(
                 text,
                 into: pasteTarget,
+                pressReturn: pressReturn,
                 // The pill stays up to show the checkmark. It is a non-activating panel, but
                 // make sure it can't hold key focus while ⌘V is sent to the target app.
                 beforePaste: { [weak self] in self?.panel?.resignKey() },

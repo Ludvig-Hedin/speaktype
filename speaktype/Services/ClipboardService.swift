@@ -21,6 +21,9 @@ class ClipboardService {
 
     /// Delay before putting the user's own clipboard back after an auto-paste.
     private static let restoreDelay: Duration = .milliseconds(500)
+    /// Pause between ⌘V and Return so apps that paste asynchronously (Electron, web) insert
+    /// the text before the Return arrives; otherwise an empty message could be sent.
+    private static let returnDelay: Duration = .milliseconds(150)
     /// Longest wait for the target app to come forward before pasting.
     private static let activationTimeout: TimeInterval = 0.2
 
@@ -94,10 +97,13 @@ class ClipboardService {
 
     /// Put `text` into `target` (or the frontmost app) with a simulated ⌘V, then restore the
     /// user's previous clipboard. `beforePaste` runs right before focus moves (close panels there).
-    /// Without Accessibility, nothing is pasted: the text stays on the clipboard for ⌘V.
+    /// With `pressReturn`, Return follows the paste (sends the message); empty `text` sends
+    /// only Return. Without Accessibility, nothing is pasted or sent: the text stays on the
+    /// clipboard for ⌘V.
     func pasteText(
         _ text: String,
         into target: NSRunningApplication?,
+        pressReturn: Bool = false,
         beforePaste: () -> Void = {},
         afterPaste: () -> Void = {}
     ) async -> PasteResult {
@@ -108,7 +114,7 @@ class ClipboardService {
 
         guard !Task.isCancelled else { return .cancelled }
         guard trusted else {
-            copy(text: text)
+            if !text.isEmpty { copy(text: text) }
             return .copiedOnly
         }
 
@@ -116,9 +122,21 @@ class ClipboardService {
         await activate(target)
         guard !Task.isCancelled else { return .cancelled }
 
+        if text.isEmpty {
+            guard pressReturn else { return .cancelled }
+            postReturn()
+            afterPaste()
+            return .pasted
+        }
+
         let previous = snapshot()
         let ourChangeCount = copy(text: text, transient: true)
         paste()
+        if pressReturn {
+            try? await Task.sleep(for: Self.returnDelay)
+            // Esc during the pause keeps the pasted text but does not send it.
+            if !Task.isCancelled { postReturn() }
+        }
         // The keystroke is sent; the clipboard restore below runs later and is invisible.
         afterPaste()
 
@@ -179,6 +197,17 @@ class ClipboardService {
         cmdUp?.post(tap: .cghidEventTap)
 
         print("Simulated Cmd+V")
+    }
+
+    /// Return with no modifiers, even if a hotkey modifier is still held (no ⌘↩ by accident).
+    private func postReturn() {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: true)
+        down?.flags = []
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: false)
+        up?.flags = []
+        down?.post(tap: .cghidEventTap)
+        up?.post(tap: .cghidEventTap)
     }
 
     // Fallback using AppleScript (more robust for some apps)

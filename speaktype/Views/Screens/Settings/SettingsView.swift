@@ -28,6 +28,7 @@ struct SettingsView: View {
 private struct ShortcutsSection: View {
     @AppStorage("selectedHotkey") private var selectedHotkey: HotkeyOption = .fn
     @AppStorage("recordingMode") private var recordingMode: Int = 0
+    @AppStorage(SendAfterDictation.storageKey) private var sendAfterDictation: SendAfterDictation = .off
     @State private var previousMeetingShortcut = KeyboardShortcuts.getShortcut(for: .toggleMeeting)
     @State private var customShortcutDisplay = CustomShortcutStorage.displayString
 
@@ -138,6 +139,42 @@ private struct ShortcutsSection: View {
                         .help(recordingMode == 0
                             ? "Hold the hotkey while you talk."
                             : "Press once to start, again to stop.")
+                }
+                .settingsRowPadding()
+
+                RowDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Send after dictation")
+                            .font(Typography.bodyMedium)
+                            .foregroundStyle(Color.textPrimary)
+                        Spacer()
+                        Menu {
+                            ForEach(SendAfterDictation.allCases) { option in
+                                Button(option.title) { sendAfterDictation = option }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(sendAfterDictation.title)
+                                    .font(Typography.bodySmall)
+                                    .foregroundStyle(Color.textPrimary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Color.textMuted)
+                            }
+                            .menuCapsule()
+                        }
+                        .appMenuStyle()
+                        .fixedSize()
+                        .clickActionPointerCursor()
+                    }
+
+                    if let explanation = sendAfterDictation.explanation {
+                        Text(explanation)
+                            .font(Typography.caption)
+                            .foregroundStyle(Color.textMuted)
+                    }
                 }
                 .settingsRowPadding()
             }

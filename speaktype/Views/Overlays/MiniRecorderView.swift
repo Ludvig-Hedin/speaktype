@@ -32,7 +32,7 @@ struct MiniRecorderView: View {
     @State private var retryRoute: DictationRetryRoute?
     var onCancelPaste: (() -> Void)?
     var onEscapeCaptureChanged: ((Bool) -> Void)?
-    var onCommit: ((String, UUID, ContinuousClock.Instant) -> Void)?
+    var onCommit: ((String, UUID, ContinuousClock.Instant, Bool) -> Void)?
     var onCancel: (() -> Void)?
     /// The recorder accepted a start request (used to pick the paste target).
     var onStartAccepted: (() -> Void)?
@@ -102,7 +102,7 @@ struct MiniRecorderView: View {
 
     // Default Init for Preview
     init(
-        onCommit: ((String, UUID, ContinuousClock.Instant) -> Void)? = nil,
+        onCommit: ((String, UUID, ContinuousClock.Instant, Bool) -> Void)? = nil,
         onCancel: (() -> Void)? = nil,
         onCancelPaste: (() -> Void)? = nil,
         onEscapeCaptureChanged: ((Bool) -> Void)? = nil,
@@ -935,7 +935,25 @@ struct MiniRecorderView: View {
                 isProcessing = false
                 return
             }
-            let raw = HistoryService.cleanedTranscript(outcome.text)
+            var raw = HistoryService.cleanedTranscript(outcome.text)
+            let sendMode = SendAfterDictation.current
+            var pressReturn = sendMode == .always
+            var saidOnlyCommand = false
+            if sendMode == .voiceCommand, !raw.isEmpty {
+                let command = SendCommand.strip(raw)
+                if command.found {
+                    raw = command.text
+                    pressReturn = true
+                    saidOnlyCommand = raw.isEmpty
+                }
+            }
+            if saidOnlyCommand {
+                // Only "send" was said: press Return on what is already typed, keep no entry.
+                await history.deleteItem(id: id)
+                awaitPasteResult()
+                onCommit?("", id, releasedAt, true)
+                return
+            }
             guard !raw.isEmpty else {
                 await history.failDictation(id: id, reason: "No speech detected")
                 showMessage("No speech detected", seconds: 1.5)
@@ -978,7 +996,7 @@ struct MiniRecorderView: View {
             }
 
             awaitPasteResult()
-            onCommit?(finalText, id, releasedAt)
+            onCommit?(finalText, id, releasedAt, pressReturn)
         } catch is CancellationError {
             await history.failDictation(id: id, reason: "Dictation stopped")
         } catch {
