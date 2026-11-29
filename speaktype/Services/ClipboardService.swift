@@ -24,6 +24,15 @@ class ClipboardService {
     /// Pause between ⌘V and Return so apps that paste asynchronously (Electron, web) insert
     /// the text before the Return arrives; otherwise an empty message could be sent.
     private static let returnDelay: Duration = .milliseconds(200)
+    /// Longest wait for pasted text to show up in a readable field before giving up on Return.
+    private static let landingTimeout: Duration = .milliseconds(800)
+
+    /// The end of the dictated text, used to confirm the paste landed. Short and from the last
+    /// line, so editors that rewrap or restyle earlier text still match.
+    private static func confirmationSnippet(of text: String) -> String {
+        let lastLine = text.split(whereSeparator: \.isNewline).last.map(String.init) ?? text
+        return String(lastLine.trimmingCharacters(in: .whitespaces).suffix(24))
+    }
     /// Longest wait for the target app to come forward before pasting.
     private static let activationTimeout: TimeInterval = 0.2
 
@@ -139,12 +148,19 @@ class ClipboardService {
         let ourChangeCount = copy(text: text, transient: true)
         let clipboardReady = pasteboard.string(forType: .string) == wrapTextIfNeeded(text)
         paste()
-        if pressReturn {
+        if pressReturn, clipboardReady, let destination {
+            // Esc during the wait keeps the pasted text but does not send it. Never send before
+            // the dictated text is in the field: an old draft would go out instead. Slow apps
+            // get a little longer; fields that cannot be read are sent after the short pause.
+            let needle = Self.confirmationSnippet(of: text)
+            let deadline = ContinuousClock.now + Self.landingTimeout
             try? await Task.sleep(for: Self.returnDelay)
-            // Esc during the pause keeps the pasted text but does not send it. Never send when
-            // the paste may not have landed: an old draft in the field would go out instead.
-            if !Task.isCancelled, clipboardReady, let destination,
-               destination.isStillFocused(), destination.textChanged() != false {
+            var landed = destination.fieldContains(needle)
+            while landed == false, !Task.isCancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+                landed = destination.fieldContains(needle)
+            }
+            if !Task.isCancelled, landed != false, destination.isStillFocused() {
                 postReturn()
             }
         }
@@ -215,7 +231,6 @@ class ClipboardService {
         let pid: pid_t
         /// Nil when the app does not expose its focused field (some Electron apps).
         let element: AXUIElement?
-        let value: String?
 
         /// Nil when the expected app is not frontmost (quit, or activation failed).
         static func current(expecting target: NSRunningApplication?) -> FocusSnapshot? {
@@ -224,22 +239,23 @@ class ClipboardService {
                 return nil
             }
             let element = focusedElement(of: front.processIdentifier)
-            return FocusSnapshot(
-                pid: front.processIdentifier, element: element, value: element.flatMap(Self.value(of:)))
+            return FocusSnapshot(pid: front.processIdentifier, element: element)
         }
 
         func isStillFocused() -> Bool {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
-            guard let element else { return true }
-            guard let now = Self.focusedElement(of: pid) else { return false }
-            return CFEqual(now, element)
+            let isFront = { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+            guard isFront() else { return false }
+            if let element {
+                guard let now = Self.focusedElement(of: pid), CFEqual(now, element) else { return false }
+            }
+            // Checked again right before Return: the AX read above can take a moment.
+            return isFront()
         }
 
-        /// False when the field's text is readable and did not change (the paste did not land).
-        /// Nil when it cannot be read.
-        func textChanged() -> Bool? {
-            guard let element, let value, let now = Self.value(of: element) else { return nil }
-            return now != value
+        /// Whether the field's text contains `needle`. Nil when the text cannot be read.
+        func fieldContains(_ needle: String) -> Bool? {
+            guard let element, let now = Self.value(of: element) else { return nil }
+            return needle.isEmpty || now.contains(needle)
         }
 
         private static func focusedElement(of pid: pid_t) -> AXUIElement? {
