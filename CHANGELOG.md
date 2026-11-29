@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.41] - 2026-11-29
+- **Send after dictation:** new setting under Shortcuts. "When I say “send”": end with "send", "enter" or "skicka" and Hum removes the word, pastes and presses Return. Saying only the word sends what is already typed. "Always" presses Return after every paste. Off by default.
+
 ## [1.0.40] - 2026-11-25
 - **App icon:** no grey frame around the icon on macOS 26.
 
