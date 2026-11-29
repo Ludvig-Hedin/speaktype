@@ -155,10 +155,11 @@ class ClipboardService {
             let needle = Self.confirmationSnippet(of: text)
             let deadline = ContinuousClock.now + Self.landingTimeout
             try? await Task.sleep(for: Self.returnDelay)
-            var landed = destination.fieldContains(needle)
+            let length = text.count
+            var landed = destination.pasteLanded(ending: needle, length: length)
             while landed == false, !Task.isCancelled, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(50))
-                landed = destination.fieldContains(needle)
+                landed = destination.pasteLanded(ending: needle, length: length)
             }
             if !Task.isCancelled, landed != false, destination.isStillFocused() {
                 postReturn()
@@ -231,6 +232,8 @@ class ClipboardService {
         let pid: pid_t
         /// Nil when the app does not expose its focused field (some Electron apps).
         let element: AXUIElement?
+        /// The field's text before the paste. Nil when it cannot be read.
+        let before: String?
 
         /// Nil when the expected app is not frontmost (quit, or activation failed).
         static func current(expecting target: NSRunningApplication?) -> FocusSnapshot? {
@@ -239,7 +242,8 @@ class ClipboardService {
                 return nil
             }
             let element = focusedElement(of: front.processIdentifier)
-            return FocusSnapshot(pid: front.processIdentifier, element: element)
+            return FocusSnapshot(
+                pid: front.processIdentifier, element: element, before: element.flatMap(Self.value(of:)))
         }
 
         func isStillFocused() -> Bool {
@@ -252,10 +256,13 @@ class ClipboardService {
             return isFront()
         }
 
-        /// Whether the field's text contains `needle`. Nil when the text cannot be read.
-        func fieldContains(_ needle: String) -> Bool? {
-            guard let element, let now = Self.value(of: element) else { return nil }
-            return needle.isEmpty || now.contains(needle)
+        /// Whether the pasted text has shown up in the field. Nil when the text cannot be read.
+        /// Landed means the dictated ending newly appears, or the field grew or shrank by more
+        /// than a typed character (terminals like Claude Code show long pastes as a placeholder).
+        func pasteLanded(ending needle: String, length: Int) -> Bool? {
+            guard let element, let before, let now = Self.value(of: element) else { return nil }
+            if !needle.isEmpty, !before.contains(needle), now.contains(needle) { return true }
+            return now != before && abs(now.count - before.count) >= min(max(length, 1), 3)
         }
 
         private static func focusedElement(of pid: pid_t) -> AXUIElement? {
