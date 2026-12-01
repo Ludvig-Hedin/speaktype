@@ -32,6 +32,15 @@
                 for provider in fakeKeys.keys { RemoteAPIKeyStore.delete(account: provider.keychainAccount) }
             }
 
+            // The dictation pill: listening, and listening while the mic can't be heard.
+            for (name, warning) in [("pill-listening", false), ("pill-cant-hear", true)] {
+                snapshot(
+                    MiniRecorderView.listeningPreview(micWarning: warning)
+                        .background(Color(white: 0.55)),
+                    name: name, size: MiniRecorderView.canvasSize, dark: true, out: out)
+            }
+            if UserDefaults.standard.bool(forKey: "uiSnapshotPillsOnly") { return true }
+
             for dark in [false, true] {
                 let suffix = dark ? "dark" : "light"
 

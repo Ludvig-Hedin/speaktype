@@ -30,6 +30,11 @@ struct MiniRecorderView: View {
     @State private var routeProviderLabel: String?
     @State private var capturedLanguage = "auto"
     @State private var retryRoute: DictationRetryRoute?
+    /// The microphone is not delivering speech-level audio (see `MicWatchdog`).
+    @State private var micWarning = false
+    @State private var micWatchTask: Task<Void, Never>?
+    @State private var startTimeoutTask: Task<Void, Never>?
+    @State private var startAttemptID = UUID()
     var onCancelPaste: (() -> Void)?
     var onEscapeCaptureChanged: ((Bool) -> Void)?
     var onCommit: ((String, UUID, ContinuousClock.Instant, Bool) -> Void)?
@@ -116,6 +121,16 @@ struct MiniRecorderView: View {
         self.onStartAccepted = onStartAccepted
         self.onStopAccepted = onStopAccepted
     }
+
+    #if DEBUG
+    /// Snapshot-only: a pill that is listening, optionally with the "Can't hear you" warning.
+    static func listeningPreview(micWarning: Bool) -> MiniRecorderView {
+        var view = MiniRecorderView()
+        view._isListening = State(initialValue: true)
+        view._micWarning = State(initialValue: micWarning)
+        return view
+    }
+    #endif
 
     // MARK: - Pill states
 
@@ -342,6 +357,18 @@ struct MiniRecorderView: View {
                         }
                     }
                     .transition(Self.contentTransition)
+                } else if micWarning {
+                    // Still recording: the warning gives way to the waveform once voice arrives.
+                    HStack(spacing: 7) {
+                        Image(systemName: "mic.slash.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.32))
+                        Text("Can't hear you")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .fixedSize()
+                    }
+                    .transition(Self.contentTransition)
                 } else {
                     LiveWaveform(level: audioRecorder.audioLevel, isLive: isListening)
                         .transition(Self.contentTransition)
@@ -402,6 +429,7 @@ struct MiniRecorderView: View {
         }
         .animation(skipNextAnimation ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: pillState)
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: showsControls)
+        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: micWarning)
         .help(pillState == .listening && !showsControls ? listeningHelp : "")
     }
 
@@ -476,7 +504,7 @@ struct MiniRecorderView: View {
 
     private var isErrorState: Bool {
         if case .message(_, let isError, _) = pillState { return isError }
-        return false
+        return pillState == .listening && micWarning && !meeting.active
     }
 
     private static let errorTint = Color(red: 1.0, green: 0.55, blue: 0.25)
@@ -598,6 +626,7 @@ struct MiniRecorderView: View {
     private func cancelRecording() {
         guard !cancelCommit, !isStoppingRecording else { return }
         cancelCommit = true
+        stopMicWatch()
         recordingStartTask?.cancel()
         recordingStartTask = nil
         pendingStopAfterStart = false
@@ -626,6 +655,7 @@ struct MiniRecorderView: View {
         guard !meeting.active else { meeting.dictationRequested(); return }
         guard !isStoppingRecording else {
             debugLog("Audio recorder is still stopping, ignoring start request")
+            MicAlert.play()
             return
         }
 
@@ -634,6 +664,9 @@ struct MiniRecorderView: View {
 
         guard !isProcessing else {
             debugLog("Already processing, ignoring start request")
+            // The last dictation is still being written. Say so instead of letting the speaker
+            // talk into a recorder that is not listening.
+            if recordingStartTask == nil { MicAlert.play() }
             return
         }
 
@@ -689,11 +722,23 @@ struct MiniRecorderView: View {
         statusMessage = "Starting microphone…"
         debugLog("Starting recording...")
         recordingStartTask?.cancel()
+        let attempt = UUID()
+        startAttemptID = attempt
+        startTimeoutTask?.cancel()
+        startTimeoutTask = Task {
+            try? await Task.sleep(for: Self.startTimeout)
+            guard !Task.isCancelled, startAttemptID == attempt, recordingStartTask != nil, !isListening else { return }
+            // The first-run permission dialog is not a stuck microphone.
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+            failStart()
+        }
         recordingStartTask = Task {
             guard await audioRecorder.startRecording() else {
                 guard !Task.isCancelled else { return }
+                startTimeoutTask?.cancel()
                 recordingStartTask = nil
                 pendingStopAfterStart = false
+                MicAlert.play()
                 showStartError("Could not start the microphone")
                 return
             }
@@ -701,9 +746,11 @@ struct MiniRecorderView: View {
                 _ = await audioRecorder.stopRecording(discardOutput: true)
                 return
             }
+            startTimeoutTask?.cancel()
             recordingStartTask = nil
             isProcessing = false
             isListening = true
+            startMicWatch()
 
             if usesLocalRoute {
                 whisperService.cancelIdleUnload()
@@ -724,6 +771,83 @@ struct MiniRecorderView: View {
         }
     }
 
+    /// The mic normally starts in well under a second. Past this, something is stuck: tell the
+    /// speaker now rather than after they have talked into a recorder that never started.
+    private static let startTimeout: Duration = .seconds(4)
+
+    private func failStart() {
+        debugLog("Microphone start timed out")
+        recordingStartTask?.cancel()
+        recordingStartTask = nil
+        pendingStopAfterStart = false
+        audioRecorder.abandonStart()
+        MicAlert.play()
+        showStartError("Microphone isn't responding. Try again.")
+    }
+
+    /// Watch the live take; repair a dead microphone, and warn when the speaker can't be heard.
+    private func startMicWatch() {
+        micWatchTask?.cancel()
+        micWarning = false
+        micWatchTask = Task {
+            var watchdog = MicWatchdog()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, isListening, audioRecorder.isRecording else { return }
+                let health = await audioRecorder.captureHealth()
+                guard !Task.isCancelled, isListening else { return }
+                switch watchdog.next(health) {
+                case .none:
+                    break
+                case .restart:
+                    debugLog("Microphone silent; rebuilding capture")
+                    await audioRecorder.restartCapture()
+                case .warnNoVoice:
+                    debugLog("No voice heard; warning")
+                    micWarning = true
+                    MicAlert.play()
+                    NSAccessibility.post(
+                        element: NSApp as Any, notification: .announcementRequested,
+                        userInfo: [.announcement: "Can't hear you", .priority: NSAccessibilityPriorityLevel.high.rawValue])
+                case .recovered:
+                    micWarning = false
+                case .fail:
+                    debugLog("Microphone delivers no audio after a rebuild")
+                    micWatchTask = nil
+                    micWarning = false
+                    MicAlert.play()
+                    if health.hadSignal {
+                        // Keep everything recorded before the microphone dropped out; the
+                        // normal stop saves it to History even when it holds no speech.
+                        stopAndTranscribe()
+                    } else {
+                        failDeadMicrophone()
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopMicWatch() {
+        micWatchTask?.cancel()
+        micWatchTask = nil
+        micWarning = false
+    }
+
+    /// The microphone delivered no buffers or only exact zeros: there is no sound to keep.
+    /// Drop the take and say what happened.
+    private func failDeadMicrophone() {
+        audioRecorder.invalidateSession()
+        isListening = false
+        isStoppingRecording = true
+        Task {
+            _ = await audioRecorder.stopRecording(discardOutput: true)
+            isStoppingRecording = false
+        }
+        showMessage("Microphone isn't working. Try again.", seconds: 4)
+    }
+
     private var shouldShowLocalWarmup: Bool {
         usesLocalRoute && (isWarmingUp || whisperService.isLoading)
     }
@@ -736,6 +860,7 @@ struct MiniRecorderView: View {
     /// start or Escape cancels it, and a newer message replaces it.
     private func showMessage(_ message: String, seconds: Double, copyText: String? = nil) {
         debugLog(message)
+        stopMicWatch()
         dismissTask?.cancel()
         contentGeneration += 1
         frozenState = nil
@@ -833,6 +958,7 @@ struct MiniRecorderView: View {
         }
 
         if !cancelCommit { onStopAccepted?() }
+        stopMicWatch()
         let release = releasedAt ?? .now
         isStoppingRecording = true
         isListening = false

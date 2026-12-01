@@ -65,8 +65,18 @@ class AudioRecordingService: NSObject, ObservableObject {
     /// first buffer). Hotkey toggle logic treats this as "recording" so a second press stops.
     private(set) var isStarting = false
 
+    /// The recorder gave up on a start that is still stuck inside the audio system. Presses
+    /// then count as new starts (which report the problem) instead of silent stops.
+    private(set) var isStartAbandoned = false
+
     /// Recording, or about to be. Use for toggle decisions so a press during mic warm-up stops.
-    var isRecordingOrStarting: Bool { isRecording || isStarting }
+    var isRecordingOrStarting: Bool { isRecording || (isStarting && !isStartAbandoned) }
+
+    func abandonStart() {
+        guard isStarting else { return }
+        isStartAbandoned = true
+        invalidateSession()
+    }
 
     // MARK: - audioQueue-confined capture state
     /// Whether sample buffers should be written. Set before `startRunning()` so the very first
@@ -91,6 +101,77 @@ class AudioRecordingService: NSObject, ObservableObject {
     private var shouldDiscardCurrentRecordingOutput = false
 
     private let audioQueue = DispatchQueue(label: "com.speaktype.audioQueue")
+
+    // MARK: - Capture health (audioQueue only)
+    /// Uptime of the capture start, the latest buffer, the latest buffer that was not digital
+    /// silence, and the latest buffer loud enough to be speech. The recorder polls these so a
+    /// dead microphone is noticed within seconds instead of after a long dictation.
+    private var captureStartedAt: TimeInterval = 0
+    private var lastBufferAt: TimeInterval?
+    private var lastSignalAt: TimeInterval?
+    private var lastVoiceAt: TimeInterval?
+    /// The capture graph must be rebuilt before the next start: a device came or went, the
+    /// session reported an error, or the last take never got audio. A cached session can hold
+    /// an input whose hardware is gone and then delivers nothing, take after take.
+    private var sessionNeedsRebuild = false
+
+    func captureHealth() async -> CaptureHealth {
+        await withCheckedContinuation { continuation in
+            audioQueue.async {
+                let now = ProcessInfo.processInfo.systemUptime
+                let start = self.captureStartedAt
+                continuation.resume(returning: CaptureHealth(
+                    secondsRecording: now - start,
+                    secondsWithoutBuffers: now - (self.lastBufferAt ?? start),
+                    secondsWithoutSignal: now - (self.lastSignalAt ?? start),
+                    secondsWithoutVoice: now - (self.lastVoiceAt ?? start),
+                    heardVoice: self.lastVoiceAt != nil,
+                    hadSignal: self.lastSignalAt != nil))
+            }
+        }
+    }
+
+    /// Rebuild the capture graph mid-take, for a microphone that has delivered nothing audible
+    /// (no buffers, or only exact zeros). The file starts over: it holds no sound yet, and the
+    /// new session may deliver a different format than the old writer was set up for.
+    /// Refuses once anything audible was recorded, so a repair can never cost spoken audio.
+    /// Returns whether the new session is running.
+    @discardableResult
+    func restartCapture() async -> Bool {
+        let deviceId = preferredDeviceID
+        return await withCheckedContinuation { continuation in
+            audioQueue.async {
+                guard self.captureActive, self.lastSignalAt == nil, let url = self.currentFileURL else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                AppLogger.warning("Microphone delivered no audio; rebuilding capture", category: AppLogger.audio)
+                self.assetWriter?.cancelWriting()
+                self.assetWriter = nil
+                self.assetWriterInput = nil
+                self.isSessionStarted = false
+                try? FileManager.default.removeItem(at: url)
+                // Keep the URL even if a new writer fails, so stop still ends the take cleanly.
+                if let (writer, input) = try? self.makeWriter(url: url) {
+                    self.assetWriter = writer
+                    self.assetWriterInput = input
+                }
+                self.lastBufferAt = nil
+                self.lastSignalAt = nil
+                self.lastVoiceAt = nil
+                self.configureSession(deviceId: deviceId)
+                self.captureSession?.startRunning()
+                // Clocks start once the session runs: a slow start is not counted as silence.
+                self.captureStartedAt = ProcessInfo.processInfo.systemUptime
+                continuation.resume(returning: self.captureSession?.isRunning == true)
+            }
+        }
+    }
+
+    /// Rebuild the capture graph before the next take (e.g. after a start that timed out).
+    func invalidateSession() {
+        audioQueue.async { self.sessionNeedsRebuild = true }
+    }
 
     private func validatedAudioFileURL(
         at url: URL,
@@ -184,11 +265,25 @@ class AudioRecordingService: NSObject, ObservableObject {
             name: AVCaptureDevice.wasDisconnectedNotification,
             object: nil
         )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSessionRuntimeError),
+            name: AVCaptureSession.runtimeErrorNotification,
+            object: nil
+        )
     }
 
     @objc private func handleDeviceChange(_ notification: Notification) {
-        print("Audio device change detected")
+        AppLogger.info("Audio device change detected", category: AppLogger.audio)
+        audioQueue.async { self.sessionNeedsRebuild = true }
         fetchAvailableDevices()
+    }
+
+    @objc private func handleSessionRuntimeError(_ notification: Notification) {
+        let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
+        AppLogger.error("Capture session runtime error", error: error, category: AppLogger.audio)
+        audioQueue.async { self.sessionNeedsRebuild = true }
     }
 
     func fetchAvailableDevices() {
@@ -243,6 +338,7 @@ class AudioRecordingService: NSObject, ObservableObject {
     /// Builds the capture graph. MUST be called on `audioQueue`.
     private func configureSession(deviceId: String?) {
         captureSession?.stopRunning()
+        sessionNeedsRebuild = false
 
         let session = AVCaptureSession()
 
@@ -256,7 +352,7 @@ class AudioRecordingService: NSObject, ObservableObject {
         guard let device = resolvedDevice,
             let input = try? AVCaptureDeviceInput(device: device)
         else {
-            print("Failed to find or add any audio input device (requested ID: \(deviceId ?? "nil"))")
+            AppLogger.warning("No audio input device could be opened (requested \(deviceId ?? "nil"))", category: AppLogger.audio)
             captureSession = nil
             audioOutput = nil
             return
@@ -284,7 +380,11 @@ class AudioRecordingService: NSObject, ObservableObject {
         guard !MeetingRecorder.shared.active else { MeetingRecorder.shared.dictationRequested(); return false }
         guard !isStarting, !isRecording, !isStopping else { return false }
         isStarting = true
-        defer { isStarting = false }
+        isStartAbandoned = false
+        defer {
+            isStarting = false
+            isStartAbandoned = false
+        }
 
         let permissionGranted: Bool
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -327,7 +427,7 @@ class AudioRecordingService: NSObject, ObservableObject {
     /// Creates the WAV writer and starts the capture session. MUST be called on `audioQueue`.
     /// Returns the output file URL, or nil when the mic or writer could not start.
     private func beginCapture(deviceId: String?) -> URL? {
-        if captureSession == nil {
+        if captureSession == nil || sessionNeedsRebuild {
             configureSession(deviceId: deviceId)
         }
         guard let session = captureSession else { return nil }
@@ -342,24 +442,7 @@ class AudioRecordingService: NSObject, ObservableObject {
             "recording-\(Date().timeIntervalSince1970).wav")
 
         do {
-            let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
-
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 16000.0,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false,
-            ]
-
-            let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
-            writerInput.expectsMediaDataInRealTime = true
-            guard writer.canAdd(writerInput) else { throw CocoaError(.fileWriteUnknown) }
-            writer.add(writerInput)
-            guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
-
+            let (writer, writerInput) = try makeWriter(url: url)
             assetWriter = writer
             assetWriterInput = writerInput
             currentFileURL = url
@@ -372,19 +455,45 @@ class AudioRecordingService: NSObject, ObservableObject {
         }
 
         didReceiveFirstBuffer = false
+        lastBufferAt = nil
+        lastSignalAt = nil
+        lastVoiceAt = nil
         captureActive = true
         if !session.isRunning {
             session.startRunning()
         }
+        // Clocks start once the session runs: a slow start is not counted as silence.
+        captureStartedAt = ProcessInfo.processInfo.systemUptime
 
         guard session.isRunning else {
             captureActive = false
+            sessionNeedsRebuild = true
             assetWriter?.cancelWriting()
             try? FileManager.default.removeItem(at: url)
             resetMainWriterState()
             return nil
         }
         return url
+    }
+
+    /// A 16 kHz mono 16-bit WAV writer, already writing. MUST be called on `audioQueue`.
+    private func makeWriter(url: URL) throws -> (AVAssetWriter, AVAssetWriterInput) {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+        writerInput.expectsMediaDataInRealTime = true
+        guard writer.canAdd(writerInput) else { throw CocoaError(.fileWriteUnknown) }
+        writer.add(writerInput)
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        return (writer, writerInput)
     }
 
     /// Suspends until the first sample buffer arrives or `timeout` passes.
@@ -428,6 +537,7 @@ class AudioRecordingService: NSObject, ObservableObject {
                 writer?.cancelWriting()
                 if let url { try? FileManager.default.removeItem(at: url) }
                 self.captureSession?.stopRunning()
+                if self.lastBufferAt == nil { self.sessionNeedsRebuild = true }
                 continuation.resume()
             }
         }
@@ -530,6 +640,10 @@ class AudioRecordingService: NSObject, ObservableObject {
                 finishGroup.notify(queue: self.audioQueue) {
                     // Keep microphone fully idle outside active recordings.
                     self.captureSession?.stopRunning()
+                    if self.lastBufferAt == nil || self.lastSignalAt == nil {
+                        AppLogger.warning("Take ended without microphone audio; rebuilding capture next time", category: AppLogger.audio)
+                        self.sessionNeedsRebuild = true
+                    }
                     self.isStopping = false
                     self.shouldDiscardCurrentRecordingOutput = false
                     continuation.resume(returning: finalizedRecordingURL)
@@ -598,13 +712,22 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         // `audioQueue` (this delegate's queue), so it is set before the session starts and the
         // first delivered buffer is written rather than dropped.
         guard captureActive else { return }
+        // Late buffers from a session replaced mid-take must not reach the new writer.
+        guard output === audioOutput else { return }
 
         if !didReceiveFirstBuffer {
             didReceiveFirstBuffer = true
             resumeFirstBufferWaiter()
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        lastBufferAt = now
 
-        processAudioLevel(from: sampleBuffer)
+        if !processAudioLevel(from: sampleBuffer) {
+            // A format the meter can't read: treat flowing buffers as signal so the recorder
+            // never warns about a microphone it simply cannot measure.
+            lastSignalAt = now
+            lastVoiceAt = now
+        }
 
         guard let writer = assetWriter, let input = assetWriterInput else { return }
 
@@ -721,10 +844,12 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         }
     }
 
-    private func processAudioLevel(from sampleBuffer: CMSampleBuffer) {
+    /// Updates the live level and this take's peak. Returns false when the buffer's format
+    /// could not be measured.
+    private func processAudioLevel(from sampleBuffer: CMSampleBuffer) -> Bool {
         guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
             let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee
-        else { return }
+        else { return false }
 
         var audioBufferList = AudioBufferList()
         var blockBuffer: CMBlockBuffer?
@@ -740,17 +865,17 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             blockBufferOut: &blockBuffer
         )
 
-        guard let data = audioBufferList.mBuffers.mData else { return }
+        guard let data = audioBufferList.mBuffers.mData else { return false }
 
         // Safety check for bytes per frame
         let bytesPerFrame = Int(asbd.mBytesPerFrame)
-        guard bytesPerFrame > 0 else { return }
+        guard bytesPerFrame > 0 else { return false }
 
         let frameCount = Int(audioBufferList.mBuffers.mDataByteSize) / bytesPerFrame
         let stride = 4
         let samplesToRead = frameCount / stride
 
-        guard samplesToRead > 0 else { return }
+        guard samplesToRead > 0 else { return false }
 
         var sumSquares: Float = 0.0
         var zeroCrossings: Int = 0
@@ -808,6 +933,7 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             }
         }
 
+        guard parsedSamples else { return false }
         let rms = sqrt(sumSquares / Float(samplesToRead))
 
         // Convert to Decibels
@@ -853,11 +979,15 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         if parsedSamples, rms.isFinite {
             didMeasureLevel = true
             if normalizedLevel > currentPeakLevel { currentPeakLevel = normalizedLevel }
+            let now = ProcessInfo.processInfo.systemUptime
+            if rms > 0 { lastSignalAt = now }
+            if normalizedLevel >= Self.speechPeakThreshold { lastVoiceAt = now }
         }
 
         DispatchQueue.main.async {
             self.audioLevel = normalizedLevel
             self.audioFrequency = normalizedFreq
         }
+        return true
     }
 }
