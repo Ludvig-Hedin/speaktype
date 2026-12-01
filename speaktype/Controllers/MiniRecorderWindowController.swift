@@ -24,7 +24,7 @@ class MiniRecorderWindowController: NSObject {
     func toggleMeeting() {
         let meeting = MeetingRecorder.shared
         if meeting.active { meeting.stop(transcribe: true); return }
-        guard !AudioRecordingService.shared.isRecordingOrStarting else { return }
+        guard !AudioRecordingService.shared.isMicBusy else { return }
         if panel?.isVisible == true {
             NotificationCenter.default.post(name: .meetingReplaceMessage, object: nil)
             guard meeting.active else { return }

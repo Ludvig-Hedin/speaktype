@@ -72,6 +72,10 @@ class AudioRecordingService: NSObject, ObservableObject {
     /// Recording, or about to be. Use for toggle decisions so a press during mic warm-up stops.
     var isRecordingOrStarting: Bool { isRecording || (isStarting && !isStartAbandoned) }
 
+    /// The microphone is in use or still coming up, abandoned starts included. For everything
+    /// except the hotkey toggle (meetings, background retries, update checks).
+    var isMicBusy: Bool { isRecording || isStarting }
+
     func abandonStart() {
         guard isStarting else { return }
         isStartAbandoned = true
@@ -114,6 +118,10 @@ class AudioRecordingService: NSObject, ObservableObject {
     /// session reported an error, or the last take never got audio. A cached session can hold
     /// an input whose hardware is gone and then delivers nothing, take after take.
     private var sessionNeedsRebuild = false
+    /// Inputs that have delivered non-zero audio before. Some (noise-suppression virtual mics,
+    /// gated USB mics) send exact zeros whenever the room is quiet; on those, zeros are a pause.
+    private var devicesWithSignal: Set<String> = []
+    private var currentDeviceID: String?
 
     func captureHealth() async -> CaptureHealth {
         await withCheckedContinuation { continuation in
@@ -126,7 +134,9 @@ class AudioRecordingService: NSObject, ObservableObject {
                     secondsWithoutSignal: now - (self.lastSignalAt ?? start),
                     secondsWithoutVoice: now - (self.lastVoiceAt ?? start),
                     heardVoice: self.lastVoiceAt != nil,
-                    hadSignal: self.lastSignalAt != nil))
+                    hadSignal: self.lastSignalAt != nil,
+                    deviceSendsZerosWhenQuiet: self.currentDeviceID.map { self.devicesWithSignal.contains($0) } ?? false,
+                    isWriting: self.assetWriter?.status == .writing))
             }
         }
     }
@@ -152,10 +162,13 @@ class AudioRecordingService: NSObject, ObservableObject {
                 self.isSessionStarted = false
                 try? FileManager.default.removeItem(at: url)
                 // Keep the URL even if a new writer fails, so stop still ends the take cleanly.
-                if let (writer, input) = try? self.makeWriter(url: url) {
-                    self.assetWriter = writer
-                    self.assetWriterInput = input
+                guard let (writer, input) = try? self.makeWriter(url: url) else {
+                    AppLogger.warning("Could not reopen the recording file after a rebuild", category: AppLogger.audio)
+                    continuation.resume(returning: false)
+                    return
                 }
+                self.assetWriter = writer
+                self.assetWriterInput = input
                 self.lastBufferAt = nil
                 self.lastSignalAt = nil
                 self.lastVoiceAt = nil
@@ -361,6 +374,7 @@ class AudioRecordingService: NSObject, ObservableObject {
         if session.canAddInput(input) {
             session.addInput(input)
         }
+        currentDeviceID = device.uniqueID
 
         let output = AVCaptureAudioDataOutput()
         if session.canAddOutput(output) {
@@ -980,7 +994,10 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             didMeasureLevel = true
             if normalizedLevel > currentPeakLevel { currentPeakLevel = normalizedLevel }
             let now = ProcessInfo.processInfo.systemUptime
-            if rms > 0 { lastSignalAt = now }
+            if rms > 0 {
+                lastSignalAt = now
+                if let currentDeviceID { devicesWithSignal.insert(currentDeviceID) }
+            }
             if normalizedLevel >= Self.speechPeakThreshold { lastVoiceAt = now }
         }
 

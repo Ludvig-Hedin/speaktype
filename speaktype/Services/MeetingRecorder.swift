@@ -51,7 +51,7 @@ final class MeetingRecorder: ObservableObject {
     #endif
 
     func start() {
-        guard !active, !AudioRecordingService.shared.isRecordingOrStarting else { return }
+        guard !active, !AudioRecordingService.shared.isMicBusy else { return }
         active = true
         notice = "Starting meeting…"
         let device = AudioRecordingService.shared.preferredDeviceID

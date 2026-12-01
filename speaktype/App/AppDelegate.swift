@@ -605,7 +605,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let updates = UpdateService.shared
             while !Task.isCancelled {
                 if updates.isAutoUpdateEnabled, updates.shouldCheckForUpdates(),
-                   !AudioRecordingService.shared.isRecordingOrStarting,
+                   !AudioRecordingService.shared.isMicBusy,
                    HistoryService.shared.retryingItemIDs.isEmpty {
                     await updates.checkForUpdates(silent: true)
                 }

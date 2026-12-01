@@ -25,7 +25,8 @@ final class MicWatchdogTests: XCTestCase {
 
     private func health(
         _ t: TimeInterval, buffersSince: TimeInterval? = nil, signalSince: TimeInterval? = nil,
-        voiceSince: TimeInterval? = nil, heardVoice: Bool = false, hadSignal: Bool = true
+        voiceSince: TimeInterval? = nil, heardVoice: Bool = false, hadSignal: Bool = true,
+        gatedMic: Bool = false, isWriting: Bool = true
     ) -> CaptureHealth {
         CaptureHealth(
             secondsRecording: t,
@@ -33,7 +34,27 @@ final class MicWatchdogTests: XCTestCase {
             secondsWithoutSignal: signalSince ?? 0,
             secondsWithoutVoice: voiceSince ?? t,
             heardVoice: heardVoice,
-            hadSignal: hadSignal)
+            hadSignal: hadSignal,
+            deviceSendsZerosWhenQuiet: gatedMic,
+            isWriting: isWriting)
+    }
+
+    func testGatedMicrophonePausesAreNotAlarms() {
+        // A mic known to send exact zeros when quiet: speech, a 5 s pause of zeros, speech.
+        let actions = run(seconds: 20) { t, _ in
+            if t < 4 { return self.health(t, voiceSince: 0, heardVoice: true, gatedMic: true) }
+            if t < 9 { return self.health(t, signalSince: t - 4, voiceSince: t - 4, heardVoice: true, gatedMic: true) }
+            return self.health(t, voiceSince: 0, heardVoice: true, gatedMic: true)
+        }
+        XCTAssertEqual(actions.map(\.1), [])
+    }
+
+    func testRecordingFileThatStopsWritingFailsAtOnce() {
+        let actions = run(seconds: 5) { t, _ in
+            self.health(t, voiceSince: 0, heardVoice: true, isWriting: t < 2)
+        }
+        XCTAssertEqual(actions.map(\.1), [.fail])
+        XCTAssertEqual(actions[0].0, 2, accuracy: 0.01)
     }
 
     func testDeadMicrophoneIsRepairedThenReportedWithinSeconds() {

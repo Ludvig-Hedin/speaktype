@@ -816,7 +816,9 @@ struct MiniRecorderView: View {
                     micWatchTask = nil
                     micWarning = false
                     MicAlert.play()
-                    if health.hadSignal {
+                    if !health.isWriting {
+                        failRecordingFile(keep: health.hadSignal)
+                    } else if health.hadSignal {
                         // Keep everything recorded before the microphone dropped out; the
                         // normal stop saves it to History even when it holds no speech.
                         stopAndTranscribe()
@@ -833,6 +835,23 @@ struct MiniRecorderView: View {
         micWatchTask?.cancel()
         micWatchTask = nil
         micWarning = false
+    }
+
+    /// The recording file stopped accepting audio. Stop now (keeping what the file holds, if
+    /// anything) instead of letting the speaker talk into nothing.
+    private func failRecordingFile(keep: Bool) {
+        audioRecorder.invalidateSession()
+        if keep {
+            stopAndTranscribe()
+            return
+        }
+        isListening = false
+        isStoppingRecording = true
+        Task {
+            _ = await audioRecorder.stopRecording(discardOutput: true)
+            isStoppingRecording = false
+        }
+        showMessage("Recording stopped working. Try again.", seconds: 4)
     }
 
     /// The microphone delivered no buffers or only exact zeros: there is no sound to keep.

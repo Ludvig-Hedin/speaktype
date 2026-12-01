@@ -14,6 +14,11 @@ nonisolated struct CaptureHealth: Equatable, Sendable {
     /// Any buffer that was not exact digital silence. A working microphone always has some
     /// room noise, so this separates a dead input from a quiet room.
     var hadSignal: Bool
+    /// This input delivered real audio in an earlier take, so exact zeros mean a quiet room
+    /// (some mics gate silence to zero), not a dead input.
+    var deviceSendsZerosWhenQuiet: Bool = false
+    /// The recording file is still being written.
+    var isWriting: Bool = true
 }
 
 /// Decides, a few times a second while dictating, whether the microphone is really delivering
@@ -54,6 +59,13 @@ nonisolated struct MicWatchdog {
         let noBuffers = health.secondsWithoutBuffers >= Self.noBuffersRestart
         let onlyZeros = health.secondsWithoutSignal >= Self.zerosRestart
             && health.secondsWithoutBuffers < health.secondsWithoutSignal
+            && !health.deviceSendsZerosWhenQuiet
+
+        if !health.isWriting, health.secondsRecording >= 0.5 {
+            // The file stopped taking audio: anything said from now on would be lost.
+            failed = true
+            return .fail
+        }
 
         if !health.hadSignal, noBuffers || onlyZeros {
             // Nothing audible yet, so a rebuild costs nothing.

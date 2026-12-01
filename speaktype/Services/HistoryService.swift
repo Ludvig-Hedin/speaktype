@@ -218,7 +218,7 @@ class HistoryService: ObservableObject {
             while !Task.isCancelled {
                 guard self.items.contains(where: { $0.queuedRetry != nil }) else { return }
                 if NetworkReachability.shared.isOnline,
-                   !AudioRecordingService.shared.isRecordingOrStarting,
+                   !AudioRecordingService.shared.isMicBusy,
                    self.retryingItemIDs.isEmpty,
                    let item = self.items.last(where: {
                        !self.deletingIDs.contains($0.id)
