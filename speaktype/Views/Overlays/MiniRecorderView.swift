@@ -837,8 +837,8 @@ struct MiniRecorderView: View {
         micWarning = false
     }
 
-    /// The recording file stopped accepting audio. Stop now (keeping what the file holds, if
-    /// anything) instead of letting the speaker talk into nothing.
+    /// The recording file stopped accepting audio. Stop now instead of letting the speaker talk
+    /// into nothing; with `keep`, the take goes through the normal stop and its History entry.
     private func failRecordingFile(keep: Bool) {
         audioRecorder.invalidateSession()
         if keep {
