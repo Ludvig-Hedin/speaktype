@@ -46,8 +46,8 @@
     { "@type": "Question", "name": "Is Hum free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Every feature is free, with no account and no word limit. Hum is open source under the MIT license." } },
     { "@type": "Question", "name": "Does it work offline?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Whisper turns your voice into text on your Mac, so dictation works without internet. Optional cloud cleanup and cloud engines need a connection and your own key." } },
     { "@type": "Question", "name": "Which languages does it understand?", "acceptedAnswer": { "@type": "Answer", "text": "99 languages, including English and Swedish. Hum can detect the language for you, or you can pick one." } },
-    { "@type": "Question", "name": "Which Macs can run it?", "acceptedAnswer": { "@type": "Answer", "text": "Macs with macOS 14 or later. Apple Silicon is recommended. The first time a model loads it can take 30 to 60 seconds." } },
-    { "@type": "Question", "name": "What does Hum need access to?", "acceptedAnswer": { "@type": "Answer", "text": "The microphone, to hear you, and Accessibility, to put the text where your cursor is. Hum asks for both the first time you open it." } },
+    { "@type": "Question", "name": "Which Macs can run it?", "acceptedAnswer": { "@type": "Answer", "text": "Macs with macOS 14 or later. Apple Silicon is recommended. The first time a model loads it can take up to a minute." } },
+    { "@type": "Question", "name": "What does Hum need access to?", "acceptedAnswer": { "@type": "Answer", "text": "The microphone, to hear you, and Accessibility, to put the text where your cursor is. Hum asks for both the first time you open it. Recording a meeting also asks to record your Mac’s sound the first time you use it (macOS 14.2 or later)." } },
     { "@type": "Question", "name": "Is it safe to install?", "acceptedAnswer": { "@type": "Answer", "text": "Every release is signed with an Apple Developer ID and notarized by Apple, and the full source code is on GitHub." } }
   ]
 }
@@ -116,7 +116,7 @@
   /* Hero */
   .hero { text-align: center; padding-top: 104px; padding-bottom: 64px; }
   h1 { font-size: 64px; line-height: 1.05; font-weight: 500; letter-spacing: -0.035em; margin: 0 auto; }
-  h1 .line { display: block; }
+  h1 .line { display: block; text-wrap: balance; }
   h1 .w { display: inline-block; }
   .lede { max-width: 33em; margin: 24px auto 0; color: var(--body); font-size: 18px; }
   .actions { display: flex; justify-content: center; gap: 10px; margin-top: 32px; flex-wrap: wrap; }
@@ -211,7 +211,8 @@
     display: flex; flex-direction: column; justify-content: space-between; padding: 12px 14px;
     font-size: 15px; font-weight: 500; color: var(--ink); transition: transform .18s var(--ease), box-shadow .18s var(--ease);
   }
-  .key svg { width: 16px; height: 16px; color: var(--muted); align-self: flex-end; }
+  .key span { align-self: flex-end; }
+  .key svg { width: 16px; height: 16px; color: var(--muted); align-self: flex-start; }
   .key.down { transform: translateY(3px); box-shadow: 0 0 0 1px var(--line), 0 1px 0 #dcdad6, 0 4px 10px rgba(0,0,0,.05); }
   .pic .pill { opacity: 1; transform: none; }
   .mini-text { width: 80%; background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--line); padding: 16px 18px; font-size: 14px; line-height: 1.5; color: var(--ink); }
@@ -219,6 +220,7 @@
   .rows { margin-top: 48px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; }
   .row { border-top: 1px solid var(--line); padding: 20px 0 28px; }
   .row h3 { margin-top: 0; }
+  .rows .row:nth-last-child(-n+2) { padding-bottom: 0; }
 
   /* Privacy block */
   .privacy { margin-top: 160px; border-radius: 28px; background: var(--ink); color: #fff; padding: 72px 64px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: start; }
@@ -286,6 +288,7 @@
     .apps-label { display: none; }
     .steps { grid-template-columns: 1fr; gap: 40px; }
     .rows { grid-template-columns: 1fr; }
+    .rows .row:nth-last-child(2) { padding-bottom: 28px; }
     .privacy, .end { margin-top: 96px; }
     .privacy { border-radius: 20px; }
     .end .stage { height: 400px; }
@@ -348,7 +351,7 @@
     <p class="sub reveal">You talk much faster than you type. Hum keeps up.</p>
     <div class="steps">
       <div class="step reveal">
-        <div class="pic" aria-hidden="true"><div class="key" id="key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.8 1.9 2.6 3.9 2.6 6.2S9.8 12.3 8 14.2C6.2 12.3 5.4 10.3 5.4 8S6.2 3.7 8 1.8z"/></svg>fn</div></div>
+        <div class="pic" aria-hidden="true"><div class="key" id="key"><span>fn</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.8 1.9 2.6 3.9 2.6 6.2S9.8 12.3 8 14.2C6.2 12.3 5.4 10.3 5.4 8S6.2 3.7 8 1.8z"/></svg></div></div>
         <div class="num">01</div><h3>Hold fn</h3><p>Or any shortcut you like. Hold while you talk, or tap to start and stop.</p>
       </div>
       <div class="step reveal">
@@ -394,8 +397,8 @@
       <details><summary>Is Hum free?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">Yes. Every feature is free, with no account and no word limit. Hum is open source under the MIT license.</div></details>
       <details><summary>Does it work offline?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">Yes. Whisper turns your voice into text on your Mac, so dictation works without internet. Optional cloud cleanup and cloud engines need a connection and your own key.</div></details>
       <details><summary>Which languages does it understand?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">99 languages, including English and Swedish. Hum can detect the language for you, or you can pick one.</div></details>
-      <details><summary>Which Macs can run it?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">Macs with macOS 14 or later. Apple Silicon is recommended. The first time a model loads it can take 30 to 60 seconds.</div></details>
-      <details><summary>What does Hum need access to?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">The microphone, to hear you, and Accessibility, to put the text where your cursor is. Hum asks for both the first time you open it.</div></details>
+      <details><summary>Which Macs can run it?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">Macs with macOS 14 or later. Apple Silicon is recommended. The first time a model loads it can take up to a minute.</div></details>
+      <details><summary>What does Hum need access to?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">The microphone, to hear you, and Accessibility, to put the text where your cursor is. Hum asks for both the first time you open it. Recording a meeting also asks to record your Mac’s sound the first time you use it (macOS 14.2 or later).</div></details>
       <details><summary>Is it safe to install?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></summary><div class="a">Every release is signed with an Apple Developer ID and notarized by Apple, and the full source code is on GitHub.</div></details>
     </div>
   </section>
@@ -481,7 +484,7 @@
   scenes.forEach(function (s, i) {
     var b = document.createElement("button");
     b.type = "button"; b.textContent = s.app; b.setAttribute("aria-pressed", i === 0 ? "true" : "false");
-    b.addEventListener("click", function () { pick(i); });
+    if (!still) b.addEventListener("click", function () { pick(i); });
     seg.appendChild(b);
   });
   function mark(i) { seg.querySelectorAll("button").forEach(function (b, j) { b.setAttribute("aria-pressed", j === i ? "true" : "false"); }); }
@@ -505,8 +508,11 @@
     return;
   }
 
-  setInterval(function () { key.classList.add("down"); setTimeout(function () { key.classList.remove("down"); }, 1700); }, 2600);
+  var stepsVisible = false;
+  if ("IntersectionObserver" in window) new IntersectionObserver(function (e) { stepsVisible = e[0].isIntersecting; }).observe($("how"));
+  setInterval(function () { if (!stepsVisible || document.hidden) return; key.classList.add("down"); setTimeout(function () { key.classList.remove("down"); }, 1700); }, 2600);
 
+  var visible = true;
   // Live bars for both pills.
   var listening = false, level = 0, target = 0, level2 = 0, target2 = 0;
   requestAnimationFrame(function frame(t) {
@@ -514,12 +520,12 @@
     else level *= 0.8;
     if (Math.random() < 0.1) target2 = 0.3 + Math.random() * 0.7;
     level2 += (target2 - level2) * (target2 > level2 ? 0.6 : 0.18);
-    paint(bars, level, t); paint(bars2, level2, t);
+    if (visible) paint(bars, level, t);
+    if (stepsVisible) paint(bars2, level2, t);
     requestAnimationFrame(frame);
   });
 
   // Only run the demo while it is on screen.
-  var visible = true;
   if ("IntersectionObserver" in window) new IntersectionObserver(function (e) { visible = e[0].isIntersecting; }).observe($("stage"));
   var token = 0, current = 0;
   function wait(ms, my) { return new Promise(function (r, x) { setTimeout(function () { my !== token ? x("stop") : r(); }, ms); }); }
