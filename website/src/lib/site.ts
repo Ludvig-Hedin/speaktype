@@ -34,7 +34,7 @@ export const ALL_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 
 /** DMG filename attached to each GitHub release (for /releases/latest/download/...). */
 export const DMG_ASSET_NAME =
-  process.env.NEXT_PUBLIC_DMG_FILENAME?.trim() || "SpeakType.dmg";
+  process.env.NEXT_PUBLIC_DMG_FILENAME?.trim() || "Hum.dmg";
 
 /**
  * Direct download of the latest release asset — GitHub redirects to the file.

@@ -144,7 +144,7 @@ dmg:
 	@echo "💿 Creating DMG installer..."
 	@make build-release
 	@mkdir -p dist
-	@rm -f dist/SpeakType.dmg
+	@rm -f dist/Hum.dmg
 	@# Find the app
 	@APP_PATH=$$(find ~/Library/Developer/Xcode/DerivedData/speaktype-*/Build/Products/Release -name "speaktype.app" -type d 2>/dev/null | head -n 1); \
 	if [ -z "$$APP_PATH" ]; then \
@@ -161,7 +161,7 @@ dmg:
 		cd ..; \
 	fi; \
 	create-dmg \
-		--volname "SpeakType" \
+		--volname "Hum" \
 		--volicon "speaktype/Assets.xcassets/AppIcon.appiconset/icon_512x512.png" \
 		--background "dmg-assets/dmg-background.png" \
 		--window-pos 200 120 \
@@ -170,11 +170,11 @@ dmg:
 		--icon "speaktype.app" 180 170 \
 		--hide-extension "speaktype.app" \
 		--app-drop-link 480 170 \
-		"dist/SpeakType.dmg" \
+		"dist/Hum.dmg" \
 		"$$APP_PATH"
-	@echo "✅ Created dist/SpeakType.dmg"
-	@echo "   Use this filename on GitHub releases for …/releases/latest/download/SpeakType.dmg"
-	@ls -lh dist/SpeakType.dmg
+	@echo "✅ Created dist/Hum.dmg"
+	@echo "   Use this filename on GitHub releases for …/releases/latest/download/Hum.dmg"
+	@ls -lh dist/Hum.dmg
 
 # Prepare release (both ZIP and DMG)
 release:
@@ -185,13 +185,13 @@ release:
 	@echo ""
 	@echo "✅ Release artifacts ready in dist/"
 	@echo "   - SpeakType.zip (for GitHub Releases)"
-	@echo "   - SpeakType.dmg (for direct download)"
+	@echo "   - Hum.dmg (for direct download)"
 	@echo ""
 	@echo "Next steps:"
 	@echo "  1. Create a git tag: git tag v1.0.0"
 	@echo "  2. Push tag: git push origin v1.0.0"
 	@echo "  3. GitHub Actions will create the release automatically"
-	@echo "  OR manually: gh release create v1.0.0 dist/SpeakType.dmg --title 'SpeakType v1.0.0'"
+	@echo "  OR manually: gh release create v1.0.0 dist/Hum.dmg --title 'Hum v1.0.0'"
 
 # Generate documentation
 docs:

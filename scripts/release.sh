@@ -92,7 +92,19 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "🔐 Checking notarization credentials..."
 echo ""
 
-if ! xcrun notarytool history --keychain-profile "AC_PASSWORD" &>/dev/null; then
+# Notarization login: an App Store Connect API key when one is on this Mac
+# (~/.appstoreconnect/private/AuthKey_<id>.p8 plus ~/.appstoreconnect/issuer_id,
+# or ASC_KEY_PATH / ASC_KEY_ID / ASC_ISSUER_ID), else the "AC_PASSWORD" keychain profile.
+ASC_KEY_PATH="${ASC_KEY_PATH:-$(ls "$HOME"/.appstoreconnect/private/AuthKey_*.p8 2>/dev/null | head -n 1)}"
+ASC_KEY_ID="${ASC_KEY_ID:-$(basename "${ASC_KEY_PATH:-x}" .p8 | sed 's/^AuthKey_//')}"
+ASC_ISSUER_ID="${ASC_ISSUER_ID:-$(cat "$HOME/.appstoreconnect/issuer_id" 2>/dev/null)}"
+if [ -f "$ASC_KEY_PATH" ] && [ -n "$ASC_ISSUER_ID" ]; then
+  NOTARY_AUTH=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+else
+  NOTARY_AUTH=(--keychain-profile "AC_PASSWORD")
+fi
+
+if ! xcrun notarytool history "${NOTARY_AUTH[@]}" &>/dev/null; then
   echo "❌ Keychain profile 'AC_PASSWORD' not found"
   echo ""
   echo "═══════════════════════════════════════════════════════"
@@ -159,7 +171,7 @@ codesign --verify --deep --strict "$APP_PATH"
 echo "✅ App signature verified"
 
 # Step 8: Create DMG
-DMG_NAME="SpeakType-${VERSION}.dmg"
+DMG_NAME="Hum-${VERSION}.dmg"
 
 echo ""
 echo "💿 Creating DMG..."
@@ -212,7 +224,7 @@ echo "(This typically takes 2-5 minutes)"
 echo ""
 
 SUBMIT_OUTPUT=$(xcrun notarytool submit "$DMG_NAME" \
-  --keychain-profile "AC_PASSWORD" \
+  "${NOTARY_AUTH[@]}" \
   --wait \
   2>&1)
 
@@ -235,9 +247,9 @@ if echo "$SUBMIT_OUTPUT" | grep -q "status: Accepted"; then
   spctl --assess --type open --context context:primary-signature --verbose "$DMG_NAME" || true
 
   mkdir -p dist
-  cp -f "$DMG_NAME" "dist/SpeakType.dmg"
+  cp -f "$DMG_NAME" "dist/Hum.dmg"
   echo ""
-  echo "Also wrote dist/SpeakType.dmg (same build; upload with versioned DMG for website download URL)"
+  echo "Also wrote dist/Hum.dmg (same build; upload with versioned DMG for website download URL)"
   
   echo ""
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -271,9 +283,9 @@ if echo "$SUBMIT_OUTPUT" | grep -q "status: Accepted"; then
   echo ""
   if [[ $REPLY =~ ^[Yy]$ ]]; then
     if command -v gh &> /dev/null; then
-      # Single attachment: the versioned notarized DMG. A second upload of dist/SpeakType.dmg
-      # duplicates identical bytes. For .../releases/latest/download/SpeakType.dmg as a named asset,
-      # use deploy-release.sh (versioned + SpeakType.dmg) or set NEXT_PUBLIC_LATEST_DMG_URL; the
+      # Single attachment: the versioned notarized DMG. A second upload of dist/Hum.dmg
+      # duplicates identical bytes. For .../releases/latest/download/Hum.dmg as a named asset,
+      # use deploy-release.sh (versioned + Hum.dmg) or set NEXT_PUBLIC_LATEST_DMG_URL; the
       # site resolves the latest release's first .dmg via the GitHub API when no override is set.
       gh release create "v${VERSION}" "$DMG_NAME" --generate-notes
       echo ""
@@ -290,7 +302,7 @@ else
   if [ -n "$SUBMISSION_ID" ]; then
     echo ""
     echo "Fetching detailed logs..."
-    xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "AC_PASSWORD"
+    xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_AUTH[@]}"
   fi
   
   exit 1

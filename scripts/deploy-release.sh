@@ -7,7 +7,7 @@
 
 set -e
 
-echo "🚀 SpeakType Release Deployer"
+echo "🚀 Hum Release Deployer"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
@@ -31,7 +31,7 @@ if [ -f "dist/.release-dmg" ]; then
   DMG_PATH=$(cat dist/.release-dmg)
 else
   # Fall back to the conventional name
-  DMG_PATH="dist/SpeakType-${VERSION}.dmg"
+  DMG_PATH="dist/Hum-${VERSION}.dmg"
 fi
 
 if [ ! -f "$DMG_PATH" ]; then
@@ -40,12 +40,12 @@ if [ ! -f "$DMG_PATH" ]; then
   exit 1
 fi
 
-STABLE_DMG="dist/SpeakType.dmg"
+STABLE_DMG="dist/Hum.dmg"
 # Always refresh stable copy so it never points at an older build when redeploying.
 echo "Syncing ${STABLE_DMG} from ${DMG_PATH} (stable download URL)..."
 cp -f "$DMG_PATH" "$STABLE_DMG"
 
-echo "Stable DMG : ${STABLE_DMG} (for website /releases/latest/download/SpeakType.dmg)"
+echo "Stable DMG : ${STABLE_DMG} (for website /releases/latest/download/Hum.dmg)"
 
 echo "💿 DMG     : ${DMG_PATH}"
 echo "🏷️  Tag     : v${VERSION}"
@@ -91,12 +91,12 @@ fi
 # Fall back to --generate-notes if we end up with nothing
 if [ -z "$NOTES" ]; then
   gh release create "v${VERSION}" "$DMG_PATH" "$STABLE_DMG" \
-    --title "SpeakType v${VERSION}" \
+    --title "Hum v${VERSION}" \
     --generate-notes \
     --latest
 else
   gh release create "v${VERSION}" "$DMG_PATH" "$STABLE_DMG" \
-    --title "SpeakType v${VERSION}" \
+    --title "Hum v${VERSION}" \
     --notes "$NOTES" \
     --latest
 fi
