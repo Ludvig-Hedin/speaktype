@@ -45,3 +45,6 @@ dist/
 speaktype.xcodeproj/project.xcworkspace/xcuserdata/
 Config.xcconfig
 env.example
+
+# Vercel link for the Hum website
+site/.vercel

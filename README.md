@@ -39,7 +39,7 @@ Hum is a **privacy-first, offline voice dictation tool** for macOS. Unlike onlin
 
 ### Download
 
-**[Download Latest Release](https://github.com/Ludvig-Hedin/speaktype/releases/latest)**
+**[Download Latest Release](https://github.com/Ludvig-Hedin/speaktype/releases/latest)** · [Website](https://hum-mac.vercel.app)
 
 1. Download `Hum.dmg`
 2. Drag **Hum** to **Applications**
