@@ -64,7 +64,8 @@ final class DictationQualityTests: XCTestCase {
         XCTAssertNil(payload["temperature"])
         XCTAssertEqual(payload["reasoning"] as? [String: Bool], ["enabled": false])
         let messages = payload["messages"] as? [[String: String]]
-        XCTAssertEqual(messages?.last?["content"], "<transcript>\nKan du granska ändringarna?\n</transcript>")
+        XCTAssertEqual(messages?.last?["content"],
+                       "<transcript>\nKan du granska ändringarna?\n</transcript>\n\n" + RemoteCleanupClient.cleanupReminder)
     }
 
     func testCleanupKeepsDictatedQuestionButRejectsAnswerOrLeakedTags() {

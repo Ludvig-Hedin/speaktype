@@ -28,6 +28,83 @@ final class CleanupAndUploadTests: XCTestCase {
         XCTAssertTrue(WritingPolishService.isPlausibleCleanup(raw: "Thank you.", cleaned: "Thank you."))
     }
 
+    // A long dictated request to an agent. On 2026-12-01 the cleanup model replied to one like
+    // this ("I can't run commands on your Mac…") and the reply was pasted instead of the speech.
+    private let longRequest = """
+        Figure out the memory usage on this laptop and what is using so much. Right now I have \
+        like eight agents running, maybe ten, and that is how many I keep during the evening. \
+        I want many agents working at the same time while using as little memory as possible. \
+        Are there old processes still running? I want it to be automatic and just work. Can you \
+        build a small log so every megabyte is accounted for and we have a history? Maybe it is \
+        the servers the agents start, I don't know. Compare my setup with how others do it, do a \
+        deep dive locally and on the internet, ask me how I want things, and come up with a plan \
+        with some quick fixes and some long term ones. Let's fix this tonight.
+        """
+
+    func testCleanupGuardRejectsReplyToLongRequest() {
+        let reply = """
+            I can't run commands on your Mac or browse the internet from here, so I can't do the \
+            local deep dive directly. What I can do is give you a framework, the likely culprits, \
+            a plan, and the questions I need answered before we build the tooling.
+
+            **Why your memory disappears**
+
+            1. **Node processes are the main suspect.** Each process loads its own heap and its \
+            own copy of dependencies, so ten of them is several gigabytes before any real work.
+            2. **Duplicate processes.** Agents often spawn children and don't clean up when a \
+            session ends, which is the usual old processes problem.
+            """
+        XCTAssertFalse(WritingPolishService.isPlausibleCleanup(raw: longRequest, cleaned: reply))
+        // Same reply without the giveaway phrases or Markdown: caught by word overlap alone.
+        let plainReply = """
+            Memory disappears mostly because every background tool loads a separate heap and \
+            separate dependencies. Orphaned children keep running after sessions end. A watchdog \
+            script that samples resident size each minute, flags orphans and writes a rotating \
+            file would explain usage. Quitting heavy desktop software also helps. Typical \
+            developers running twenty assistants own sixty-four gigabyte machines or rent remote \
+            sandboxes, sharing one toolchain rather than spawning full stacks repeatedly.
+            """
+        XCTAssertFalse(WritingPolishService.keepsSpeakersWords(raw: longRequest, cleaned: plainReply))
+        XCTAssertFalse(WritingPolishService.isPlausibleCleanup(raw: longRequest, cleaned: plainReply))
+    }
+
+    func testCleanupGuardRejectsSwedishReplyAndSummary() {
+        let raw = """
+            Du behöver inte visa något förut nu, jag vet inte. Se till att alla kommentarerna är \
+            lösta och sen visa mig senaste status så att jag kan gå in och kommentera bilderna. \
+            Och sen vill jag att du ska komma ihåg att alltid ge mig en ny runda när du har gjort en ändring.
+            """
+        let reply = """
+            Du vill ha tre saker: att alla kommentarer blir lösta, en tydlig statusvy och en ny \
+            genomgång varje gång. Jag kan dock inte se tråden eller kommentarerna härifrån.
+            """
+        XCTAssertFalse(WritingPolishService.isPlausibleCleanup(raw: raw, cleaned: reply))
+        // A condensed rewrite that drops most of what was said is not a light cleanup either.
+        let summary = "Lös alla kommentarer, visa status och ge mig en ny runda efter varje ändring."
+        XCTAssertFalse(WritingPolishService.isPlausibleCleanup(raw: raw, cleaned: summary))
+    }
+
+    func testCleanupGuardAcceptsLightCleanupOfLongRequest() {
+        let cleaned = longRequest
+            .replacingOccurrences(of: "like eight agents running, maybe ten,", with: "eight agents running, maybe ten,")
+            .replacingOccurrences(of: "I don't know", with: "I don\u{2019}t know")
+        XCTAssertTrue(WritingPolishService.isPlausibleCleanup(raw: longRequest, cleaned: cleaned))
+        // A dictated "I can't" is the speaker's own words and stays allowed.
+        let raw = "um so I can't make it tomorrow, uh, can we move the meeting to Friday at ten instead please"
+        let fixed = "I can't make it tomorrow. Can we move the meeting to Friday at ten instead, please?"
+        XCTAssertTrue(WritingPolishService.isPlausibleCleanup(raw: raw, cleaned: fixed))
+        let swedish = "öh jag kan inte komma i morgon, kan vi flytta mötet till fredag klockan tio istället"
+        XCTAssertTrue(WritingPolishService.isPlausibleCleanup(
+            raw: swedish, cleaned: "Jag kan inte komma i morgon. Kan vi flytta mötet till fredag klockan tio istället?"))
+    }
+
+    func testCleanupReminderFollowsTranscript() {
+        let tagged = RemoteCleanupClient.taggedTranscript("fix the bug please")
+        XCTAssertTrue(tagged.hasPrefix("<transcript>\nfix the bug please\n</transcript>"))
+        XCTAssertTrue(tagged.hasSuffix(RemoteCleanupClient.cleanupReminder))
+        XCTAssertTrue(RemoteCleanupClient.systemPrompt.contains("Make minimal edits"))
+    }
+
     // MARK: - Cleanup catalog
 
     func testDefaultCleanupModelIsInCatalog() {
