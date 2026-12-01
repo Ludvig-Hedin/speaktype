@@ -28,12 +28,11 @@ nonisolated enum WritingPolishService {
     static func effectiveProvider(_ configuration: WritingPolishConfiguration) -> CleanupProvider {
         var provider = configuration.cleanupProvider
         if provider == .ollama,
-           SystemMemory.availableMemoryGB() < configuration.cleanupRAMThresholdGB {
-            if CleanupProvider.openRouter.hasKey() {
-                provider = .openRouter
-            } else if CleanupProvider.openAI.hasKey() {
-                provider = .openAI
-            }
+           SystemMemory.availableMemoryGB() < configuration.cleanupRAMThresholdGB,
+           let cloud = CleanupModel.model(id: configuration.cleanupModelID)?.provider,
+           cloud.isRemote, cloud.hasKey() {
+            // The cloud model last picked is the one the request will name, so use its company.
+            provider = cloud
         }
         return provider
     }
@@ -42,7 +41,7 @@ nonisolated enum WritingPolishService {
     static func configurationSummary(config: WritingPolishConfiguration) -> String {
         let provider = effectiveProvider(config)
         switch provider {
-        case .openRouter, .openAI:
+        case .openRouter, .openAI, .anthropic, .gemini:
             let model = CleanupModel.model(id: config.cleanupModelID)?.label ?? config.cleanupModelID
             if provider.hasKey() {
                 return "Cleans up via \(provider.displayName) · \(model)."

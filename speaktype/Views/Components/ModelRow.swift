@@ -55,32 +55,14 @@ struct ModelRow: View {
                         .font(Typography.caption)
                         .foregroundStyle(Color.textSecondary)
 
-                    // Size and ratings
-                    HStack(spacing: 14) {
-                        Text(model.size)
-                            .font(Typography.cardMeta)
-                            .foregroundStyle(Color.textMuted)
-
-                        // Speed rating
-                        HStack(spacing: 4) {
-                            Text("Speed")
-                                .font(Typography.cardMeta)
-                            RatingDots(value: model.speed, maxValue: 10, color: .orange)
-                            Text(String(format: "%.1f", model.speed))
-                                .font(Typography.cardMetaBold)
-                        }
-                        .foregroundStyle(Color.textMuted)
-
-                        // Accuracy rating
-                        HStack(spacing: 4) {
-                            Text("Accuracy")
-                                .font(Typography.cardMeta)
-                            RatingDots(value: model.accuracy, maxValue: 10, color: .green)
-                            Text(String(format: "%.1f", model.accuracy))
-                                .font(Typography.cardMetaBold)
-                        }
-                        .foregroundStyle(Color.textMuted)
-                    }
+                    // Same quality / speed bars as the cloud models, then download size.
+                    ModelFactsLine(
+                        rating: ModelRating(
+                            quality: Int((model.accuracy / 2).rounded()),
+                            speed: Int((model.speed / 2).rounded())
+                        ),
+                        cost: "Free · \(model.size)"
+                    )
 
                     // RAM warning for undersized devices
                     if let warning = model.ramWarning(deviceRAMGB: WhisperService.deviceRAMGB) {
@@ -335,26 +317,6 @@ private struct ModelMetaItem: View {
                 .font(Typography.cardMeta)
         }
         .foregroundStyle(Color.textMuted)
-    }
-}
-
-private struct RatingDots: View {
-    let value: Double
-    let maxValue: Double
-    let color: Color
-
-    private var filledDots: Int {
-        Int((value / maxValue) * 3)
-    }
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<3) { i in
-                Circle()
-                    .fill(i < filledDots ? color : Color.textMuted.opacity(0.3))
-                    .frame(width: 5, height: 5)
-            }
-        }
     }
 }
 

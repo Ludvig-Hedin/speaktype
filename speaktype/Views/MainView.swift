@@ -1,7 +1,11 @@
 import SwiftUI
 
 struct MainView: View {
-    @State private var selection: SidebarItem? = .dashboard
+    @State private var selection: SidebarItem?
+
+    init(initialSelection: SidebarItem = .dashboard) {
+        _selection = State(initialValue: initialSelection)
+    }
     @ObservedObject private var downloadService = ModelDownloadService.shared
     @AppStorage("hasShownModelPrompt") private var hasShownModelPrompt: Bool = false
     
@@ -62,7 +66,7 @@ struct MainView: View {
         case .aiModels:
             AIModelsView()
         case .settings:
-            SettingsView()
+            SettingsView(openAIModels: { selection = .aiModels })
         case .none:
             DashboardView(selection: $selection)
         }

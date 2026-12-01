@@ -69,6 +69,10 @@ enum ModelValidationService {
         // Repair the current selection if it no longer resolves.
         let current = UserDefaults.standard.string(forKey: WritingPolishUserDefaults.cleanupModelKey)
             ?? CleanupModel.defaultModelID
+        // Models used directly with Anthropic, OpenAI or Gemini aren't on OpenRouter's list.
+        if let model = CleanupModel.model(id: current), model.provider != .openRouter { return }
+        let provider = UserDefaults.standard.string(forKey: WritingPolishUserDefaults.cleanupProviderKey)
+        if let provider, provider != CleanupProvider.openRouter.rawValue { return }
         guard !live.contains(current) else { return }
 
         let fallback: String? = live.contains(CleanupModel.defaultModelID)

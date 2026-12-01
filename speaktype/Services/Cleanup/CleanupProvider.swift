@@ -1,34 +1,44 @@
 import Foundation
 
-/// Where the LLM cleanup step runs. Both remote options are OpenAI-compatible
-/// `/chat/completions`, so one client handles them by swapping base URL + key + headers.
+/// Where the LLM cleanup step runs. OpenRouter, OpenAI and Gemini speak OpenAI-compatible
+/// `/chat/completions`; Anthropic uses its own Messages API. Keys come from `AIProvider`.
 nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
     case openRouter   // default remote
-    case openAI       // secondary remote
+    case openAI
+    case anthropic
+    case gemini
     case ollama       // local (existing behavior)
 
     var id: String { rawValue }
 
-    var displayName: String {
+    var aiProvider: AIProvider? {
         switch self {
-        case .openRouter: return "OpenRouter"
-        case .openAI: return "OpenAI"
-        case .ollama: return "Local (Ollama)"
-        }
-    }
-
-    var isRemote: Bool { self != .ollama }
-
-    /// Base URL including the version path (no trailing slash). `nil` for local.
-    var baseURL: String? {
-        switch self {
-        case .openRouter: return "https://openrouter.ai/api/v1"
-        case .openAI: return "https://api.openai.com/v1"
+        case .openRouter: return .openRouter
+        case .openAI: return .openAI
+        case .anthropic: return .anthropic
+        case .gemini: return .gemini
         case .ollama: return nil
         }
     }
 
+    var displayName: String {
+        aiProvider?.shortName ?? "Local (Ollama)"
+    }
+
+    var isRemote: Bool { self != .ollama }
+
+    /// Base URL including the version path (no trailing slash). `nil` for local and Anthropic.
+    var baseURL: String? {
+        switch self {
+        case .openRouter: return "https://openrouter.ai/api/v1"
+        case .openAI: return "https://api.openai.com/v1"
+        case .gemini: return GeminiAPI.base + "/openai"
+        case .anthropic, .ollama: return nil
+        }
+    }
+
     var chatCompletionsURL: URL? {
+        if self == .anthropic { return AnthropicAPI.messagesURL }
         guard let baseURL else { return nil }
         return URL(string: baseURL + "/chat/completions")
     }
@@ -38,34 +48,26 @@ nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
         return URL(string: baseURL + "/models")
     }
 
-    /// Keychain account for the key. OpenAI shares the STT OpenAI key (`openai_api_key`).
-    var keychainAccount: String {
-        switch self {
-        case .openRouter: return "openrouter_api_key"
-        case .openAI: return "openai_api_key"
-        case .ollama: return ""
-        }
-    }
+    /// Keychain account for the key, shared with speech to text where the company does both.
+    var keychainAccount: String { aiProvider?.keychainAccount ?? "" }
 
-    /// Env var checked before the Keychain (matches the Part 3 `key_env` fields).
-    var envVar: String? {
-        switch self {
-        case .openRouter: return "OPENROUTER_API_KEY"
-        case .openAI: return "OPENAI_API_KEY"
-        case .ollama: return nil
-        }
-    }
+    /// Env var checked before the Keychain.
+    var envVar: String? { aiProvider?.envVar }
 
-    var apiKeyURL: String? {
-        switch self {
-        case .openRouter: return "https://openrouter.ai/keys"
-        case .openAI: return "https://platform.openai.com/api-keys"
-        case .ollama: return nil
-        }
-    }
+    var apiKeyURL: String? { aiProvider?.apiKeyURL.absoluteString }
 
     func hasKey() -> Bool {
-        guard isRemote else { return true }
-        return RemoteAPIKeyStore.hasKey(account: keychainAccount, envVar: envVar)
+        guard let aiProvider else { return true }
+        return aiProvider.hasKey
+    }
+
+    init?(_ provider: AIProvider) {
+        switch provider {
+        case .openRouter: self = .openRouter
+        case .openAI: self = .openAI
+        case .anthropic: self = .anthropic
+        case .gemini: self = .gemini
+        case .groq: return nil
+        }
     }
 }

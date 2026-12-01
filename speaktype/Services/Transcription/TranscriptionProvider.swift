@@ -6,6 +6,7 @@ enum TranscriptionProviderKind: String, Codable, CaseIterable {
     case openRouter
     case openAI
     case groq
+    case gemini
 
     var displayName: String {
         switch self {
@@ -13,6 +14,7 @@ enum TranscriptionProviderKind: String, Codable, CaseIterable {
         case .openRouter: return "OpenRouter"
         case .openAI: return "OpenAI"
         case .groq: return "Groq"
+        case .gemini: return "Gemini"
         }
     }
 

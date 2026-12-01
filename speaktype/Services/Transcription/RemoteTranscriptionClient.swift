@@ -67,7 +67,10 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         // Upload a compressed copy (~8× smaller, ~3× faster round trip). If the encoder fails,
         // or a model rejects the format with a 4xx, send the original WAV instead.
         let encodingStarted = Date()
-        let compressed = audioFile.pathExtension == "m4a" ? nil : await AudioUploadEncoder.compressedCopy(of: audioFile)
+        // Gemini reads WAV reliably; keep it uncompressed unless it would pass the inline limit.
+        let geminiKeepsWAV = provider == .gemini && Self.fileSize(audioFile) <= Self.geminiInlineWAVLimit
+        let compressed = audioFile.pathExtension == "m4a" || geminiKeepsWAV
+            ? nil : await AudioUploadEncoder.compressedCopy(of: audioFile)
         let elapsedEncoding = Date().timeIntervalSince(encodingStarted)
         AppLogger.transcription.notice(
             "stage=upload_audio_encode seconds=\(elapsedEncoding, format: .fixed(precision: 3)) compressed=\(compressed != nil)")
@@ -185,7 +188,17 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
 
     // MARK: - Helpers
 
+    /// Gemini takes audio inline up to ~20 MB per request; leave room for the base64 overhead.
+    static let geminiInlineWAVLimit: Int64 = 14_000_000
+
+    private static func fileSize(_ url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? .max
+    }
+
     func makeRequest(key: String, audioData: Data, filename: String, language: String, dictionary: String) throws -> URLRequest {
+        if provider == .gemini {
+            return try makeGeminiRequest(key: key, audioData: audioData, filename: filename, language: language, dictionary: dictionary)
+        }
         guard let url = provider.transcriptionURL else { throw ClientError.badURL }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -231,6 +244,58 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         return request
     }
 
+    /// Gemini has no transcription endpoint; it listens to the audio in a normal
+    /// `generateContent` call with a strict "write down exactly what was said" instruction.
+    func makeGeminiRequest(key: String, audioData: Data, filename: String, language: String, dictionary: String) throws -> URLRequest {
+        guard let url = GeminiAPI.generateContentURL(model: model.id) else { throw ClientError.badURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
+        let mime: String
+        switch ext {
+        case "wav": mime = "audio/wav"
+        case "mp3": mime = "audio/mp3"
+        case "flac": mime = "audio/flac"
+        case "ogg": mime = "audio/ogg"
+        case "aac": mime = "audio/aac"
+        default: mime = "audio/mp4"
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "contents": [[
+                "role": "user",
+                "parts": [
+                    ["text": Self.geminiInstruction(language: language, keywords: DictationHints.keywords(in: dictionary))],
+                    ["inline_data": ["mime_type": mime, "data": audioData.base64EncodedString()]],
+                ],
+            ]],
+            "generationConfig": ["temperature": 0],
+        ])
+        return request
+    }
+
+    static func geminiInstruction(language: String, keywords: [String]) -> String {
+        var lines = [
+            "Transcribe the speech in this audio exactly as spoken.",
+            "Return only the transcript text: no timestamps, speaker labels, quotes, headings or comments.",
+            "Never translate. Keep every word in the language it was spoken in.",
+            "If there is no speech, return an empty response.",
+        ]
+        if language == DictationHints.swedishEnglish {
+            lines.append("The speaker mixes Swedish and English.")
+        } else if let single = DictationHints.singleLanguage(language),
+                  let name = Locale(identifier: "en").localizedString(forLanguageCode: single) {
+            lines.append("The speech is in \(name).")
+        }
+        if !keywords.isEmpty {
+            lines.append("Words that may appear: \(keywords.joined(separator: ", ")).")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private static func multipartBody(
         boundary: String, audioData: Data, filename: String, fields: [(String, String)]
     ) -> Data {
@@ -259,7 +324,17 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        return json["text"] as? String
+        if let text = json["text"] as? String { return text }
+        // Gemini generateContent: candidates[0].content.parts[].text
+        if let candidates = json["candidates"] as? [[String: Any]],
+           let content = candidates.first?["content"] as? [String: Any],
+           let parts = content["parts"] as? [[String: Any]] {
+            let text = parts.compactMap { $0["text"] as? String }.joined()
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // A clip with no speech comes back with no parts at all.
+        if json["candidates"] != nil { return "" }
+        return nil
     }
 
     private static func audioDuration(url: URL) async -> TimeInterval? {

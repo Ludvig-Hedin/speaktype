@@ -7,6 +7,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.43] - 2026-12-01
+- **One API key per company.** Add keys for OpenAI, Anthropic (Claude), Google Gemini, OpenRouter or Groq once, and Hum uses each key for everything that company can do. Keys are checked when you save them.
+- **New AI Models page:** a strip at the top shows what runs your dictation right now, every model has its logo plus quality, speed and price, and companies without a key fold away. Speech to text, polish and keys moved here from Settings.
+- **New choices:** Gemini for speech to text, and Claude, GPT and Gemini directly for polish.
+- **Dock:** Hum shows in the Dock by default again. "Run in background" in Settings still hides it.
+
 ## [1.0.42] - 2026-12-01
 - **Download is now called Hum.dmg** (was SpeakType.dmg). The app inside is unchanged.
 

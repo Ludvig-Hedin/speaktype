@@ -607,7 +607,7 @@ struct OnboardingTranscriptionEnginePage: View {
                     .multilineTextAlignment(.center)
 
                 Text(
-                    "On-device keeps every recording on your Mac. Cloud (OpenAI or Groq) can be faster and lighter on resources, but uploads your audio. Automatic balances both based on your Mac's load. You can change this anytime in Settings."
+                    "On-device keeps every recording on your Mac. Cloud (OpenAI, Gemini, OpenRouter or Groq) can be faster and lighter on resources, but uploads your audio. Automatic balances both based on your Mac's load. You can change this anytime in AI Models."
                 )
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
@@ -648,7 +648,7 @@ struct OnboardingTranscriptionEnginePage: View {
                 }
 
                 if mode.canUseRemote {
-                    Text("You'll add your \(TranscriptionModeUserDefaults.selectedRemoteProvider?.displayName ?? "provider") API key in Settings → Transcription engine.")
+                    Text("You'll pick a cloud model and add its API key in AI Models.")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.textMuted)
                         .multilineTextAlignment(.center)

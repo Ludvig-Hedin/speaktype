@@ -6,20 +6,84 @@ import SwiftUI
 // MARK: - Settings (one centered column, grouped like System Settings / Linear)
 
 struct SettingsView: View {
+    /// Opens the AI Models page, where speech to text, polish and API keys now live.
+    var openAIModels: () -> Void = {}
+
     var body: some View {
         PageScaffold(title: "Settings", spacing: 16) {
             ShortcutsSection()
+            AIModelsLinkSection(open: openAIModels)
             GeneralBehaviorSection()
             SpokenLanguageSection()
             InputDeviceSection()
             AppearanceSection()
             UpdatesSection()
             PermissionsSection()
-
-            // Advanced / optional configuration, at the bottom.
-            RemoteTranscriptionSettingsSection()
-            WritingPolishSettingsSection()
         }
+    }
+}
+
+// MARK: - AI models link
+
+/// Speech to text, polish and API keys live on the AI Models page; this row shows what runs
+/// now and takes you there.
+private struct AIModelsLinkSection: View {
+    let open: () -> Void
+
+    @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
+    @AppStorage(WritingPolishUserDefaults.enabledKey) private var polishEnabled = true
+    @AppStorage(WritingPolishUserDefaults.cleanupProviderKey) private var cleanupProviderRaw =
+        WritingPolishUserDefaults.defaultCleanupProvider
+    @AppStorage(WritingPolishUserDefaults.cleanupModelKey) private var cleanupModelID =
+        WritingPolishUserDefaults.defaultCleanupModel
+    @AppStorage(TranscriptionModeUserDefaults.remoteProviderKey) private var providerRaw = ""
+    @AppStorage(TranscriptionModeUserDefaults.remoteModelKey) private var remoteModelId = ""
+    @State private var isHovered = false
+
+    private var summary: String {
+        let mode = TranscriptionMode(rawValue: modeRaw) ?? .localOnly
+        var speech = "On this Mac"
+        if mode != .localOnly, let provider = RemoteProvider(rawValue: providerRaw) {
+            let picked = RemoteTranscriptionModel.model(id: remoteModelId)
+            let model = picked?.provider == provider ? picked : RemoteTranscriptionModel.defaultModel(for: provider)
+            speech = model?.name ?? provider.displayName
+        }
+        let polish: String
+        if !polishEnabled {
+            polish = "no polish"
+        } else if cleanupProviderRaw == CleanupProvider.ollama.rawValue {
+            polish = "Ollama polish"
+        } else {
+            polish = (CleanupModel.model(id: cleanupModelID)?.label ?? "Cloud") + " polish"
+        }
+        return "\(speech) · \(polish)"
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AI models and API keys")
+                        .font(Typography.bodyMedium)
+                        .foregroundStyle(Color.textPrimary)
+                    Text(summary)
+                        .font(Typography.caption)
+                        .foregroundStyle(Color.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.textMuted)
+            }
+            .padding(.horizontal, Constants.UI.cardPadding)
+            .padding(.vertical, 16)
+            .background(isHovered ? Color.bgHover.opacity(0.5) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.stPlain)
+        .themedCard(padding: 0)
+        .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
     }
 }
 
@@ -186,7 +250,7 @@ private struct ShortcutsSection: View {
 
 private struct GeneralBehaviorSection: View {
     @AppStorage("showMenuBarIcon") private var showMenuBarIcon: Bool = true
-    @AppStorage("showDockIcon") private var showDockIcon: Bool = false
+    @AppStorage("showDockIcon") private var showDockIcon: Bool = true
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = true
 
     var body: some View {

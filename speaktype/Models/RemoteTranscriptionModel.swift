@@ -1,21 +1,36 @@
 import Foundation
 
-/// A cloud transcription provider. Both currently expose an OpenAI-compatible
-/// `/v1/audio/transcriptions` endpoint, so one client handles both via a per-provider base URL.
+/// A cloud transcription provider. OpenAI, OpenRouter and Groq expose an OpenAI-compatible
+/// `/v1/audio/transcriptions` endpoint; Gemini is called through its own `generateContent`.
+/// Keys, links and names come from the shared `AIProvider` list.
 enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
     case openRouter
     case openAI
     case groq
+    case gemini
 
     var id: String { rawValue }
 
-    var displayName: String {
+    var aiProvider: AIProvider {
         switch self {
-        case .openRouter: return "OpenRouter"
-        case .openAI: return "OpenAI"
-        case .groq: return "Groq"
+        case .openRouter: return .openRouter
+        case .openAI: return .openAI
+        case .groq: return .groq
+        case .gemini: return .gemini
         }
     }
+
+    init?(_ provider: AIProvider) {
+        switch provider {
+        case .openRouter: self = .openRouter
+        case .openAI: self = .openAI
+        case .groq: self = .groq
+        case .gemini: self = .gemini
+        case .anthropic: return nil
+        }
+    }
+
+    var displayName: String { aiProvider.shortName }
 
     /// Base URL (no trailing slash). Groq's OpenAI-compatible surface lives under `/openai`.
     var baseURLString: String {
@@ -23,6 +38,7 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
         case .openRouter: return "https://openrouter.ai/api"
         case .openAI: return "https://api.openai.com"
         case .groq: return "https://api.groq.com/openai"
+        case .gemini: return GeminiAPI.base
         }
     }
 
@@ -31,39 +47,22 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
     var transcriptionURL: URL? { URL(string: baseURLString + transcriptionPath) }
 
     /// Keychain account name for this provider's API key (see `RemoteAPIKeyStore`).
-    var keychainAccount: String {
-        switch self {
-        case .openRouter: return "openrouter_api_key"
-        case .openAI: return "openai_api_key"
-        case .groq: return "groq_api_key"
-        }
-    }
+    var keychainAccount: String { aiProvider.keychainAccount }
 
     /// Env var checked before the Keychain (dev convenience).
-    var envVar: String {
-        switch self {
-        case .openRouter: return "OPENROUTER_API_KEY"
-        case .openAI: return "OPENAI_API_KEY"
-        case .groq: return "GROQ_API_KEY"
-        }
-    }
+    var envVar: String { aiProvider.envVar }
 
     var providerKind: TranscriptionProviderKind {
         switch self {
         case .openRouter: return .openRouter
         case .openAI: return .openAI
         case .groq: return .groq
+        case .gemini: return .gemini
         }
     }
 
     /// Where the user creates an API key — shown as a help link in settings.
-    var apiKeyURL: String {
-        switch self {
-        case .openRouter: return "https://openrouter.ai/keys"
-        case .openAI: return "https://platform.openai.com/api-keys"
-        case .groq: return "https://console.groq.com/keys"
-        }
-    }
+    var apiKeyURL: String { aiProvider.apiKeyURL.absoluteString }
 }
 
 /// A remote transcription model + its pricing, used for the picker and cost estimation.
@@ -76,6 +75,11 @@ struct RemoteTranscriptionModel: Identifiable, Equatable, Hashable {
     let name: String          // human label
     let note: String          // short descriptor for the picker
     let pricePerMinuteUSD: Double?
+    var rating = ModelRating(quality: 3, speed: 3)
+    /// Logo of the company that made the model (may differ from the provider serving it).
+    var makerLogo: String? = nil
+
+    var logoAsset: String { makerLogo ?? provider.aiProvider.logoAsset }
 
     var supportsDictationHints: Bool {
         id == "openai/gpt-transcribe" || id == "gpt-transcribe"
@@ -93,55 +97,66 @@ struct RemoteTranscriptionModel: Identifiable, Equatable, Hashable {
         // was the only one that never translated or dropped a Swedish/English switch.
         RemoteTranscriptionModel(
             id: "openai/gpt-transcribe", provider: .openRouter,
-            name: "GPT Transcribe", note: "Recommended · best with mixed Swedish and English",
-            pricePerMinuteUSD: 0.0045
+            name: "GPT Transcribe", note: "Best with mixed Swedish and English",
+            pricePerMinuteUSD: 0.0045, rating: .init(quality: 5, speed: 4), makerLogo: "LogoOpenAI"
         ),
         RemoteTranscriptionModel(
             id: "assemblyai/universal-3-6-pro", provider: .openRouter,
-            name: "AssemblyAI Universal-3.6 Pro", note: "Fastest · sometimes misses language switches",
-            pricePerMinuteUSD: 0.005
+            name: "AssemblyAI Universal-3.6 Pro", note: "Fastest, sometimes misses language switches",
+            pricePerMinuteUSD: 0.005, rating: .init(quality: 4, speed: 5), makerLogo: "LogoAssemblyAI"
         ),
         RemoteTranscriptionModel(
             id: "elevenlabs/scribe-v2", provider: .openRouter,
-            name: "ElevenLabs Scribe v2", note: "Very accurate · slower on long clips",
-            pricePerMinuteUSD: 0.0037
+            name: "ElevenLabs Scribe v2", note: "Very accurate, slower on long clips",
+            pricePerMinuteUSD: 0.0037, rating: .init(quality: 5, speed: 3), makerLogo: "LogoElevenLabs"
         ),
         RemoteTranscriptionModel(
             id: "mistralai/voxtral-mini-transcribe-3-0", provider: .openRouter,
-            name: "Voxtral Mini Transcribe 3", note: "Cheapest good one · best for one language",
-            pricePerMinuteUSD: 0.0035
+            name: "Voxtral Mini Transcribe 3", note: "Cheap, best when you stick to one language",
+            pricePerMinuteUSD: 0.0035, rating: .init(quality: 4, speed: 4), makerLogo: "LogoMistral"
         ),
         // OpenAI — https://openai.com/api/pricing
         RemoteTranscriptionModel(
             id: "gpt-transcribe", provider: .openAI,
-            name: "GPT Transcribe", note: "Recommended · names and mixed languages",
-            pricePerMinuteUSD: 0.0045
+            name: "GPT Transcribe", note: "Names and mixed languages",
+            pricePerMinuteUSD: 0.0045, rating: .init(quality: 5, speed: 4)
         ),
         RemoteTranscriptionModel(
             id: "gpt-4o-mini-transcribe", provider: .openAI,
-            name: "GPT-4o mini Transcribe", note: "Fast · cheapest OpenAI",
-            pricePerMinuteUSD: 0.003
+            name: "GPT-4o mini Transcribe", note: "Fast and cheap",
+            pricePerMinuteUSD: 0.003, rating: .init(quality: 3, speed: 5)
         ),
         RemoteTranscriptionModel(
             id: "gpt-4o-transcribe", provider: .openAI,
-            name: "GPT-4o Transcribe", note: "Highest accuracy",
-            pricePerMinuteUSD: 0.006
+            name: "GPT-4o Transcribe", note: "Accurate, older generation",
+            pricePerMinuteUSD: 0.006, rating: .init(quality: 4, speed: 4)
         ),
         RemoteTranscriptionModel(
             id: "whisper-1", provider: .openAI,
-            name: "Whisper v2 (whisper-1)", note: "Classic Whisper",
-            pricePerMinuteUSD: 0.006
+            name: "Whisper v2", note: "The classic",
+            pricePerMinuteUSD: 0.006, rating: .init(quality: 3, speed: 3)
+        ),
+        // Gemini — audio is billed as input tokens (~32 per second) plus the text it writes.
+        RemoteTranscriptionModel(
+            id: "gemini-3.5-flash-lite", provider: .gemini,
+            name: "Gemini 3.5 Flash Lite", note: "Cheapest cloud option",
+            pricePerMinuteUSD: 0.001, rating: .init(quality: 3, speed: 4)
+        ),
+        RemoteTranscriptionModel(
+            id: "gemini-3.8-flash", provider: .gemini,
+            name: "Gemini 3.8 Flash", note: "Smarter with names and punctuation",
+            pricePerMinuteUSD: 0.0022, rating: .init(quality: 4, speed: 4)
         ),
         // Groq — https://groq.com/pricing (billed per audio-hour, normalized to per-minute here)
         RemoteTranscriptionModel(
             id: "whisper-large-v3-turbo", provider: .groq,
-            name: "Whisper Large v3 Turbo", note: "Very fast · very cheap",
-            pricePerMinuteUSD: 0.000667   // ~$0.04 / audio-hour
+            name: "Whisper Large v3 Turbo", note: "Near instant, very cheap",
+            pricePerMinuteUSD: 0.000667, rating: .init(quality: 3, speed: 5), makerLogo: "LogoOpenAI"
         ),
         RemoteTranscriptionModel(
             id: "whisper-large-v3", provider: .groq,
-            name: "Whisper Large v3", note: "Most accurate Groq",
-            pricePerMinuteUSD: 0.00185    // ~$0.111 / audio-hour
+            name: "Whisper Large v3", note: "Most accurate Whisper",
+            pricePerMinuteUSD: 0.00185, rating: .init(quality: 4, speed: 5), makerLogo: "LogoOpenAI"
         ),
     ]
 

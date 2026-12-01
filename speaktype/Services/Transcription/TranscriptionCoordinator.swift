@@ -72,7 +72,7 @@ enum TranscriptionCoordinator {
         switch kind {
         case .localWhisper:
             return WhisperService.shared
-        case .openRouter, .openAI, .groq:
+        case .openRouter, .openAI, .groq, .gemini:
             guard let provider = TranscriptionModeUserDefaults.selectedRemoteProvider,
                   provider.providerKind == kind,
                   let model = TranscriptionModeUserDefaults.selectedRemoteModel else {

@@ -26,6 +26,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         if AppStorageIsolation.isUnitTestHost { return }
+        #if DEBUG
+        if DebugSnapshotRenderer.runIfRequested() { exit(0) }
+        #endif
         #if !DEBUG
         // One-time move from SpeakType.app to Hum.app. Quit before any UI or data work;
         // the new copy opens as soon as this process is gone.
@@ -34,8 +37,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Register background-mode defaults before any UI is built so the activation policy
         // (Dock icon vs. background agent) is correct on the very first frame — no Dock flash.
+        // The Dock icon is on by default: Hum is a real app you can see is running. "Run in
+        // background" in Settings hides it for people who want a menu-bar-only app.
         UserDefaults.standard.register(defaults: [
-            "showDockIcon": false,
+            "showDockIcon": true,
             "launchAtLogin": true,
             "autoUpdate": true,
         ])

@@ -89,7 +89,13 @@ nonisolated enum RemoteCleanupClient {
         // need time because nothing streams back until the model finishes.
         let words = transcript.split(whereSeparator: { $0.isWhitespace }).count
         request.timeoutInterval = (wrapInTags && words < 400) ? 12 : 45
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        switch provider {
+        case .anthropic:
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+            request.setValue(AnthropicAPI.version, forHTTPHeaderField: "anthropic-version")
+        default:
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if provider == .openRouter {
             // Headers OpenRouter asks integrators to send.
@@ -97,9 +103,22 @@ nonisolated enum RemoteCleanupClient {
             request.setValue("Hum", forHTTPHeaderField: "X-Title")
         }
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: requestBody(
+        var body = requestBody(
             provider: provider, modelID: modelID, transcript: transcript, instruction: instruction, wrapInTags: wrapInTags
-        ))
+        )
+        do {
+            return try await send(request, body: body, provider: provider)
+        } catch CleanupError.httpStatus(400) where provider == .openAI || provider == .gemini {
+            // Thinking controls differ per model generation; retry once with the plain request.
+            body.removeValue(forKey: "reasoning_effort")
+            body.removeValue(forKey: "temperature")
+            return try await send(request, body: body, provider: provider)
+        }
+    }
+
+    private static func send(_ request: URLRequest, body: [String: Any], provider: CleanupProvider) async throws -> String {
+        var request = request
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let data: Data
         let response: URLResponse
@@ -119,7 +138,8 @@ nonisolated enum RemoteCleanupClient {
         default: throw CleanupError.httpStatus(http.statusCode)
         }
 
-        guard let text = parseContent(from: data),
+        let content = provider == .anthropic ? parseAnthropicContent(from: data) : parseContent(from: data)
+        guard let text = content,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CleanupError.emptyResponse
         }
@@ -127,27 +147,56 @@ nonisolated enum RemoteCleanupClient {
     }
 
     static func requestBody(provider: CleanupProvider, modelID: String, transcript: String, instruction: String, wrapInTags: Bool) -> [String: Any] {
+        let userContent = wrapInTags ? "<transcript>\n\(transcript)\n</transcript>" : transcript
+        if provider == .anthropic {
+            let words = transcript.split(whereSeparator: { $0.isWhitespace }).count
+            return [
+                "model": modelID,
+                "max_tokens": min(16_000, max(1_024, words * 4)),
+                "system": instruction,
+                "messages": [["role": "user", "content": userContent]],
+                // A rewrite needs no thinking. Haiku turns it off with `disabled`; Sonnet 5.5
+                // rejects that and uses `between_tools`, which also means no thinking here.
+                "thinking": ["type": modelID.hasPrefix("claude-sonnet") ? "between_tools" : "disabled"],
+            ]
+        }
         var body: [String: Any] = [
             "model": modelID,
             "messages": [
                 ["role": "system", "content": instruction],
-                ["role": "user", "content": wrapInTags ? "<transcript>\n\(transcript)\n</transcript>" : transcript],
+                ["role": "user", "content": userContent],
             ],
         ]
-        if provider == .openRouter {
+        switch provider {
+        case .openRouter:
             // Cleanup is a rewrite, not a puzzle: thinking only adds latency. A few endpoints
             // refuse to turn it off, so those get the lowest effort instead.
             body["reasoning"] = CleanupModel.model(id: modelID)?.reasoningRequired == true
                 ? ["effort": "minimal"] : ["enabled": false]
-        }
-        // Haiku 5.5 does not accept sampling controls; everything else runs at temperature 0.
-        if !modelID.hasSuffix("claude-haiku-5.5") {
-            body["temperature"] = 0
-        }
-        if provider == .openRouter {
             body["provider"] = ["data_collection": "deny"]
+            // Haiku 5.5 does not accept sampling controls; everything else runs at temperature 0.
+            if !modelID.hasSuffix("claude-haiku-5.5") { body["temperature"] = 0 }
+        case .openAI:
+            // GPT reasoning models only take their default temperature.
+            body["reasoning_effort"] = "none"
+        case .gemini:
+            body["reasoning_effort"] = "none"
+            body["temperature"] = 0
+        case .anthropic, .ollama:
+            break
         }
         return body
+    }
+
+    private static func parseAnthropicContent(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["stop_reason"] as? String != "refusal",
+              let blocks = json["content"] as? [[String: Any]] else {
+            return nil
+        }
+        return blocks.filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
     }
 
     private static func parseContent(from data: Data) -> String? {

@@ -141,9 +141,13 @@ nonisolated struct WritingPolishConfiguration: Equatable {
             ?? 0.2
         let cleanupProviderRaw = defaults.string(forKey: WritingPolishUserDefaults.cleanupProviderKey)
             ?? WritingPolishUserDefaults.defaultCleanupProvider
-        let cleanupProvider = CleanupProvider(rawValue: cleanupProviderRaw) ?? .openRouter
+        var cleanupProvider = CleanupProvider(rawValue: cleanupProviderRaw) ?? .openRouter
         let cleanupModel = defaults.string(forKey: WritingPolishUserDefaults.cleanupModelKey)
             ?? WritingPolishUserDefaults.defaultCleanupModel
+        // The model decides the company: a cloud pick always goes to the company that serves it.
+        if cleanupProvider.isRemote, let owner = CleanupModel.model(id: cleanupModel)?.provider {
+            cleanupProvider = owner
+        }
         let ramThreshold = defaults.object(forKey: WritingPolishUserDefaults.cleanupRAMThresholdKey) as? Double
             ?? WritingPolishUserDefaults.defaultCleanupRAMThresholdGB
         return WritingPolishConfiguration(

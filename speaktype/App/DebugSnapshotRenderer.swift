@@ -1,0 +1,123 @@
+#if DEBUG
+    import AppKit
+    import SwiftUI
+
+    /// Dev-only: `-uiSnapshotDir <folder>` renders screens to PNG files without ever showing a
+    /// window or a Dock icon, then quits. Lets agents check UI without touching the screen.
+    /// Runs on the Debug bundle id, so it only reads and writes the dev preferences and the
+    /// dev Keychain service; the fake keys it adds are removed before it quits.
+    @MainActor
+    enum DebugSnapshotRenderer {
+        /// Async work never runs during a snapshot (we render inside app launch), so views
+        /// that normally load in the background read synchronously while this is set.
+        private(set) static var isActive = false
+
+        static func runIfRequested() -> Bool {
+            guard let dir = UserDefaults.standard.string(forKey: "uiSnapshotDir"), !dir.isEmpty else { return false }
+            isActive = true
+            NSApp.setActivationPolicy(.prohibited)
+            let out = URL(fileURLWithPath: dir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+            WritingPolishUserDefaults.registerDefaults(in: .standard)
+            TranscriptionModeUserDefaults.registerDefaults()
+            UserDefaults.standard.register(defaults: ["showDockIcon": true])
+            let defaults = UserDefaults.standard
+            // Built at runtime so they never look like real keys to secret scanners.
+            let filler = String(repeating: "x", count: 40)
+            let fakeKeys: [AIProvider: String] = [
+                .openRouter: ["sk", "or", "v1", "FAKE" + filler + "3fa9"].joined(separator: "-"),
+                .anthropic: ["sk", "ant", "FAKE" + filler + "7b2c"].joined(separator: "-"),
+            ]
+            defer {
+                for provider in fakeKeys.keys { RemoteAPIKeyStore.delete(account: provider.keychainAccount) }
+            }
+
+            for dark in [false, true] {
+                let suffix = dark ? "dark" : "light"
+
+                // 1. Fresh install: nothing connected, everything on this Mac.
+                for provider in AIProvider.allCases { RemoteAPIKeyStore.delete(account: provider.keychainAccount) }
+                defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+                defaults.set(CleanupProvider.openRouter.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
+                defaults.set(CleanupModel.defaultModelID, forKey: WritingPolishUserDefaults.cleanupModelKey)
+                defaults.set(true, forKey: WritingPolishUserDefaults.enabledKey)
+                page(.aiModels, "ai-empty-\(suffix)", dark: dark, out: out)
+
+                // 2. Cloud set up: OpenRouter for speech, Claude direct for polish.
+                for (provider, key) in fakeKeys {
+                    let saved = RemoteAPIKeyStore.save(key, account: provider.keychainAccount)
+                    print("snapshot: save \(provider.rawValue)=\(saved) hasKey=\(provider.hasKey)")
+                }
+                defaults.set(TranscriptionMode.remoteOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+                defaults.set(RemoteProvider.openRouter.rawValue, forKey: TranscriptionModeUserDefaults.remoteProviderKey)
+                defaults.set("openai/gpt-transcribe", forKey: TranscriptionModeUserDefaults.remoteModelKey)
+                defaults.set(true, forKey: TranscriptionModeUserDefaults.consentKey)
+                defaults.set(CleanupProvider.anthropic.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
+                defaults.set("claude-haiku-5-5", forKey: WritingPolishUserDefaults.cleanupModelKey)
+                page(.aiModels, "ai-cloud-\(suffix)", dark: dark, out: out)
+                page(.settings, "settings-\(suffix)", dark: dark, out: out)
+
+                // 3. Typing a key, and a key the company refused.
+                snapshot(
+                    keyStates.frame(width: 700).padding(24),
+                    name: "key-entry-\(suffix)", size: CGSize(width: 748, height: 420), dark: dark, out: out)
+            }
+            return true
+        }
+
+        private static var keyStates: some View {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(spacing: 0) {
+                    APIKeyRow(provider: .openAI, expanded: .constant(.openAI))
+                    RowDivider().padding(.leading, 56)
+                    APIKeyRow(provider: .anthropic, expanded: .constant(nil))
+                    RowDivider().padding(.leading, 56)
+                    APIKeyRow(provider: .gemini, expanded: .constant(nil))
+                }
+                .themedCard(padding: 0)
+                APIKeyEntry(provider: .gemini, previewState: .rejected, previewKey: "AIzaSyB-not-a-real-key")
+                    .padding(16)
+                    .themedCard(padding: 0)
+            }
+        }
+
+        private static func page(_ item: SidebarItem, _ name: String, dark: Bool, out: URL) {
+            UserDefaults.standard.set(item.rawValue, forKey: "uiPreviewTab")
+            defer { UserDefaults.standard.removeObject(forKey: "uiPreviewTab") }
+            snapshot(
+                ThemeProvider { MainView(initialSelection: item) },
+                name: name, size: CGSize(width: 1200, height: item == .aiModels ? 3000 : 1500), dark: dark, out: out)
+        }
+
+        private static func snapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL) {
+            let root = view
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .background(Color.bgContent)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .tint(Color.accentBlue)
+            let host = NSHostingView(rootView: root)
+            host.frame = CGRect(origin: .zero, size: size)
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            host.appearance = appearance
+            let window = NSWindow(
+                contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = appearance
+            NSApp.appearance = appearance
+            window.contentView = host
+            // Far off any screen: never visible, but in a window list so onAppear runs.
+            window.setFrameOrigin(NSPoint(x: -40_000, y: -40_000))
+            window.orderFrontRegardless()
+            host.layoutSubtreeIfNeeded()
+            // Let onAppear tasks (Keychain reads, model scans) finish and redraw.
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: out.appendingPathComponent("\(name).png"))
+            }
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+    }
+#endif
