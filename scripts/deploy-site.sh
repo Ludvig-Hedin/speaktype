@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the Hum website (site/) to hum-mac.vercel.app and prove it is not empty.
-# Vercel has twice published an empty build (404 everywhere); this retries once and fails loudly.
+# The Vercel project is NOT Git-connected (pushes used to deploy the repo root = 404).
+# This is the only deploy route; it checks every file and retries once.
 set -euo pipefail
 cd "$(dirname "$0")/../site"
 SCOPE="ludvighedin15-gmailcoms-projects"
