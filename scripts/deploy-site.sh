@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Deploy the Hum website (site/) to hum-mac.vercel.app and prove it is not empty.
+# Vercel has twice published an empty build (404 everywhere); this retries once and fails loudly.
+set -euo pipefail
+cd "$(dirname "$0")/../site"
+SCOPE="ludvighedin15-gmailcoms-projects"
+FILES=(/ /og.png /bg-hero.jpg /bg-end.jpg /icon.png /inter.woff2 /robots.txt /sitemap.xml)
+
+check() {
+  local bad=0
+  for p in "${FILES[@]}"; do
+    code=$(curl -s -o /dev/null -w "%{http_code}" "https://hum-mac.vercel.app$p?v=$RANDOM")
+    [ "$code" = "200" ] || { echo "  $p -> $code"; bad=1; }
+  done
+  return $bad
+}
+
+for attempt in 1 2; do
+  vercel deploy --prod --yes --scope "$SCOPE" >/dev/null
+  sleep 5
+  if check; then echo "hum-mac.vercel.app is live (attempt $attempt)"; exit 0; fi
+  echo "Deploy $attempt came out broken, retrying..."
+done
+echo "Site still broken after two deploys" >&2
+exit 1
