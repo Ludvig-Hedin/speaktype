@@ -35,6 +35,9 @@ struct MiniRecorderView: View {
     @State private var micWatchTask: Task<Void, Never>?
     @State private var startTimeoutTask: Task<Void, Never>?
     @State private var startAttemptID = UUID()
+    /// The take was ended by the microphone failing, not by the speaker: paste what was said,
+    /// but never press Return (send) on a half-finished prompt.
+    @State private var involuntaryStop = false
     var onCancelPaste: (() -> Void)?
     var onEscapeCaptureChanged: ((Bool) -> Void)?
     var onCommit: ((String, UUID, ContinuousClock.Instant, Bool) -> Void)?
@@ -715,6 +718,7 @@ struct MiniRecorderView: View {
         frozenState = nil
         isHovering = false
         cancelCommit = false
+        involuntaryStop = false
         savedTranscript = nil
         pendingStopAfterStart = false
         releasedAt = nil
@@ -816,6 +820,7 @@ struct MiniRecorderView: View {
                     micWatchTask = nil
                     micWarning = false
                     MicAlert.play()
+                    involuntaryStop = true
                     if !health.isWriting {
                         failRecordingFile(keep: health.hadSignal)
                     } else if health.hadSignal {
@@ -985,6 +990,8 @@ struct MiniRecorderView: View {
         statusMessage = "Transcribing..."
         let language = capturedLanguage
         let route = retryRoute
+        let neverSend = involuntaryStop
+        involuntaryStop = false
         transcriptionTask = Task {
             let url = await audioRecorder.stopRecording()
             let stoppedAt = ContinuousClock.now
@@ -1022,7 +1029,8 @@ struct MiniRecorderView: View {
                 showMessage("No speech detected", seconds: 1.5)
                 return
             }
-            await processRecording(url: url, id: id, language: language, retryRoute: route, releasedAt: release)
+            await processRecording(
+                url: url, id: id, language: language, retryRoute: route, releasedAt: release, neverSend: neverSend)
         }
     }
 
@@ -1064,7 +1072,7 @@ struct MiniRecorderView: View {
 
     private func processRecording(
         url: URL, id: UUID, language: String, retryRoute: DictationRetryRoute?,
-        releasedAt: ContinuousClock.Instant
+        releasedAt: ContinuousClock.Instant, neverSend: Bool = false
     ) async {
         let history = HistoryService.shared
         do {
@@ -1082,13 +1090,13 @@ struct MiniRecorderView: View {
             }
             var raw = HistoryService.cleanedTranscript(outcome.text)
             let sendMode = SendAfterDictation.current
-            var pressReturn = sendMode == .always
+            var pressReturn = sendMode == .always && !neverSend
             var saidOnlyCommand = false
             if sendMode == .voiceCommand, !raw.isEmpty {
                 let command = SendCommand.strip(raw)
                 if command.found {
                     raw = command.text
-                    pressReturn = true
+                    pressReturn = !neverSend
                     saidOnlyCommand = raw.isEmpty
                 }
             }
@@ -1138,6 +1146,7 @@ struct MiniRecorderView: View {
                 try Task.checkCancellation()
                 guard history.containsDictation(id: id) else {
                     dismissAfterFade()
+                    isProcessing = false
                     return
                 }
             }

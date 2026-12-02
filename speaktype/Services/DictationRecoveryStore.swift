@@ -62,9 +62,21 @@ nonisolated struct DictationRetry: Codable, Equatable {
     let route: DictationRetryRoute
     var nextAttempt: Date
     var delay: TimeInterval = 5
+    /// Background attempts that failed so far. Optional so queued retries saved by older
+    /// versions still decode.
+    var failedAttempts: Int?
 
-    mutating func backOff(now: Date = .now) {
+    /// After this many failures the take waits for a manual retry in History instead of
+    /// uploading again every few minutes forever.
+    static let maxAttempts = 6
+
+    /// Schedule the next attempt. Returns false when the take should stop retrying.
+    @discardableResult
+    mutating func backOff(now: Date = .now) -> Bool {
+        let failures = (failedAttempts ?? 0) + 1
+        failedAttempts = failures
         delay = min(delay * 2, 300)
         nextAttempt = now.addingTimeInterval(delay)
+        return failures < Self.maxAttempts
     }
 }

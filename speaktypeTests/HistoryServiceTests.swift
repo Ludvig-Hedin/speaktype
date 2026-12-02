@@ -242,7 +242,8 @@ final class DictationRecoveryTests: XCTestCase {
         XCTAssertTrue(Failure.network("Connection lost", transient: true).allowsBackgroundRetry)
         XCTAssertTrue(Failure.httpStatus(503).allowsBackgroundRetry)
         XCTAssertFalse(Failure.network("Bad certificate", transient: false).allowsBackgroundRetry)
-        XCTAssertFalse(Failure.rateLimited.allowsBackgroundRetry)
+        // Busy for a moment; retries are capped (DictationRetry.maxAttempts), so this is safe.
+        XCTAssertTrue(Failure.rateLimited.allowsBackgroundRetry)
         XCTAssertFalse(Failure.unauthorized.allowsBackgroundRetry)
     }
 

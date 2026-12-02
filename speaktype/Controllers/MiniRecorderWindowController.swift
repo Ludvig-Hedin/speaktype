@@ -139,7 +139,8 @@ class MiniRecorderWindowController: NSObject {
             onEscapeCaptureChanged: { [weak self] capture in self?.capturesEscape = capture },
             onStartAccepted: { [weak self] in
                 guard let self else { return }
-                self.pasteTask?.cancel()
+                // The previous paste finishes on its own (about a second). Cancelling it here
+                // dropped text or restored the old clipboard before a slow app read the paste.
                 self.pendingPasteTarget = nil
                 self.lastActiveApp = self.startCandidateApp
             },
@@ -217,7 +218,6 @@ class MiniRecorderWindowController: NSObject {
         let pasteStarted = ContinuousClock.now
         let pasteTarget = pendingPasteTarget ?? lastActiveApp
         pendingPasteTarget = nil
-        pasteTask?.cancel()
         pasteTask = Task { @MainActor in
             let result = await ClipboardService.shared.pasteText(
                 text,
@@ -240,6 +240,14 @@ class MiniRecorderWindowController: NSObject {
                     userInfo: ["message": PermissionService.shared.isAccessibilityGranted
                         ? "Not sent. Press Return to send."
                         : "Turn on Accessibility so Hum can press Return."]
+                )
+            }
+            if result == .notDelivered && !Task.isCancelled {
+                MiniRecorderView.logStage("not_delivered", id: id, startedAt: pasteStarted)
+                NotificationCenter.default.post(
+                    name: .recordingShowMessageRequested,
+                    object: nil,
+                    userInfo: ["message": "Copied. Press ⌘V to paste."]
                 )
             }
             if result == .copiedOnly && !Task.isCancelled {

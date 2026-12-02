@@ -384,8 +384,8 @@ class HistoryService: ObservableObject {
             return
         } catch {
             if automatically, var retry = item.queuedRetry,
-               (error as? RemoteTranscriptionClient.ClientError)?.allowsBackgroundRetry == true {
-                retry.backOff()
+               (error as? RemoteTranscriptionClient.ClientError)?.allowsBackgroundRetry == true,
+               retry.backOff() {
                 await failDictation(id: id, reason: "Waiting to retry transcription", retry: retry)
             } else {
                 await failDictation(id: id, reason: error.localizedDescription)
@@ -467,8 +467,9 @@ class HistoryService: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            if automatically, var retry = item.queuedRetry, (error as? RemoteTranscriptionClient.ClientError)?.allowsBackgroundRetry == true {
-                retry.backOff()
+            if automatically, var retry = item.queuedRetry,
+               (error as? RemoteTranscriptionClient.ClientError)?.allowsBackgroundRetry == true,
+               retry.backOff() {
                 await failDictation(id: item.id, reason: "Waiting to retry transcription", retry: retry)
             } else {
                 _ = await recordDictationError(error, id: item.id, retryRoute: route)

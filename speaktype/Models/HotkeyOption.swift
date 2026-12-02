@@ -78,6 +78,25 @@ enum HotkeyOption: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Modifier flag checked in flagsChanged events (not applicable to F-keys or custom)
+    /// Every left/right-specific modifier bit (NX_DEVICE*KEYMASK).
+    static let allDeviceModifierBits: UInt = 0x207F
+
+    /// The device-dependent bit for this exact key in `NSEvent.modifierFlags.rawValue`
+    /// (NX_DEVICE*KEYMASK). Nil for keys without a left/right bit.
+    var deviceModifierMask: UInt? {
+        switch self {
+        case .leftControl: return 0x0001
+        case .leftShift: return 0x0002
+        case .rightShift: return 0x0004
+        case .leftCommand: return 0x0008
+        case .rightCommand: return 0x0010
+        case .leftOption: return 0x0020
+        case .rightOption: return 0x0040
+        case .rightControl: return 0x2000
+        default: return nil
+        }
+    }
+
     var modifierFlag: NSEvent.ModifierFlags {
         switch self {
         case .fn:

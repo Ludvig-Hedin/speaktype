@@ -17,7 +17,12 @@ enum TranscriptionFinalizer {
         let configuration = WritingPolishConfiguration.loadFromUserDefaults()
         guard configuration.isEnabled else { return rawTranscript }
         // A local Ollama model may need to load from disk after idling, so it gets more time.
-        let budget: Duration = configuration.cleanupProvider.isRemote ? .seconds(8) : .seconds(30)
+        // Cloud cleanup time grows with length (about 11 ms a word); a 5-minute prompt needs
+        // more than 8 s, and the paid result was being thrown away for the raw text.
+        let words = rawTranscript.split(whereSeparator: \.isWhitespace).count
+        let budget: Duration = configuration.cleanupProvider.isRemote
+            ? .milliseconds(min(30_000, 8_000 + 12 * words))
+            : .seconds(30)
         return await polishWithinBudget(rawTranscript: rawTranscript, budget: budget) {
             if WritingPolishService.willPolish(configuration: configuration) {
                 await MainActor.run {

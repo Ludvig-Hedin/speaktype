@@ -28,6 +28,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             switch self {
             case .network(_, let transient): return transient
             case .httpStatus(let code): return (500...599).contains(code)
+            case .rateLimited: return true
             default: return false
             }
         }

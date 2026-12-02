@@ -178,6 +178,12 @@ nonisolated enum RemoteCleanupClient {
             body["reasoning"] = CleanupModel.model(id: modelID)?.reasoningRequired == true
                 ? ["effort": "minimal"] : ["enabled": false]
             body["provider"] = ["data_collection": "deny"]
+            // Room for the whole text; a reply cut off by a default limit is detected below.
+            // Models that must think count thinking against the limit, so they get none.
+            if CleanupModel.model(id: modelID)?.reasoningRequired != true {
+                let words = transcript.split(whereSeparator: { $0.isWhitespace }).count
+                body["max_tokens"] = min(16_000, max(1_024, words * 4))
+            }
             // Haiku 5.5 does not accept sampling controls; everything else runs at temperature 0.
             if !modelID.hasSuffix("claude-haiku-5.5") { body["temperature"] = 0 }
         case .openAI:
@@ -205,6 +211,8 @@ nonisolated enum RemoteCleanupClient {
     private static func parseAnthropicContent(from data: Data) -> String? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               json["stop_reason"] as? String != "refusal",
+              // Cut off before the end: pasting it would silently lose the rest of the text.
+              json["stop_reason"] as? String != "max_tokens",
               let blocks = json["content"] as? [[String: Any]] else {
             return nil
         }
@@ -217,6 +225,8 @@ nonisolated enum RemoteCleanupClient {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let first = choices.first,
+              // Cut off before the end: pasting it would silently lose the rest of the text.
+              first["finish_reason"] as? String != "length",
               let message = first["message"] as? [String: Any],
               let content = message["content"] as? String else {
             return nil

@@ -23,6 +23,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Last app other than SpeakType that was frontmost — the target for "Paste last
     /// transcript", since opening the menu bar window can make SpeakType frontmost.
     private var lastExternalApp: NSRunningApplication?
+    /// Toggle mode: the hotkey press being held started a recording (see keyDown handling).
+    private var pressStartedRecording = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         if AppStorageIsolation.isUnitTestHost { return }
@@ -422,11 +424,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // The left/right-specific bit, so holding the other Option (or Shift, ⌘, ⌃) can't hide
+        // a release and make the next press look like "already pressed".
+        // Events without left/right detail (remappers, remote input) use the generic flag.
         let isPressed: Bool
-        switch currentHotkey {
-        case .leftShift, .rightShift:
-            isPressed = event.modifierFlags.contains(.shift)
-        default:
+        if let mask = currentHotkey.deviceModifierMask,
+           event.modifierFlags.rawValue & HotkeyOption.allDeviceModifierBits != 0
+            || !event.modifierFlags.contains(currentHotkey.modifierFlag) {
+            isPressed = event.modifierFlags.rawValue & mask != 0
+        } else {
             isPressed = event.modifierFlags.contains(currentHotkey.modifierFlag)
         }
 
@@ -465,16 +471,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // The recorder owns Escape so a normal hold-to-talk take can be recovered.
         guard event.keyCode != 53 else { return }
 
-        // Cancel hold-mode recording if another key is pressed
-        // (only for modifier-only hotkeys, since keyDown IS the trigger for the others)
+        // Another key while a modifier-only hotkey is held means the modifier is being used
+        // to type (⌥2 for @ on a Swedish layout) or for a shortcut, not to dictate.
         guard isHotkeyPressed else { return }
-        guard UserDefaults.standard.integer(forKey: "recordingMode") == 0 else { return }
         guard !event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return }
         guard !currentHotkey.usesKeyDownEvents else { return }
         guard event.keyCode != currentHotkey.keyCode else { return }
+        // Only a take the microphone is on for. A press the recorder refused (the last
+        // dictation still being written) must not cancel that transcription.
+        guard AudioRecordingService.shared.isMicBusy else { return }
 
-        isHotkeyPressed = false
-        miniRecorderController?.cancelRecording()
+        // A brushed key a moment in is typing: drop the take quietly. Later, the take is real
+        // speech, so stop and keep it in History (as Escape does) instead of deleting it.
+        let recorder = AudioRecordingService.shared
+        let isRealTake = recorder.isRecording
+            && recorder.recordingStartTime.map { Date().timeIntervalSince($0) > 1.5 } == true
+
+        if UserDefaults.standard.integer(forKey: "recordingMode") == 1 {
+            // Toggle mode: only the take this press just started. A press that stopped a
+            // recording already did its job.
+            guard pressStartedRecording else { return }
+            pressStartedRecording = false
+        } else {
+            isHotkeyPressed = false
+        }
+        if isRealTake {
+            NotificationCenter.default.post(name: .recordingEscapeRequested, object: nil)
+        } else {
+            miniRecorderController?.cancelRecording()
+        }
     }
 
     // MARK: - keyUp handler (hold-mode stop for F-keys / custom combos)
@@ -548,8 +573,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if recordingMode == 1 {
                 // "Starting" counts as recording: a second press during warm-up stops.
                 if AudioRecordingService.shared.isRecordingOrStarting {
+                    pressStartedRecording = false
                     miniRecorderController?.stopRecording()
                 } else {
+                    pressStartedRecording = true
                     miniRecorderController?.startRecording()
                 }
             } else {
@@ -557,6 +584,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else if !isPressed && isHotkeyPressed {
             isHotkeyPressed = false
+            pressStartedRecording = false
 
             let recordingMode = UserDefaults.standard.integer(forKey: "recordingMode")
             if recordingMode == 0 {
@@ -616,6 +644,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showUpdateWindow() {
         guard let update = UpdateService.shared.availableUpdate else { return }
+        // Never take focus in the middle of a dictation; show it once the mic is free.
+        if AudioRecordingService.shared.isMicBusy {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.showUpdateWindow() }
+            return
+        }
 
         if let existing = updateWindow, existing.isVisible {
             existing.makeKeyAndOrderFront(nil)

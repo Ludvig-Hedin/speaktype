@@ -232,6 +232,44 @@ class AudioRecordingService: NSObject, ObservableObject {
         }
     }
 
+    /// A writer that failed mid-take leaves a WAV whose header still says "empty", though the
+    /// audio before the failure is on disk. Fix the sizes so that speech is kept instead of the
+    /// file being deleted. Returns the URL when the repaired file reads as audio.
+    nonisolated static func salvageRecording(at url: URL) -> URL? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64,
+              size > 44, size < UInt64(UInt32.max),
+              let handle = try? FileHandle(forUpdating: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 64 * 1024), header.count >= 12,
+              header.prefix(4) == Data("RIFF".utf8), header[8..<12] == Data("WAVE".utf8) else { return nil }
+        func le32(_ at: Int) -> UInt32 {
+            header[at..<at + 4].enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) }
+        }
+        func write32(_ value: UInt32, at offset: UInt64) throws {
+            try handle.seek(toOffset: offset)
+            try handle.write(contentsOf: withUnsafeBytes(of: value.littleEndian) { Data($0) })
+        }
+        var position = 12
+        while position + 8 <= header.count {
+            let id = header[position..<position + 4]
+            if id == Data("data".utf8) {
+                let dataStart = UInt64(position + 8)
+                guard size > dataStart else { return nil }
+                do {
+                    try write32(UInt32(size - dataStart), at: UInt64(position + 4))
+                    try write32(UInt32(size - 8), at: 4)
+                    try handle.synchronize()
+                } catch { return nil }
+                guard (try? AVAudioFile(forReading: url))?.length ?? 0 > 0 else { return nil }
+                AppLogger.warning("Recovered audio from a recording whose writer failed", category: AppLogger.audio)
+                return url
+            }
+            let chunkSize = Int(le32(position + 4))
+            position += 8 + chunkSize + (chunkSize % 2)
+        }
+        return nil
+    }
+
     private func resetMainWriterState() {
         assetWriter = nil
         assetWriterInput = nil
@@ -639,7 +677,7 @@ class AudioRecordingService: NSObject, ObservableObject {
                                     at: url,
                                     writer: writer,
                                     label: "Recording"
-                                )
+                                ) ?? Self.salvageRecording(at: url)
                                 if let finalizedRecordingURL {
                                     print("Recording finished saving to \(finalizedRecordingURL.path)")
                                 } else {
