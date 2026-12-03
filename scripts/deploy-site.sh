@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../site"
 SCOPE="ludvighedin15-gmailcoms-projects"
-FILES=(/ /og.png /bg-hero.jpg /bg-end.jpg /icon.png /inter.woff2 /robots.txt /sitemap.xml)
+FILES=(/ /og.png /bg-hero.jpg /bg-end.jpg /icon.png /inter.woff2 /robots.txt /sitemap.xml /app-icon.webp /step-hold.webp /step-say.webp /step-land.webp /rail-history.webp /rail-meeting.webp /rail-send.webp /rail-models.webp /rail-languages.webp /rail-cleanup.webp /dock.webp)
 
 check() {
   local bad=0
