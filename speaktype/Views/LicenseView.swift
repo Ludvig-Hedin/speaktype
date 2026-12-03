@@ -22,7 +22,7 @@ struct LicenseView: View {
             // Header
             VStack(spacing: 12) {
                 Image(systemName: "key.fill")
-                    .font(.system(size: 48))
+                    .font(.app(size: 48))
                     .foregroundStyle(Color.accentBlue.gradient)
                     .padding(.top, 40)
                 
@@ -68,7 +68,7 @@ struct LicenseView: View {
                         pasteLicenseKey()
                     } label: {
                         Image(systemName: "doc.on.clipboard")
-                            .font(.system(size: 14))
+                            .font(.app(size: 14))
                     }
                     .buttonStyle(.borderless)
                     .clickActionPointerCursor()
@@ -83,7 +83,7 @@ struct LicenseView: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(Color.accentError)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                     
                     Text(errorMessage)
                         .font(Typography.captionSmall)
@@ -102,7 +102,7 @@ struct LicenseView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(Color.accentSuccess)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                     
                     Text("License activated successfully!")
                         .font(Typography.captionSmall)
@@ -124,7 +124,7 @@ struct LicenseView: View {
                             .frame(width: 16, height: 16)
                     } else {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.app(size: 14, weight: .semibold))
                     }
                     
                     Text(licenseManager.isValidating ? "Verifying..." : "Activate License")

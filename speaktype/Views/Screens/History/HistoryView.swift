@@ -20,7 +20,7 @@ struct HistoryView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "trash")
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                         Text("Clear All")
                     }
                     .font(Typography.labelMedium)
@@ -76,7 +76,7 @@ struct HistoryView: View {
             if showCopyToast {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.accentBlue)
+                        .foregroundStyle(Color.accentSuccess)
                     Text("Text Copied")
                         .font(Typography.labelMedium)
                         .foregroundStyle(.white)
@@ -200,7 +200,7 @@ struct HistoryCard: View {
                         if item.isFailed && item.transcript.isEmpty {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle")
-                                    .font(.system(size: 11))
+                                    .font(.app(size: 11))
                                     .foregroundStyle(Color.accentWarning)
                                 Text(savedAudioTitle)
                                     .font(Typography.bodyMedium)
@@ -224,7 +224,7 @@ struct HistoryCard: View {
                         }
 
                         Text(metadata)
-                            .font(Typography.caption)
+                            .font(Typography.cardMeta)
                             .monospacedDigit()
                             .foregroundStyle(Color.textMuted)
                     }
@@ -232,7 +232,7 @@ struct HistoryCard: View {
 
                     Button(action: onToggle) {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.app(size: 11, weight: .medium))
                             .foregroundStyle(Color.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                             .opacity(isHovered || isExpanded ? 1 : 0.4)
@@ -374,7 +374,7 @@ private struct ExpandedHistoryContent: View {
 
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "trash")
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundStyle(Color.textMuted)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())

@@ -29,11 +29,12 @@ struct HistoryDetailView: View {
                     // Original badge
                     Text("Original")
                         .font(Typography.badge)
+                        .textCase(.uppercase)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Color.accentBlue)
-                        .foregroundStyle(.white)
-                        .cornerRadius(12)
+                        .foregroundStyle(Color.onAccent)
+                        .clipShape(Capsule(style: .continuous))
                     
                     Spacer()
                     
@@ -43,15 +44,15 @@ struct HistoryDetailView: View {
                     }) {
                         HStack(spacing: 6) {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11))
+                                .font(.app(size: 11))
                             Text("Copy")
                                 .font(Typography.labelMedium)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Color.accentBlue)
-                        .foregroundStyle(.white)
-                        .cornerRadius(12)
+                        .foregroundStyle(Color.onAccent)
+                        .clipShape(Capsule(style: .continuous))
                     }
                     .buttonStyle(.stPlain)
                 }
@@ -75,7 +76,7 @@ struct HistoryDetailView: View {
                         HStack {
                             HStack(spacing: 6) {
                                 Image(systemName: "waveform")
-                                    .font(.system(size: 11))
+                                    .font(.app(size: 11))
                                     .foregroundStyle(.gray)
                                 Text("Recording")
                                     .font(Typography.caption)

@@ -28,7 +28,7 @@ struct OllamaRecommendedModelsView: View {
             if !ollamaReachable {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Install Ollama, then come back — one click downloads the polish model.")
-                        .font(layout == .onboarding ? .system(size: 14) : Typography.bodySmall)
+                        .font(layout == .onboarding ? .app(size: 14) : Typography.bodySmall)
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -39,7 +39,7 @@ struct OllamaRecommendedModelsView: View {
                             }
                         } label: {
                             Text("Download Ollama")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.app(size: 13, weight: .semibold))
                                 .foregroundStyle(Color.bgApp)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 9)
@@ -54,7 +54,7 @@ struct OllamaRecommendedModelsView: View {
                             Task { await refreshInstalled() }
                         } label: {
                             Text("I installed Ollama — refresh")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.app(size: 13, weight: .medium))
                                 .foregroundStyle(Color.textPrimary)
                         }
                         .buttonStyle(.stPlain)
@@ -121,11 +121,11 @@ struct OllamaRecommendedModelsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(entry.title)
-                            .font(.system(size: layout == .onboarding ? 15 : 14, weight: .semibold))
+                            .font(.app(size: layout == .onboarding ? 15 : 14, weight: .semibold))
                             .foregroundStyle(Color.textPrimary)
                         if let badge = entry.badge {
                             Text(badge.uppercased())
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.app(size: 9, weight: .semibold))
                                 .foregroundStyle(Color.textSecondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -136,15 +136,15 @@ struct OllamaRecommendedModelsView: View {
                         }
                     }
                     Text(entry.subtitle)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(entry.sizeLabel)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.app(size: 11, weight: .medium))
                         .foregroundStyle(Color.textMuted)
                     if ramTight {
                         Text("May be slow with \(deviceRAMGB) GB RAM.")
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                             .foregroundStyle(Color.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -156,7 +156,7 @@ struct OllamaRecommendedModelsView: View {
                             selectedModelTag = entry.ollamaTag
                         } label: {
                             Text(isSelected ? "Selected" : "Use")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.app(size: 12, weight: .semibold))
                                 .foregroundStyle(Color.bgApp)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
@@ -172,7 +172,7 @@ struct OllamaRecommendedModelsView: View {
                         Task { await pull(entry) }
                     } label: {
                         Text(isPulling ? "Downloading…" : "Download")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.app(size: 12, weight: .semibold))
                             .foregroundStyle(Color.textPrimary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
@@ -196,7 +196,7 @@ struct OllamaRecommendedModelsView: View {
                             .controlSize(.small)
                     }
                     Text(pullStatus)
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(Color.textMuted)
                         .lineLimit(3)
                 }

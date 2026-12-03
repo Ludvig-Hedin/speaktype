@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.48] - 2026-12-03
+- **New look.** Hum now follows the E&W design system: Inter text, small monospace labels, soft grey boxes holding white panels, black (light) or white (dark) pill buttons, pill tabs and filled fields, and the content on a rounded panel beside a grey sidebar. No blue accent anymore. Light and dark mode both updated.
+
 ## [1.0.47] - 2026-12-03
 - **Several spoken languages.** Settings → Spoken language now lets you tick every language you speak (search included). Hum listens for those and picks the one you speak each time. "Swedish + English" moves over by itself.
 

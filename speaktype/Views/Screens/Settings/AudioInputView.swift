@@ -10,7 +10,7 @@ struct AudioInputView: View {
                 // Header
                 VStack(spacing: 12) {
                     Image(systemName: "waveform")
-                        .font(.system(size: 36))
+                        .font(.app(size: 36))
                         .foregroundStyle(Color.accentPrimary)
                     
                     Text("Audio Input")

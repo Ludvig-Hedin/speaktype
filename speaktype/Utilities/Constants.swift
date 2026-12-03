@@ -22,11 +22,13 @@ enum Constants {
     enum UI {
         // Radius scale — three steps only.
         /// Nested chips, inline panels, small pills.
-        static let radiusSmall: CGFloat = 8.0
+        static let radiusSmall: CGFloat = 6.0
         /// Controls: buttons, menus, rows, permission items.
         static let radiusControl: CGFloat = 10.0
         /// Large surfaces: cards, panels, sheets — continuous corners.
-        static let radiusCard: CGFloat = 12.0
+        static let radiusCard: CGFloat = 14.0
+        /// Gap between a box's grey frame and its white panel.
+        static let boxInset: CGFloat = 4.0
 
         /// Legacy aliases (kept so existing call sites compile) — map onto the scale above.
         static let cornerRadius: CGFloat = radiusControl

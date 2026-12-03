@@ -32,7 +32,7 @@ struct SidebarView: View {
             // Build version indicator — debug only, never shown in production
             #if DEBUG
                 Text(buildVersionString)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.app(size: 10, design: .monospaced))
                     .foregroundStyle(Color.textMuted.opacity(0.35))
                     .padding(.bottom, 14)
             #else
@@ -53,14 +53,14 @@ struct SidebarView: View {
 private enum SidebarConstants {
     static let width: CGFloat = 220
     static let topInset: CGFloat = 48
-    static let horizontalPadding: CGFloat = 22
-    static let itemHorizontalPadding: CGFloat = 12
+    static let horizontalPadding: CGFloat = 18
+    static let itemHorizontalPadding: CGFloat = 8
     static let headerBottomPadding: CGFloat = 20
     static let itemSpacing: CGFloat = 2
     static let bottomPadding: CGFloat = 20
     static let iconSize: CGFloat = 14
-    static let itemVerticalPadding: CGFloat = 7
-    static let itemCornerRadius: CGFloat = Constants.UI.sidebarItemCornerRadius
+    static let itemVerticalPadding: CGFloat = 6
+    static let itemCornerRadius: CGFloat = 8
 }
 
 // MARK: - Components
@@ -88,6 +88,7 @@ struct SidebarButton: View {
     let isSelected: Bool
     let action: () -> Void
     @Environment(\.isFocusEffectEnabled) private var showsFocus
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isFocused: Bool
     @State private var isHovered = false
 
@@ -95,7 +96,7 @@ struct SidebarButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: item.icon)
-                    .font(.system(size: SidebarConstants.iconSize))
+                    .font(.app(size: SidebarConstants.iconSize))
                     .foregroundStyle(isSelected ? Color.textPrimary : Color.textMuted)
                     .frame(width: 18)
 
@@ -107,14 +108,19 @@ struct SidebarButton: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, SidebarConstants.itemVerticalPadding)
-            .background(
-                RoundedRectangle(cornerRadius: SidebarConstants.itemCornerRadius, style: .continuous)
-                    .fill(isSelected ? Color.bgSelected : (isHovered ? Color.bgHover : Color.clear))
-            )
+            .background {
+                let shape = RoundedRectangle(cornerRadius: SidebarConstants.itemCornerRadius, style: .continuous)
+                if isSelected {
+                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.white)
+                        .xsShadow(colorScheme)
+                } else {
+                    shape.fill(isHovered ? Color.textPrimary.opacity(0.04) : Color.clear)
+                }
+            }
             .overlay {
                 if showsFocus && isFocused {
                     RoundedRectangle(cornerRadius: SidebarConstants.itemCornerRadius, style: .continuous)
-                        .strokeBorder(Color.accentBlue, lineWidth: 2)
+                        .strokeBorder(Color.textPrimary.opacity(0.6), lineWidth: 1.5)
                         .allowsHitTesting(false)
                 }
             }
@@ -151,7 +157,7 @@ private struct SidebarPromoCard: View {
                     .font(Typography.sidebarPromoTitle)
                     .foregroundStyle(Color.textPrimary)
                 Text("✨")
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
             }
 
             Text("Upgrade for unlimited words")

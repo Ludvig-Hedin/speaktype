@@ -71,9 +71,7 @@ private struct AISectionHeader<Trailing: View>: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(Typography.headlineMedium)
-                    .foregroundStyle(Color.textPrimary)
+                MonoLabel(title, color: .textSecondary)
                 Text(subtitle)
                     .font(Typography.caption)
                     .foregroundStyle(Color.textMuted)
@@ -187,7 +185,7 @@ private struct PipelineSummary: View {
 
     private var arrow: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .semibold))
+            .font(.app(size: 10, weight: .semibold))
             .foregroundStyle(Color.textMuted.opacity(0.6))
             .padding(.horizontal, 6)
     }
@@ -203,7 +201,7 @@ private struct PipelineSummary: View {
                 switch icon {
                 case .symbol(let name):
                     Image(systemName: name)
-                        .font(.system(size: 14, weight: .regular))
+                        .font(.app(size: 14, weight: .regular))
                         .foregroundStyle(Color.textSecondary)
                 case .asset(let name):
                     ProviderLogo(asset: name, size: 18)
@@ -218,7 +216,7 @@ private struct PipelineSummary: View {
                 HStack(spacing: 3) {
                     if warning {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 9))
+                            .font(.app(size: 9))
                             .foregroundStyle(Color.accentWarning)
                     }
                     Text(subtitle)
@@ -442,7 +440,7 @@ private struct SpeechToTextSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(Color.textSecondary)
                 Text("On this Mac")
                     .font(Typography.labelSmall)
@@ -539,7 +537,7 @@ private struct WritingPolishSection: View {
                             .font(Typography.bodySmall)
                             .foregroundStyle(Color.textPrimary)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9))
+                            .font(.app(size: 9))
                             .foregroundStyle(Color.textMuted)
                     }
                     .menuCapsule()
@@ -629,7 +627,7 @@ private struct WritingPolishSection: View {
             RowDivider()
             HStack(spacing: 8) {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 11))
+                    .font(.app(size: 11))
                     .foregroundStyle(Color.textSecondary)
                 Text("On this Mac")
                     .font(Typography.labelSmall)

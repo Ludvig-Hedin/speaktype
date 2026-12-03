@@ -127,7 +127,7 @@ struct ProviderGroupHeader: View {
                             .font(Typography.caption)
                             .foregroundStyle(Color.textMuted)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.app(size: 9, weight: .semibold))
                             .foregroundStyle(Color.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         Spacer(minLength: 0)
@@ -140,9 +140,7 @@ struct ProviderGroupHeader: View {
             Spacer(minLength: 0)
             if !hasKey {
                 Button("Add key", action: onAddKey)
-                    .buttonStyle(.stPlain)
-                    .font(Typography.labelSmall)
-                    .foregroundStyle(Color.accentBlue)
+                    .buttonStyle(.stSecondary)
             }
         }
         .padding(.horizontal, 16)
@@ -190,7 +188,7 @@ struct ModelChoiceRow: View {
                             .font(Typography.titleMedium)
                             .foregroundStyle(isAvailable ? Color.textPrimary : Color.textSecondary)
                         if let badge {
-                            Text(badge)
+                            Text(badge.uppercased())
                                 .font(Typography.badge)
                                 .foregroundStyle(Color.textSecondary)
                                 .padding(.horizontal, 6)
@@ -201,7 +199,7 @@ struct ModelChoiceRow: View {
                     HStack(spacing: 4) {
                         if isSelected && !isAvailable {
                             Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 10))
+                                .font(.app(size: 10))
                                 .foregroundStyle(Color.accentWarning)
                         }
                         Text(note)
@@ -274,7 +272,7 @@ struct APIKeyEntry: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "key")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.app(size: 11, weight: .medium))
                         .foregroundStyle(Color.textMuted)
                     SecureField(provider.keyPlaceholder, text: $key)
                         .textFieldStyle(.plain)
@@ -289,18 +287,17 @@ struct APIKeyEntry: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .frame(height: 32)
                 .background(
-                    RoundedRectangle(cornerRadius: Constants.UI.radiusControl, style: .continuous)
-                        .fill(Color.bgCard)
+                    Capsule(style: .continuous)
+                        .fill(Color.textPrimary.opacity(focused ? 0.08 : 0.055))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: Constants.UI.radiusControl, style: .continuous)
+                    Capsule(style: .continuous)
                         .strokeBorder(
-                            state == .rejected ? Color.accentError.opacity(0.7)
-                                : (focused ? Color.accentBlue.opacity(0.7) : Color.border),
-                            lineWidth: focused || state == .rejected ? 1 : 0.5
+                            state == .rejected ? Color.accentError.opacity(0.7) : Color.clear,
+                            lineWidth: 1
                         )
                 )
                 .animation(.easeOut(duration: 0.15), value: focused)
@@ -448,9 +445,7 @@ struct APIKeyRow: View {
             HStack(spacing: 10) {
                 HStack(spacing: 5) {
                     Circle().fill(Color.accentSuccess).frame(width: 6, height: 6)
-                    Text(justSaved ? "Key works" : "Connected")
-                        .font(Typography.labelSmall)
-                        .foregroundStyle(Color.textSecondary)
+                    MonoLabel(justSaved ? "Key works" : "Connected", color: .accentSuccess)
                 }
                 if !fromEnvironment {
                     Menu {
@@ -462,7 +457,7 @@ struct APIKeyRow: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.app(size: 12, weight: .medium))
                             .foregroundStyle(Color.textSecondary)
                             .frame(width: 26, height: 24)
                             .contentShape(Rectangle())
@@ -531,7 +526,7 @@ struct AppSegmentedControl<Value: Hashable>: View {
                         .frame(maxWidth: .infinity)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: Constants.UI.radiusSmall - 2, style: .continuous)
+                                Capsule(style: .continuous)
                                     .fill(Color.segmentSelected)
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
                             }
@@ -542,9 +537,6 @@ struct AppSegmentedControl<Value: Hashable>: View {
             }
         }
         .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-                .fill(Color.bgHover)
-        )
+        .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 }

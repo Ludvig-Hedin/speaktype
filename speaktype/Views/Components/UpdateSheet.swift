@@ -161,11 +161,10 @@ struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Typography.labelMedium)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 10)
-            .background(Color.accentBlue)
-            .cornerRadius(8)
+            .foregroundStyle(Color.onAccent)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(Color.accentBlue, in: Capsule(style: .continuous))
             .opacity(configuration.isPressed ? 0.8 : 1.0)
             .modifier(ClickActionPointerCursorModifier())
     }

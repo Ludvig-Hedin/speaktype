@@ -51,7 +51,7 @@ struct UpgradePromptView: View {
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: feature.icon)
-                .font(.system(size: 40))
+                .font(.app(size: 40))
                 .foregroundStyle(Color.textPrimary)
             
             Text(feature.displayName)
@@ -107,7 +107,7 @@ struct FeatureLockOverlay: View {
             
             VStack(spacing: 12) {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 30))
+                    .font(.app(size: 30))
                     .foregroundColor(.white)
                 
                 Text("Pro Feature")

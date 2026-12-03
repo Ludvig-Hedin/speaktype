@@ -109,7 +109,7 @@ struct TranscribeAudioView: View {
                         .padding(.vertical, 6)
                         .background(
                             Color.accentError,
-                            in: RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
+                            in: Capsule(style: .continuous)
                         )
                     }
                     .buttonStyle(.stPlain)
@@ -141,8 +141,13 @@ struct TranscribeAudioView: View {
         .frame(height: 180)
         .background(
             RoundedRectangle(cornerRadius: Constants.UI.radiusCard, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
-                .foregroundStyle(Color.border)
+                .fill(Color.groupFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Constants.UI.radiusCard - 4, style: .continuous)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+                .foregroundStyle(Color.textPrimary.opacity(0.14))
+                .padding(4)
         )
         .contentShape(Rectangle())
         .onTapGesture { showFileImporter = true }
@@ -328,7 +333,7 @@ struct TranscribeAudioView: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 10))
+                    .font(.app(size: 10))
                 Text(title)
             }
             .font(Typography.labelSmall)

@@ -84,7 +84,7 @@ struct PillCircleIcon: View {
             Circle()
                 .fill(kind == .finish ? Color.white : Color.white.opacity(0.3))
             Image(systemName: kind == .finish ? "checkmark" : "xmark")
-                .font(.system(size: kind == .finish ? 10 : 9, weight: .bold))
+                .font(.app(size: kind == .finish ? 10 : 9, weight: .bold))
                 .foregroundStyle(kind == .finish ? Color.black : Color.white)
         }
         .frame(width: size, height: size)
@@ -177,7 +177,7 @@ struct PillTooltipBubble: View {
     /// Short tips sit on one line; longer ones wrap at a readable width.
     @ViewBuilder private var label: some View {
         let text = Text(text)
-            .font(.system(size: 12.5))
+            .font(.app(size: 12.5))
             .foregroundStyle(.white.opacity(0.95))
             .multilineTextAlignment(.center)
         if self.text.count <= 40 {

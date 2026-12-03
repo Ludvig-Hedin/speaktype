@@ -15,6 +15,7 @@
         static func runIfRequested() -> Bool {
             guard let dir = UserDefaults.standard.string(forKey: "uiSnapshotDir"), !dir.isEmpty else { return false }
             isActive = true
+            AppFonts.register()
             NSApp.setActivationPolicy(.prohibited)
             let out = URL(fileURLWithPath: dir, isDirectory: true)
             try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -75,6 +76,11 @@
                     name: "language-picker-\(suffix)", size: CGSize(width: 260, height: 360), dark: dark, out: out)
                 defaults.removeObject(forKey: DictationHints.languageKey)
 
+                // Every other main screen, as-is.
+                for item in [SidebarItem.dashboard, .history, .statistics, .transcribeAudio] {
+                    page(item, "\(item.rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))-\(suffix)", dark: dark, out: out)
+                }
+
                 // 3. Typing a key, and a key the company refused.
                 snapshot(
                     keyStates.frame(width: 700).padding(24),
@@ -112,7 +118,7 @@
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
                 .background(Color.bgContent)
                 .environment(\.colorScheme, dark ? .dark : .light)
-                .tint(Color.accentBlue)
+                .tint(Color.controlTint)
             let host = NSHostingView(rootView: root)
             host.frame = CGRect(origin: .zero, size: size)
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

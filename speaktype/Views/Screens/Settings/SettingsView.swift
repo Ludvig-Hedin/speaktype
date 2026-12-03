@@ -73,12 +73,12 @@ private struct AIModelsLinkSection: View {
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.app(size: 12, weight: .semibold))
                     .foregroundStyle(Color.textMuted)
             }
-            .padding(.horizontal, Constants.UI.cardPadding)
-            .padding(.vertical, 16)
-            .background(isHovered ? Color.bgHover.opacity(0.5) : Color.clear)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .background(isHovered ? Color.textPrimary.opacity(0.03) : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.stPlain)
@@ -97,8 +97,7 @@ private struct ShortcutsSection: View {
     @State private var customShortcutDisplay = CustomShortcutStorage.displayString
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Shortcuts")
+        SettingsSection(title: "Shortcuts") {
 
             VStack(spacing: 0) {
                 HStack {
@@ -143,7 +142,7 @@ private struct ShortcutsSection: View {
                                 .font(Typography.bodySmall)
                                 .foregroundStyle(Color.textPrimary)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9))
+                                .font(.app(size: 9))
                                 .foregroundStyle(Color.textMuted)
                         }
                         .menuCapsule()
@@ -224,7 +223,7 @@ private struct ShortcutsSection: View {
                                     .font(Typography.bodySmall)
                                     .foregroundStyle(Color.textPrimary)
                                 Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9))
+                                    .font(.app(size: 9))
                                     .foregroundStyle(Color.textMuted)
                             }
                             .menuCapsule()
@@ -254,8 +253,7 @@ private struct GeneralBehaviorSection: View {
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = true
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "General")
+        SettingsSection(title: "General") {
 
             VStack(spacing: 0) {
                 settingToggle(
@@ -315,8 +313,7 @@ struct SpokenLanguageSection: View {
     private var picked: [String] { DictationHints.languages(for: transcriptionLanguage) }
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Spoken language")
+        SettingsSection(title: "Spoken language") {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -333,7 +330,7 @@ struct SpokenLanguageSection: View {
                                 .foregroundStyle(Color.textPrimary)
                                 .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9))
+                                .font(.app(size: 9))
                                 .foregroundStyle(Color.textMuted)
                         }
                         .menuCapsule()
@@ -406,8 +403,7 @@ private struct AppearanceSection: View {
     @AppStorage("appTheme") private var appTheme: AppTheme = .system
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Appearance")
+        SettingsSection(title: "Appearance") {
 
             HStack(spacing: 12) {
                 ForEach(AppTheme.allCases) { theme in
@@ -431,8 +427,7 @@ private struct UpdatesSection: View {
     @StateObject private var updateService = UpdateService.shared
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Updates")
+        SettingsSection(title: "Updates") {
 
             VStack(spacing: 0) {
                 HStack {
@@ -492,8 +487,7 @@ private struct InputDeviceSection: View {
     @StateObject private var audioRecorder = AudioRecordingService.shared
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Microphone")
+        SettingsSection(title: "Microphone") {
 
             VStack(spacing: 0) {
                 if audioRecorder.availableDevices.isEmpty {
@@ -518,7 +512,7 @@ private struct InputDeviceSection: View {
                 HStack {
                     Button(action: { audioRecorder.fetchAvailableDevices() }) {
                         HStack(spacing: 5) {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                            Image(systemName: "arrow.clockwise").font(.app(size: 11))
                             Text("Refresh")
                         }
                         .font(Typography.labelMedium)
@@ -541,8 +535,7 @@ private struct PermissionsSection: View {
     @ObservedObject private var permissions = PermissionService.shared
 
     var body: some View {
-        SettingsSection {
-            SettingsSectionHeader(title: "Permissions")
+        SettingsSection(title: "Permissions") {
 
             VStack(spacing: 0) {
                 SettingsPermissionItem(
@@ -579,9 +572,7 @@ struct SettingsSectionHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(Typography.headlineSmall)
-                .foregroundStyle(Color.textPrimary)
+            MonoLabel(title)
             if let subtitle {
                 Text(subtitle)
                     .font(Typography.caption)
@@ -590,26 +581,40 @@ struct SettingsSectionHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, Constants.UI.space2)
     }
 }
 
+/// A settings group in the E&W box style: the title in small mono capitals on the grey
+/// frame, the rows on one white panel below it.
 struct SettingsSection<Content: View>: View {
+    let title: String?
+    let subtitle: String?
     let content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(title: String? = nil, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.subtitle = subtitle
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            content
+            if let title {
+                SettingsSectionHeader(title: title, subtitle: subtitle)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 3)
+            .boxPanel(cornerRadius: Constants.UI.radiusCard - Constants.UI.boxInset)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Constants.UI.cardPadding)
-        .padding(.top, 18)
-        .padding(.bottom, 9)
-        .themedCard(padding: 0)
+        .padding(Constants.UI.boxInset)
+        .boxFrame()
         // Settings rows are switches, like System Settings — not checkboxes.
         .toggleStyle(.switch)
     }
@@ -685,7 +690,7 @@ struct SettingsPermissionItem: View {
             if isGranted {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color.accentSuccess)
-                    .font(.system(size: 16))
+                    .font(.app(size: 16))
             } else {
                 Button("Enable") { action() }
                     .buttonStyle(.stAction)
@@ -744,10 +749,7 @@ private struct RecordingModePicker: View {
             modeSegment(tag: 1, title: "Toggle")
         }
         .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-                .fill(Color.bgHover)
-        )
+        .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 
     private func modeSegment(tag: Int, title: String) -> some View {
@@ -763,7 +765,7 @@ private struct RecordingModePicker: View {
                 .frame(maxWidth: .infinity)
                 .background {
                     if selected {
-                        RoundedRectangle(cornerRadius: Constants.UI.radiusSmall - 2, style: .continuous)
+                        Capsule(style: .continuous)
                             .fill(Color.segmentSelected)
                             .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
                     }

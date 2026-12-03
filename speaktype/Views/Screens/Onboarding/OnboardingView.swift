@@ -85,21 +85,21 @@ struct WelcomePage: View {
 
             VStack(spacing: 14) {
                 Text("Welcome to")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.app(size: 14, weight: .medium))
                     .foregroundStyle(Color.textSecondary)
 
                 Text("Hum")
-                    .font(.system(size: 48, weight: .semibold))
+                    .font(.app(size: 48, weight: .semibold))
                     .foregroundStyle(Color.textPrimary)
                     .tracking(-0.5)
 
                 HStack(spacing: 0) {
                     Text("Turn speech into clear writing, right on your Mac.")
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.app(size: 16, weight: .regular))
                         .foregroundStyle(Color.textSecondary)
 
                     Text(" Private. Fast. Offline.")
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.app(size: 16, weight: .regular))
                         .italic()
                         .foregroundStyle(Color.textSecondary)
                 }
@@ -137,12 +137,12 @@ struct GetStartedButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Text("Get Started")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.app(size: 15, weight: .medium))
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.app(size: 12, weight: .medium))
                     .offset(x: isHovered ? 3 : 0)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.onAccent)
             .padding(.horizontal, 28)
             .padding(.vertical, 14)
             .background(
@@ -150,8 +150,8 @@ struct GetStartedButton: View {
                     .fill(Color.accentBlue)
             )
             .shadow(
-                color: Color.accentBlue.opacity(isHovered ? 0.28 : 0.16), radius: isHovered ? 14 : 8, x: 0,
-                y: isHovered ? 6 : 3
+                color: Color.black.opacity(isHovered ? 0.14 : 0.08), radius: isHovered ? 10 : 6, x: 0,
+                y: isHovered ? 4 : 2
             )
             .scaleEffect(isPressed ? 0.97 : 1.0)
         }
@@ -190,15 +190,15 @@ struct PermissionsPage: View {
 
             VStack(spacing: 16) {
                 Text("Quick setup")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
 
                 Text("Permissions")
-                    .font(.system(size: 40, weight: .semibold)).tracking(-0.6)
+                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(Color.textPrimary)
 
                 Text("Two quick permissions and you're ready to dictate.")
-                    .font(.system(size: 15, weight: .regular))
+                    .font(.app(size: 15, weight: .regular))
                     .foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
@@ -270,7 +270,7 @@ struct FeatureCard: View {
                     .frame(width: 52, height: 52)
 
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.app(size: 22, weight: .medium))
                     .foregroundStyle(Color.textPrimary)
             }
 
@@ -278,7 +278,7 @@ struct FeatureCard: View {
                 .frame(height: 20)
 
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.app(size: 16, weight: .semibold))
                 .foregroundStyle(Color.textPrimary)
 
             Spacer()
@@ -286,7 +286,7 @@ struct FeatureCard: View {
 
             // Description
             Text(description)
-                .font(.system(size: 12, weight: .regular))
+                .font(.app(size: 12, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
@@ -328,17 +328,17 @@ struct OnboardingPermissionRow: View {
         HStack(spacing: 16) {
             // Clean icon
             Image(systemName: isGranted ? "checkmark.circle.fill" : icon)
-                .font(.system(size: 24, weight: .regular))
+                .font(.app(size: 24, weight: .regular))
                 .foregroundStyle(isGranted ? Color.accentSuccess : Color.textPrimary.opacity(0.7))
                 .frame(width: 40)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.app(size: 14, weight: .medium))
                     .foregroundStyle(Color.textPrimary)
 
                 Text(description)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.app(size: 12, weight: .regular))
                     .foregroundStyle(Color.textSecondary)
             }
 
@@ -346,12 +346,12 @@ struct OnboardingPermissionRow: View {
 
             if isGranted {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.app(size: 12, weight: .semibold))
                     .foregroundStyle(Color.accentSuccess)
             } else {
                 Button(action: action) {
                     Text("Allow")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.app(size: 13, weight: .medium))
                         .foregroundStyle(Color.bgApp)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
@@ -392,19 +392,19 @@ struct ContinueButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Text("Continue")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.app(size: 15, weight: .medium))
                 Image(systemName: isEnabled ? "arrow.right" : "lock.fill")
-                    .font(.system(size: isEnabled ? 12 : 10, weight: .medium))
+                    .font(.app(size: isEnabled ? 12 : 10, weight: .medium))
                     .offset(x: (isHovered && isEnabled) ? 3 : 0)
             }
-            .foregroundStyle(isEnabled ? Color.white : Color.textMuted)
+            .foregroundStyle(isEnabled ? Color.onAccent : Color.textMuted)
             .frame(width: 160, height: 44)
             .background(
-                RoundedRectangle(cornerRadius: Constants.UI.radiusControl, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(isEnabled ? Color.accentBlue : Color.bgHover)
             )
             .shadow(
-                color: isEnabled ? Color.accentBlue.opacity(isHovered ? 0.28 : 0.14) : Color.clear,
+                color: isEnabled ? Color.black.opacity(isHovered ? 0.14 : 0.08) : Color.clear,
                 radius: isHovered ? 12 : 6, x: 0, y: isHovered ? 6 : 3
             )
             .scaleEffect(isPressed ? 0.97 : 1.0)
@@ -455,17 +455,17 @@ struct GlobeKeyOptimizationPage: View {
 
             VStack(spacing: 16) {
                 Text("Optimize your workflow")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
 
                 Text("The Globe Key")
-                    .font(.system(size: 40, weight: .semibold)).tracking(-0.6)
+                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(Color.textPrimary)
 
                 Text(
                     "By default, macOS uses the \u{1F310} key to show the Emoji Picker, which interrupts Hum.\n\nPlease open Keyboard Settings and change **\"Press \u{1F310} key to\"** to **\"Do Nothing\"**."
                 )
-                .font(.system(size: 15, weight: .regular))
+                .font(.app(size: 15, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
@@ -478,7 +478,7 @@ struct GlobeKeyOptimizationPage: View {
                         Image(systemName: "switch.2")
                         Text("Open Keyboard Settings")
                     }
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.app(size: 14, weight: .medium))
                     .foregroundStyle(Color.bgApp)
                     .frame(width: 260, height: 44)
                     .background(
@@ -527,18 +527,18 @@ struct OnboardingPolishModelPage: View {
 
             VStack(spacing: 16) {
                 Text("Writing polish")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
 
                 Text("Pick a polish model")
-                    .font(.system(size: 40, weight: .semibold)).tracking(-0.6)
+                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(Color.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text(
                     "Hum can tighten dictation with a local model through Ollama. Choose a size that fits your Mac — download is one tap. Skip anytime; you can change this in Settings."
                 )
-                .font(.system(size: 15, weight: .regular))
+                .font(.app(size: 15, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
@@ -546,7 +546,7 @@ struct OnboardingPolishModelPage: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("Ollama server")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.textPrimary)
                 TextField("http://127.0.0.1:11434", text: $ollamaBaseURL)
                     .textFieldStyle(.app)
@@ -564,7 +564,7 @@ struct OnboardingPolishModelPage: View {
 
             Toggle(isOn: $writingPolishEnabled) {
                 Text("Enable writing polish after setup")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.app(size: 13, weight: .medium))
                     .foregroundStyle(Color.textPrimary)
             }
             .toggleStyle(.switch)
@@ -598,18 +598,18 @@ struct OnboardingTranscriptionEnginePage: View {
 
             VStack(spacing: 16) {
                 Text("Transcription engine")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
 
                 Text("On-device or cloud?")
-                    .font(.system(size: 40, weight: .semibold)).tracking(-0.6)
+                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(Color.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text(
                     "On-device keeps every recording on your Mac. Cloud (OpenAI, Gemini, OpenRouter or Groq) can be faster and lighter on resources, but uploads your audio. Automatic balances both based on your Mac's load. You can change this anytime in AI Models."
                 )
-                .font(.system(size: 15, weight: .regular))
+                .font(.app(size: 15, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
@@ -623,10 +623,10 @@ struct OnboardingTranscriptionEnginePage: View {
                                 .foregroundStyle(mode == option ? Color.textPrimary : Color.textMuted)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(option.displayName)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.app(size: 14, weight: .semibold))
                                     .foregroundStyle(Color.textPrimary)
                                 Text(option.explanation)
-                                    .font(.system(size: 12))
+                                    .font(.app(size: 12))
                                     .foregroundStyle(Color.textSecondary)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -649,7 +649,7 @@ struct OnboardingTranscriptionEnginePage: View {
 
                 if mode.canUseRemote {
                     Text("You'll pick a cloud model and add its API key in AI Models.")
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundStyle(Color.textMuted)
                         .multilineTextAlignment(.center)
                         .padding(.top, 4)
@@ -698,18 +698,18 @@ struct OnboardingModelDownloadPage: View {
 
             VStack(spacing: 16) {
                 Text("Voice model")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
 
                 Text("Download transcription model")
-                    .font(.system(size: 40, weight: .semibold)).tracking(-0.6)
+                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(Color.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text(
                     "Hum runs entirely on your Mac. Grab the recommended model for \(WhisperService.deviceRAMGB) GB RAM — you can start dictating as soon as the download finishes."
                 )
-                .font(.system(size: 15, weight: .regular))
+                .font(.app(size: 15, weight: .regular))
                 .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
@@ -727,7 +727,7 @@ struct OnboardingModelDownloadPage: View {
                     .padding(.top, 8)
                 } label: {
                     Text("Other models")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.app(size: 14, weight: .medium))
                         .foregroundStyle(Color.textPrimary)
                 }
                 .tint(Color.textPrimary)
@@ -758,13 +758,13 @@ struct OnboardingModelDownloadPage: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(recommended.name)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.app(size: 16, weight: .semibold))
                         .foregroundStyle(Color.textPrimary)
                     Text("\(recommended.size) · \(recommended.details)")
-                        .font(.system(size: 13))
+                        .font(.app(size: 13))
                         .foregroundStyle(Color.textSecondary)
                     Text("Best match for your Mac (\(WhisperService.deviceRAMGB) GB RAM)")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.app(size: 12, weight: .medium))
                         .foregroundStyle(Color.textMuted)
                 }
                 Spacer()
@@ -796,10 +796,10 @@ struct OnboardingModelDownloadPage: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.name)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.app(size: 14, weight: .medium))
                         .foregroundStyle(Color.textPrimary)
                     Text(model.size)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundStyle(Color.textSecondary)
                 }
                 Spacer()
@@ -821,7 +821,7 @@ struct OnboardingModelDownloadPage: View {
     private func statusTrailing(variant: String, progress: Double, isDownloading: Bool) -> some View {
         if progress >= 1.0 {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 22))
+                .font(.app(size: 22))
                 .foregroundStyle(Color.accentSuccess)
         } else if isDownloading {
             ProgressView()
@@ -831,7 +831,7 @@ struct OnboardingModelDownloadPage: View {
                 downloadService.downloadModel(variant: variant)
             } label: {
                 Text("Download")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.app(size: 13, weight: .medium))
                     .foregroundStyle(Color.bgApp)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

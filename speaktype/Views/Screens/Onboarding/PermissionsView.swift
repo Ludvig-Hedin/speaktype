@@ -11,7 +11,7 @@ struct PermissionsView: View {
                 // Header
                 VStack(spacing: 12) {
                     Image(systemName: "shield.fill")
-                        .font(.system(size: 36))
+                        .font(.app(size: 36))
                         .foregroundStyle(Color.accentPrimary)
                     
                     Text("App Permissions")

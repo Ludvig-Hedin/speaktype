@@ -357,7 +357,7 @@ struct MiniRecorderView: View {
                                 .accessibilityHidden(true)
                             LiveWaveform(level: meeting.level, isLive: meeting.started != nil)
                             Text(Self.meetingClock(since: meeting.started, now: context.date))
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .font(.app(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.white.opacity(0.85))
                         }
                     }
@@ -366,10 +366,10 @@ struct MiniRecorderView: View {
                     // Still recording: the warning gives way to the waveform once voice arrives.
                     HStack(spacing: 7) {
                         Image(systemName: "mic.slash.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.app(size: 11, weight: .semibold))
                             .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.32))
                         Text("Can't hear you")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.app(size: 12, weight: .medium))
                             .foregroundStyle(.white.opacity(0.95))
                             .fixedSize()
                     }
@@ -388,16 +388,16 @@ struct MiniRecorderView: View {
                     .transition(Self.contentTransition)
             case .done:
                 Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
             case .message(let text, let isError, let copyText):
                 HStack(spacing: 7) {
                     Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.app(size: 11, weight: .semibold))
                         .foregroundStyle(isError ? Color(red: 1.0, green: 0.62, blue: 0.32) : .white.opacity(0.7))
                     Text(text)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.app(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -407,7 +407,7 @@ struct MiniRecorderView: View {
                             showMessage("Copied. Press ⌘V to paste.", seconds: 3)
                         }
                         .buttonStyle(.stPlain)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.app(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)

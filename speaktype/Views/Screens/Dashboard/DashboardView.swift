@@ -59,7 +59,7 @@ struct DashboardView: View {
                             HStack(spacing: 4) {
                                 Text("View all")
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
+                                    .font(.app(size: 9, weight: .semibold))
                             }
                             .font(Typography.labelMedium)
                             .foregroundStyle(Color.textSecondary)
@@ -360,7 +360,7 @@ struct RecentTranscriptionRow: View {
 
                 Text([timeAgo(item.date), (item.wordCount == 1 ? "1 word" : "\(item.wordCount) words"), formatDuration(item.duration)]
                     .joined(separator: "  ·  "))
-                    .font(Typography.caption)
+                    .font(Typography.cardMeta)
                     .monospacedDigit()
                     .foregroundStyle(Color.textMuted)
             }
@@ -401,7 +401,7 @@ struct RecentTranscriptionRow: View {
     private func rowAction(icon: String, help: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(tint)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())

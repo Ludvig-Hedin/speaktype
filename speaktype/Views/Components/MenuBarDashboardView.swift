@@ -83,7 +83,7 @@ struct MenuBarDashboardView: View {
             Button(action: openDashboard) {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.up.forward.app")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.app(size: 11, weight: .semibold))
                     Text("Open")
                         .font(Typography.labelSmall)
                 }
@@ -104,7 +104,7 @@ struct MenuBarDashboardView: View {
             // Row 1: Hotkey enable toggle + shortcut picker
             HStack(spacing: 8) {
                 Image(systemName: "keyboard")
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(Color.textMuted)
                     .frame(width: 16)
 
@@ -137,7 +137,7 @@ struct MenuBarDashboardView: View {
                             .font(Typography.labelSmall)
                             .foregroundStyle(Color.textPrimary)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8))
+                            .font(.app(size: 8))
                             .foregroundStyle(Color.textMuted)
                     }
                     .padding(.horizontal, 10)
@@ -164,7 +164,7 @@ struct MenuBarDashboardView: View {
             // Row 2: Recording mode picker
             HStack(spacing: 8) {
                 Image(systemName: recordingMode == 0 ? "mic.fill" : "mic.badge.plus")
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(Color.textMuted)
                     .frame(width: 16)
 
@@ -280,15 +280,15 @@ struct MenuBarDashboardView: View {
             Button(action: handleStartRecording) {
                 HStack(spacing: 7) {
                     Image(systemName: "mic.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.app(size: 12, weight: .semibold))
                     Text("Start Recording")
                         .font(Typography.labelMedium)
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.onAccent)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+                .padding(.vertical, 9)
                 .background(Color.accentBlue)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(Capsule(style: .continuous))
             }
             .buttonStyle(.stPlain)
 
@@ -443,7 +443,7 @@ private struct MenuBarStatCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.app(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
                     .frame(width: 24, height: 24)
                     .background(Color.bgHover)
@@ -489,7 +489,7 @@ private struct MenuBarTranscriptRow: View {
         Button(action: copyTranscript) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "waveform.circle.fill")
-                    .font(.system(size: 20))
+                    .font(.app(size: 20))
                     .foregroundStyle(Color.accentBlue)
                     .frame(width: 24, height: 24)
 

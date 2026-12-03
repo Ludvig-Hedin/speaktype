@@ -34,8 +34,8 @@ extension Color {
             name: "bgApp",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "1C1C1E")  // iOS systemBackground (dark)
-                    : NSColor(hex: "F5F5F7")  // apple.com section gray
+                    ? NSColor(hex: "121212")  // iOS systemBackground (dark)
+                    : NSColor(hex: "F5F5F5")  // apple.com section gray
             }))
 
     static let bgContent = Color(
@@ -43,7 +43,7 @@ extension Color {
             name: "bgContent",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "1C1C1E")
+                    ? NSColor(hex: "1B1B1B")
                     : NSColor(hex: "FFFFFF")
             }))
 
@@ -52,8 +52,8 @@ extension Color {
             name: "bgSidebar",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "1C1C1E")
-                    : NSColor(hex: "F5F5F7")  // cool gray, distinct from white content
+                    ? NSColor(hex: "121212")
+                    : NSColor(hex: "F5F5F5")  // cool gray, distinct from white content
             }))
 
     static let bgSurface = Color(
@@ -61,7 +61,7 @@ extension Color {
             name: "bgSurface",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2C2C2E")
+                    ? NSColor(hex: "242424")
                     : NSColor(hex: "FFFFFF")
             }))
 
@@ -70,7 +70,7 @@ extension Color {
             name: "bgCard",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2C2C2E")  // iOS secondarySystemBackground (dark)
+                    ? NSColor(hex: "242424")  // iOS secondarySystemBackground (dark)
                     : NSColor(hex: "FFFFFF")
             }))
 
@@ -79,8 +79,8 @@ extension Color {
             name: "bgHover",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2C2C2E")
-                    : NSColor(hex: "EFEFF1")
+                    ? NSColor(hex: "262626")
+                    : NSColor(hex: "F0F0F0")
             }))
 
     static let bgSelected = Color(
@@ -88,8 +88,8 @@ extension Color {
             name: "bgSelected",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "3A3A3C")  // systemGray4 (dark)
-                    : NSColor(hex: "E5E5EA")  // systemGray5 (light)
+                    ? NSColor(hex: "2E2E2E")  // systemGray4 (dark)
+                    : NSColor(hex: "E9E9E9")  // systemGray5 (light)
             }))
 
     /// Selected segment inside a `bgHover` track (Hold/Toggle, Week/Month/Year).
@@ -98,7 +98,7 @@ extension Color {
             name: "segmentSelected",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "48484A")  // systemGray3 (dark)
+                    ? NSColor(hex: "3A3A3A")  // systemGray3 (dark)
                     : NSColor(hex: "FFFFFF")
             }))
 
@@ -109,8 +109,8 @@ extension Color {
             name: "border",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "38383A")  // iOS opaqueSeparator (dark)
-                    : NSColor(hex: "D2D2D7")  // apple.com hairline
+                    ? NSColor(hex: "2C2C2C")  // iOS opaqueSeparator (dark)
+                    : NSColor(hex: "E5E5E5")  // apple.com hairline
             }))
 
     static let borderSubtle = Color(
@@ -118,8 +118,8 @@ extension Color {
             name: "borderSubtle",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2F2F2F")
-                    : NSColor(hex: "EFEDEA")
+                    ? NSColor(hex: "242424")
+                    : NSColor(hex: "EEEEEE")
             }))
 
     static let borderCard = Color(
@@ -127,8 +127,8 @@ extension Color {
             name: "borderCard",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "3A3A3A")
-                    : NSColor(hex: "E8E6E3")
+                    ? NSColor(hex: "2C2C2C")
+                    : NSColor(hex: "EEEEEE")
             }))
 
     /// Focus / emphasis ring — neutral graphite, not purple.
@@ -141,8 +141,8 @@ extension Color {
             name: "textPrimary",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "FFFFFF")
-                    : NSColor(hex: "1D1D1F")  // Apple warm near-black (not pure black)
+                    ? NSColor(hex: "FDFDFD")
+                    : NSColor(hex: "0A0A0A")  // Apple warm near-black (not pure black)
             }))
 
     static let textSecondary = Color(
@@ -150,8 +150,8 @@ extension Color {
             name: "textSecondary",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "A0A0A0")
-                    : NSColor(hex: "6B6B6B")
+                    ? NSColor(hex: "A3A3A3")
+                    : NSColor(hex: "737373")
             }))
 
     static let textMuted = Color(
@@ -159,8 +159,8 @@ extension Color {
             name: "textMuted",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "707070")
-                    : NSColor(hex: "9A9A9A")
+                    ? NSColor(hex: "7E7E7E")
+                    : NSColor(hex: "A3A3A3")
             }))
 
     static let textDisabled = Color(
@@ -168,8 +168,8 @@ extension Color {
             name: "textDisabled",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "505050")
-                    : NSColor(hex: "C0C0C0")
+                    ? NSColor(hex: "4D4D4D")
+                    : NSColor(hex: "D4D4D4")
             }))
 
     // MARK: - Sidebar
@@ -179,8 +179,8 @@ extension Color {
             name: "sidebarItem",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "A0A0A0")
-                    : NSColor(hex: "6B6B6B")
+                    ? NSColor(hex: "A3A3A3")
+                    : NSColor(hex: "737373")
             }))
 
     static let sidebarItemHoverBg = Color(
@@ -188,8 +188,8 @@ extension Color {
             name: "sidebarItemHoverBg",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2F2F2F")
-                    : NSColor(hex: "F0EFED")
+                    ? NSColor(hex: "202020")
+                    : NSColor(hex: "EEEEEE")
             }))
 
     // MARK: - Accents
@@ -199,20 +199,62 @@ extension Color {
             name: "accentPrimary",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "FFFFFF")  // White in Dark Mode for high contrast
-                    : NSColor(hex: "1A1A1A")  // Black in Light Mode
+                    ? NSColor(hex: "FDFDFD")  // White in Dark Mode for high contrast
+                    : NSColor(hex: "0A0A0A")  // Black in Light Mode
             }))
-    static let accentSuccess = Color(hex: "22C55E")
-    static let accentWarning = Color(hex: "F59E0B")
+    static let accentSuccess = Color(hex: "00C950")
+    static let accentWarning = Color(hex: "FF6900")
     static let accentError = Color(hex: "EF4444")
-    /// The one accent — Apple systemBlue (adapts light/dark like the OS).
+    /// The one accent. E&W style has no blue: it is the ink colour (near-black on light,
+    /// near-white on dark). Text on it uses `onAccent`. Name kept for call sites.
     static let accentBlue = Color(
         nsColor: NSColor(
             name: "accentBlue",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "0A84FF")  // systemBlue (dark)
-                    : NSColor(hex: "007AFF")  // systemBlue (light)
+                    ? NSColor(hex: "FDFDFD")  // systemBlue (dark)
+                    : NSColor(hex: "0A0A0A")  // systemBlue (light)
+            }))
+
+    /// Text and icons on an `accentBlue` / `accentPrimary` fill.
+    static let onAccent = Color(
+        nsColor: NSColor(
+            name: "onAccent",
+            dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(hex: "0A0A0A")
+                    : NSColor(hex: "FFFFFF")
+            }))
+
+    /// Native control tint (switches, radios, progress). Dark mode uses a mid grey so the
+    /// white switch knob stays visible.
+    static let controlTint = Color(
+        nsColor: NSColor(
+            name: "controlTint",
+            dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(hex: "8C8C8C")
+                    : NSColor(hex: "0A0A0A")
+            }))
+
+    /// Soft group fill behind rows ("the box"): Figma gray-100 / white 4%.
+    static let groupFill = Color(
+        nsColor: NSColor(
+            name: "groupFill",
+            dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(hex: "262626")
+                    : NSColor(hex: "F5F5F5")
+            }))
+
+    /// A row inside a group: white chip on light, one step up on dark.
+    static let rowFill = Color(
+        nsColor: NSColor(
+            name: "rowFill",
+            dynamicProvider: { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(hex: "313131")
+                    : NSColor(hex: "FFFFFF")
             }))
 
     // Chart colors
@@ -243,8 +285,8 @@ extension Color {
             name: "btnSecondaryBg",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "2F2F2F")
-                    : NSColor(hex: "F0EFED")
+                    ? NSColor(hex: "262626")
+                    : NSColor(hex: "F0F0F0")
             }))
 
     static let btnSecondaryHover = Color(
@@ -252,8 +294,8 @@ extension Color {
             name: "btnSecondaryHover",
             dynamicProvider: { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "3A3A3A")
-                    : NSColor(hex: "E5E3E0")
+                    ? NSColor(hex: "2E2E2E")
+                    : NSColor(hex: "E9E9E9")
             }))
 
     // MARK: - Badges
@@ -296,7 +338,20 @@ extension View {
     }
 }
 
-// MARK: - Reusable Card Modifier
+// MARK: - E&W surfaces
+//
+// The look from the E&W UI design system: a soft grey "box" (group) holding rows that sit
+// on it as white chips with a hairline shadow. Dark mode swaps the shadow for a 1px line
+// and the chips for one lighter step.
+
+extension View {
+    /// Figma Shadow/XS: a hairline ring plus a tiny drop. Light mode only.
+    func xsShadow(_ scheme: ColorScheme) -> some View {
+        self
+            .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.10), radius: 0.5, x: 0, y: 0)
+            .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.07), radius: 1, x: 0, y: 0.66)
+    }
+}
 
 struct ThemedCardModifier: ViewModifier {
     var padding: CGFloat = Constants.UI.cardPadding
@@ -304,30 +359,60 @@ struct ThemedCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return content
+        content
             .padding(padding)
-            // Flat surface: a whisper of fill + one hairline. No material, no shadow —
-            // on a white page those read as noise rather than depth.
-            .background(
-                shape.fill(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.035)
-                        : Color.black.opacity(0.018)
-                )
-            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .boxPanel(cornerRadius: max(cornerRadius - Constants.UI.boxInset, 6))
+            .padding(Constants.UI.boxInset)
+            .boxFrame(cornerRadius: cornerRadius)
+    }
+}
+
+extension View {
+    /// Inner white panel of a box (Figma: white chip with Shadow/XS on gray-100).
+    func boxPanel(cornerRadius: CGFloat = Constants.UI.radiusControl) -> some View {
+        modifier(BoxPanelModifier(cornerRadius: cornerRadius))
+    }
+
+    /// Outer soft grey frame of a box.
+    func boxFrame(cornerRadius: CGFloat = Constants.UI.radiusCard) -> some View {
+        modifier(BoxFrameModifier(cornerRadius: cornerRadius))
+    }
+}
+
+struct BoxPanelModifier: ViewModifier {
+    var cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(shape.fill(Color.rowFill))
             .clipShape(shape)
+            .overlay(shape.strokeBorder(colorScheme == .dark ? Color.white.opacity(0.05) : Color.clear, lineWidth: 1))
+            .xsShadow(colorScheme)
+    }
+}
+
+struct BoxFrameModifier: ViewModifier {
+    var cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(shape.fill(Color.groupFill))
             .overlay(
                 shape.strokeBorder(
-                    Color.border.opacity(colorScheme == .dark ? 0.55 : 0.7),
-                    lineWidth: 0.5
+                    colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.03),
+                    lineWidth: 1
                 )
             )
     }
 }
 
 extension View {
-    /// The app's one card: faint fill + single hairline, no shadow.
+    /// The box: a soft grey frame holding one white panel with the content.
     func themedCard(
         padding: CGFloat = Constants.UI.cardPadding,
         cornerRadius: CGFloat = Constants.UI.radiusCard
@@ -336,23 +421,49 @@ extension View {
     }
 }
 
+/// One row inside a box: white chip (light) or a lighter step (dark), radius 10.
+struct RowChipModifier: ViewModifier {
+    var isSelected = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Constants.UI.radiusControl, style: .continuous)
+        content
+            .background(shape.fill(Color.rowFill))
+            .overlay(
+                shape.strokeBorder(
+                    isSelected
+                        ? Color.textPrimary.opacity(colorScheme == .dark ? 0.55 : 0.85)
+                        : (colorScheme == .dark ? Color.white.opacity(0.05) : Color.clear),
+                    lineWidth: isSelected ? 1.25 : 1
+                )
+            )
+            .xsShadow(colorScheme)
+    }
+}
+
+extension View {
+    func rowChip(selected: Bool = false) -> some View { modifier(RowChipModifier(isSelected: selected)) }
+}
+
 // MARK: - Reusable Button Styles
 
+/// Primary: ink pill (black on light, white on dark).
 struct STButtonPrimary: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Typography.bodyMedium)
-            // Inverted pair: light = ink pill on cream label color; dark = white pill on ink label.
-            .foregroundStyle(Color.bgApp)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(Color.accentPrimary)
-            .clipShape(Capsule(style: .continuous))
+            .font(Typography.labelMedium)
+            .foregroundStyle(Color.onAccent)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .frame(minHeight: 32)
+            .background(Color.accentPrimary, in: Capsule(style: .continuous))
             .opacity(configuration.isPressed ? 0.85 : 1)
             .modifier(ClickActionPointerCursorModifier())
     }
 }
 
+/// Secondary: soft grey pill, no border.
 struct STButtonSecondary: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -361,24 +472,21 @@ struct STButtonSecondary: ButtonStyle {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .controlChrome()
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
             .modifier(ClickActionPointerCursorModifier())
     }
 }
 
-/// The one blue CTA. Use ONCE per screen for the primary action; everything else stays neutral.
+/// The one main action on a screen: ink pill.
 struct STButtonAction: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Typography.labelMedium.weight(.semibold))
-            .foregroundStyle(Color.white)
+            .font(Typography.labelMedium)
+            .foregroundStyle(Color.onAccent)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
-            .background(
-                Color.accentBlue,
-                in: RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-            )
-            .opacity(configuration.isPressed ? 0.86 : 1)
+            .background(Color.accentBlue, in: Capsule(style: .continuous))
+            .opacity(configuration.isPressed ? 0.85 : 1)
             .modifier(ClickActionPointerCursorModifier())
     }
 }
@@ -388,8 +496,8 @@ struct STButtonGhost: ButtonStyle {
         configuration.label
             .font(Typography.bodySmall)
             .foregroundStyle(Color.textSecondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(
                 configuration.isPressed ? Color.bgHover : Color.clear,
                 in: Capsule(style: .continuous)
@@ -398,16 +506,16 @@ struct STButtonGhost: ButtonStyle {
     }
 }
 
-/// Shared chrome for secondary buttons and menu fields: card fill, one hairline, small radius.
+/// Shared chrome for secondary buttons and menu fields: a soft filled pill.
 struct ControlChrome: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
         content
-            .background(shape.fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.bgCard))
-            .overlay(shape.strokeBorder(Color.border.opacity(colorScheme == .dark ? 0.8 : 1), lineWidth: 0.5))
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.04), radius: 0.5, y: 0.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045))
+            )
     }
 }
 
@@ -445,22 +553,17 @@ extension ButtonStyle where Self == STButtonGhost {
 
 // MARK: - Text Field Style
 
-/// Neutral inset field — replaces `.roundedBorder` so text inputs match the app's chrome
-/// (soft fill + hairline + small radius) instead of the system default look.
+/// Filled field, no border (E&W "Add people by email").
 struct AppTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
             .font(Typography.bodySmall)
             .foregroundStyle(Color.textPrimary)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(
-                Color.bgHover.opacity(0.6),
-                in: RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-                    .strokeBorder(Color.border.opacity(0.5), lineWidth: 0.5)
+                Color.bgHover,
+                in: RoundedRectangle(cornerRadius: Constants.UI.radiusControl, style: .continuous)
             )
     }
 }

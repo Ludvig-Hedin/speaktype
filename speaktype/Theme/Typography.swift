@@ -2,89 +2,90 @@
 //  Typography.swift
 //  speaktype
 //
-//  Apple-native type: SF Pro (the system font) at every size. Weight discipline —
-//  regular / medium / semibold only, never bold (per Apple HIG). Serif is retired;
-//  display headings use SF Pro semibold with tight tracking applied at the call site
-//  via `.appleTitleTracking()`. Numbers use `.monospacedDigit()` so counts don't jitter.
+//  E&W design-system type: Inter (bundled) for reading, Geist Mono small capitals for
+//  labels and meta. Weights follow the Figma file (450 / 475 / 550). Large headings get
+//  tight tracking at the call site via `.appleTitleTracking()`; numbers stay tabular.
 //
 
 import SwiftUI
 
-// MARK: - Typography System (SF Pro / system)
+// MARK: - Typography System (Inter + Geist Mono)
 
 enum Typography {
+    // Inter at the design system's weights: 450 text, 475 labels, 550 headings.
+    // `static var` so the bundled font is registered before the first lookup.
 
-    // MARK: - Display headings (SF Pro semibold — was serif)
+    // MARK: - Display headings
 
-    static let displayLarge = Font.system(size: 30, weight: .semibold)
-    static let displayMedium = Font.system(size: 24, weight: .semibold)
-    static let displaySmall = Font.system(size: 20, weight: .semibold)
+    static var displayLarge: Font { .inter(28, 550) }
+    static var displayMedium: Font { .inter(22, 550) }
+    static var displaySmall: Font { .inter(19, 550) }
 
     // MARK: - Headlines
 
-    static let headlineLarge = Font.system(size: 18, weight: .semibold)
-    static let headlineMedium = Font.system(size: 16, weight: .semibold)
-    static let headlineSmall = Font.system(size: 14, weight: .semibold)
+    static var headlineLarge: Font { .inter(17, 550) }
+    static var headlineMedium: Font { .inter(15, 550) }
+    static var headlineSmall: Font { .inter(14, 550) }
 
     // MARK: - Titles
 
-    static let titleLarge = Font.system(size: 15, weight: .medium)
-    static let titleMedium = Font.system(size: 14, weight: .medium)
-    static let titleSmall = Font.system(size: 13, weight: .medium)
+    static var titleLarge: Font { .inter(14, 500) }
+    static var titleMedium: Font { .inter(13.5, 500) }
+    static var titleSmall: Font { .inter(13, 475) }
 
     // MARK: - Body
 
-    static let bodyLarge = Font.system(size: 15, weight: .regular)
-    static let bodyMedium = Font.system(size: 14, weight: .regular)
-    static let bodySmall = Font.system(size: 13, weight: .regular)
+    static var bodyLarge: Font { .inter(14, 450) }
+    static var bodyMedium: Font { .inter(13.5, 450) }
+    static var bodySmall: Font { .inter(13, 450) }
 
     // MARK: - Labels
 
-    static let labelLarge = Font.system(size: 14, weight: .medium)
-    static let labelMedium = Font.system(size: 13, weight: .medium)
-    static let labelSmall = Font.system(size: 12, weight: .medium)
+    static var labelLarge: Font { .inter(13.5, 475) }
+    static var labelMedium: Font { .inter(13, 475) }
+    static var labelSmall: Font { .inter(12, 475) }
 
     // MARK: - Captions
 
-    static let caption = Font.system(size: 12, weight: .regular)
-    static let captionSmall = Font.system(size: 11, weight: .regular)
-    static let captionBold = Font.system(size: 11, weight: .semibold)
+    static var caption: Font { .inter(12, 450) }
+    static var captionSmall: Font { .inter(11, 450) }
+    static var captionBold: Font { .inter(11, 550) }
 
-    // MARK: - Special
+    // MARK: - Mono (labels, meta, codes)
 
-    static let mono = Font.system(size: 13, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, design: .monospaced)
+    static var mono: Font { .geistMono(12.5) }
+    static var monoSmall: Font { .geistMono(10.5) }
 
-    // MARK: - Stat / hero numbers (tabular figures)
+    // MARK: - Stat / hero numbers (light and large, tabular figures)
 
-    static let statValueXL = Font.system(size: 48, weight: .semibold).monospacedDigit()
-    static let statValueL = Font.system(size: 28, weight: .semibold).monospacedDigit()
-    static let statValueM = Font.system(size: 20, weight: .semibold).monospacedDigit()
+    static var statValueXL: Font { .inter(44, 450).monospacedDigit() }
+    static var statValueL: Font { .inter(26, 450).monospacedDigit() }
+    static var statValueM: Font { .inter(24, 450).monospacedDigit() }
     /// Legacy alias.
-    static let statValue = statValueL
-    static let statLabel = Font.system(size: 13, weight: .regular)
+    static var statValue: Font { statValueL }
+    static var statLabel: Font { .inter(12.5, 450) }
 
-    static let badge = Font.system(size: 11, weight: .medium)
+    static var badge: Font { .geistMono(10) }
 
     // MARK: - Card typography
 
-    static let cardTitle = Font.system(size: 17, weight: .semibold)
-    static let cardSubtitle = Font.system(size: 14, weight: .regular)
-    static let cardMeta = Font.system(size: 12, weight: .regular)
-    static let cardMetaBold = Font.system(size: 12, weight: .medium)
-    static let cardDescription = Font.system(size: 13, weight: .regular)
-    static let buttonLabel = Font.system(size: 13, weight: .semibold)
-    static let buttonLabelSmall = Font.system(size: 12, weight: .medium)
+    static var cardTitle: Font { .inter(15, 550) }
+    static var cardSubtitle: Font { .inter(13.5, 450) }
+    static var cardMeta: Font { .geistMono(11) }
+    static var cardMetaBold: Font { .inter(12, 475) }
+    static var cardDescription: Font { .inter(13, 450) }
+    static var buttonLabel: Font { .inter(13, 500) }
+    static var buttonLabelSmall: Font { .inter(12, 475) }
 
     // MARK: - Sidebar
 
-    static let sidebarLogo = Font.system(size: 15, weight: .semibold)
-    static let sidebarItem = Font.system(size: 13, weight: .regular)
-    static let sidebarItemActive = Font.system(size: 13, weight: .medium)
-    static let sidebarBadge = Font.system(size: 10, weight: .medium)
-    static let sidebarPromoTitle = Font.system(size: 14, weight: .semibold)
-    static let sidebarPromoSubtitle = Font.system(size: 13, weight: .regular)
-    static let sidebarPromoButton = Font.system(size: 13, weight: .medium)
+    static var sidebarLogo: Font { .inter(14, 550) }
+    static var sidebarItem: Font { .inter(13, 450) }
+    static var sidebarItemActive: Font { .inter(13, 500) }
+    static var sidebarBadge: Font { .geistMono(10) }
+    static var sidebarPromoTitle: Font { .inter(14, 550) }
+    static var sidebarPromoSubtitle: Font { .inter(13, 450) }
+    static var sidebarPromoButton: Font { .inter(13, 475) }
 }
 
 // MARK: - Display tracking

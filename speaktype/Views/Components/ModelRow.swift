@@ -68,9 +68,9 @@ struct ModelRow: View {
                     if let warning = model.ramWarning(deviceRAMGB: WhisperService.deviceRAMGB) {
                         HStack(spacing: 4) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 10))
+                                .font(.app(size: 10))
                             Text(warning)
-                                .font(.system(size: 11))
+                                .font(.app(size: 11))
                         }
                         .foregroundStyle(Color.accentWarning)
                     }
@@ -79,9 +79,9 @@ struct ModelRow: View {
                     if let loadError = loadError {
                         HStack(spacing: 4) {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 10))
+                                .font(.app(size: 10))
                             Text(loadError)
-                                .font(.system(size: 11))
+                                .font(.app(size: 11))
                                 .lineLimit(2)
                         }
                         .foregroundStyle(Color.accentError)
@@ -156,7 +156,7 @@ struct ModelRow: View {
                 if !isDownloaded {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
+                            .font(.app(size: 12))
                         Text("Missing")
                             .font(Typography.buttonLabelSmall)
                     }
@@ -171,7 +171,7 @@ struct ModelRow: View {
                 } else {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.app(size: 11, weight: .semibold))
                         Text("Selected")
                             .font(Typography.labelMedium)
                     }
@@ -203,7 +203,7 @@ struct ModelRow: View {
                                 loadingElapsed > 30
                                     ? "Taking longer than expected…" : "\(Int(loadingElapsed))s"
                             )
-                            .font(.system(size: 10))
+                            .font(.app(size: 10))
                             .foregroundStyle(loadingElapsed > 30 ? Color.accentWarning : Color.textMuted)
                         }
                     }
@@ -226,7 +226,7 @@ struct ModelRow: View {
                 }
             }) {
                 Image(systemName: "trash")
-                    .font(.system(size: 13))
+                    .font(.app(size: 13))
                     .foregroundStyle(Color.textMuted)
                     .padding(8)
             }
@@ -312,7 +312,7 @@ private struct ModelMetaItem: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 11))
+                .font(.app(size: 11))
             Text(text)
                 .font(Typography.cardMeta)
         }

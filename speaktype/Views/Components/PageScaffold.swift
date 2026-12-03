@@ -67,7 +67,7 @@ struct PageHeader<Trailing: View>: View {
                             .foregroundStyle(Color.textMuted)
                         if let subtitleHelp {
                             Image(systemName: "info.circle")
-                                .font(.system(size: 12))
+                                .font(.app(size: 12))
                                 .foregroundStyle(Color.textMuted)
                                 .help(subtitleHelp)
                                 .accessibilityLabel(subtitleHelp)
@@ -93,9 +93,7 @@ struct SectionLabel<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(Typography.headlineSmall)
-                .foregroundStyle(Color.textPrimary)
+            MonoLabel(title, color: .textSecondary)
             Spacer(minLength: 0)
             trailing()
         }
@@ -109,11 +107,11 @@ extension SectionLabel where Trailing == EmptyView {
     }
 }
 
-/// Hairline between rows inside a grouped list.
+/// 1px line between rows on a box's white panel (Figma line-1).
 struct RowDivider: View {
     var body: some View {
         Rectangle()
-            .fill(Color.border.opacity(0.6))
-            .frame(height: 0.5)
+            .fill(Color.textPrimary.opacity(0.08))
+            .frame(height: 1)
     }
 }

@@ -30,23 +30,16 @@ struct SpokenLanguagePicker: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
+                    .font(.app(size: 11))
                     .foregroundStyle(Color.textMuted)
                 TextField("Search languages", text: $query)
                     .textFieldStyle(.plain)
                     .font(Typography.bodySmall)
                     .focused($searchFocused)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                Color.bgHover,
-                in: RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-                    .strokeBorder(Color.border, lineWidth: 0.5)
-            )
+            .background(Capsule(style: .continuous).fill(Color.textPrimary.opacity(0.07)))
             .padding(10)
 
             RowDivider()
@@ -109,7 +102,7 @@ private struct LanguageRow: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.app(size: 11, weight: .semibold))
                     .foregroundStyle(Color.accentBlue)
                     .opacity(isOn ? 1 : 0)
                     .frame(width: 14)

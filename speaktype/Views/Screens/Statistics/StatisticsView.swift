@@ -74,10 +74,7 @@ struct StatisticsView: View {
             }
         }
         .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: Constants.UI.radiusSmall, style: .continuous)
-                .fill(Color.bgHover)
-        )
+        .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 
     private var summaryCards: some View {
@@ -121,9 +118,7 @@ struct StatisticsView: View {
     private var barChartSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Activity")
-                    .font(Typography.headlineSmall)
-                    .foregroundStyle(Color.textPrimary)
+                MonoLabel("Activity")
 
                 if metrics.buckets.allSatisfy({ $0.wordCount == 0 }) {
                     emptyChartView
@@ -312,7 +307,7 @@ struct PeriodButton: View {
                 .padding(.vertical, 5)
                 .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: Constants.UI.radiusSmall - 2, style: .continuous)
+                        Capsule(style: .continuous)
                             .fill(Color.segmentSelected)
                             .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
                     }

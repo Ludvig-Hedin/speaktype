@@ -19,17 +19,17 @@ struct MainView: View {
             SidebarView(selection: $selection)
                 .background(Color.bgSidebar)
             
-            // Content area - white/light background
+            // Content sits on one rounded panel inset from the window (E&W app frame).
             ZStack {
-                Color.bgContent
-                    .ignoresSafeArea()
-
                 // Subtle cross-fade between sections (System Settings-style), not a hard cut.
                 contentView
                     .id(selection)
                     .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentPanel()
+            .padding(.vertical, 8)
+            .padding(.trailing, 8)
             .animation(.easeInOut(duration: 0.22), value: selection)
         }
         .background(Color.bgSidebar)
@@ -71,4 +71,23 @@ struct MainView: View {
             DashboardView(selection: $selection)
         }
     }
+}
+
+/// The rounded content panel: white with a hairline shadow on light, one step up with a
+/// faint line on dark.
+private struct ContentPanel: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        content
+            .background(shape.fill(Color.bgContent))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(colorScheme == .dark ? Color.white.opacity(0.06) : Color.clear, lineWidth: 1))
+            .xsShadow(colorScheme)
+    }
+}
+
+private extension View {
+    func contentPanel() -> some View { modifier(ContentPanel()) }
 }

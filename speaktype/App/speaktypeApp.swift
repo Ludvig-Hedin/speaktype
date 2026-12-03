@@ -19,6 +19,7 @@ struct speaktypeApp: App {
     @StateObject private var trialManager = TrialManager.shared
 
     init() {
+        AppFonts.register()
         // For UI testing: bypass onboarding automatically
         if ProcessInfo.processInfo.arguments.contains("--uitesting") {
             hasCompletedOnboarding = true
@@ -51,7 +52,7 @@ struct speaktypeApp: App {
                 )
             }
             .preferredColorScheme(appTheme.colorScheme)
-            .tint(Color.accentBlue)
+            .tint(Color.controlTint)
             .modifier(KeyboardFocusEffect(visibility: appDelegate.keyboardFocusVisibility))
         } label: {
             // Icon changes when the hotkey is disabled so the user has a persistent visual cue
@@ -77,9 +78,9 @@ struct speaktypeApp: App {
         .environmentObject(licenseManager)
         .environmentObject(trialManager)
         .preferredColorScheme(appTheme.colorScheme)
-        // Tint native controls (menu arrows, toggles, sliders, checkmarks) with our one
-        // accent instead of the user's system accent — keeps the palette monochrome + blue.
-        .tint(Color.accentBlue)
+        // Tint native controls (toggles, radios, progress) in ink, never the user's system
+        // accent: the E&W style is monochrome.
+        .tint(Color.controlTint)
         .modifier(KeyboardFocusEffect(visibility: appDelegate.keyboardFocusVisibility))
     }
 
