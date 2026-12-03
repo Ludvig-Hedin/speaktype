@@ -94,6 +94,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         WritingPolishUserDefaults.registerDefaults(in: .standard)
         // Transcription defaults to on-device only (privacy-safe) until the user opts into cloud.
         TranscriptionModeUserDefaults.registerDefaults()
+        DictationHints.migrateStoredLanguage()
         // Start network monitoring early so `auto` mode can pre-decide before the first dictation.
         _ = NetworkReachability.shared
         // Validate cleanup model IDs against the live OpenRouter list; log + repair stale slugs.

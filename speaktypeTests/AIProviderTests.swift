@@ -126,7 +126,7 @@ final class AIProviderTests: XCTestCase {
         let parts = try XCTUnwrap(((json["contents"] as? [[String: Any]])?.first?["parts"]) as? [[String: Any]])
         let instruction = try XCTUnwrap(parts.first?["text"] as? String)
         XCTAssertTrue(instruction.contains("Never translate"))
-        XCTAssertTrue(instruction.contains("Swedish and English"))
+        XCTAssertTrue(instruction.contains("Swedish or English"))
         XCTAssertTrue(instruction.contains("OpenRouter"))
         let audio = try XCTUnwrap(parts.last?["inline_data"] as? [String: String])
         XCTAssertEqual(audio["mime_type"], "audio/wav")

@@ -55,6 +55,69 @@ final class DictationQualityTests: XCTestCase {
         }
     }
 
+    // MARK: - Several spoken languages
+
+    func testLanguageListReadsNewAndOldValues() {
+        XCTAssertEqual(DictationHints.languages(for: "auto"), [])
+        XCTAssertEqual(DictationHints.languages(for: ""), [])
+        XCTAssertEqual(DictationHints.languages(for: "sv"), ["sv"])
+        XCTAssertEqual(DictationHints.languages(for: "sv,en,de,sv"), ["sv", "en", "de"])
+        XCTAssertEqual(DictationHints.languages(for: DictationHints.swedishEnglish), ["sv", "en"])
+        XCTAssertEqual(DictationHints.selection(for: []), "auto")
+        XCTAssertEqual(DictationHints.selection(for: ["sv", "en"]), "sv,en")
+        XCTAssertEqual(DictationHints.singleLanguage("sv"), "sv")
+        XCTAssertNil(DictationHints.singleLanguage("sv,en"))
+        XCTAssertNil(DictationHints.singleLanguage("auto"))
+    }
+
+    func testOldSwedishEnglishValueMovesToTheList() throws {
+        let suite = "DictationQualityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(DictationHints.swedishEnglish, forKey: DictationHints.languageKey)
+        DictationHints.migrateStoredLanguage(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: DictationHints.languageKey), "sv,en")
+        defaults.set("de", forKey: DictationHints.languageKey)
+        DictationHints.migrateStoredLanguage(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: DictationHints.languageKey), "de")
+    }
+
+    func testOnDeviceDetectionStaysInsidePickedLanguages() {
+        let picked = "sv,en"
+        XCTAssertEqual(DictationHints.constrain(detected: "en", to: picked), "en")
+        XCTAssertEqual(DictationHints.constrain(detected: "sv", to: picked), "sv")
+        // Norwegian or Danish heard while Swedish is picked: Swedish was meant.
+        XCTAssertEqual(DictationHints.constrain(detected: "no", to: picked), "sv")
+        XCTAssertEqual(DictationHints.constrain(detected: "da", to: picked), "sv")
+        // Something unrelated: leave it to auto-detect instead of forcing a wrong language.
+        XCTAssertNil(DictationHints.constrain(detected: "ja", to: picked))
+        XCTAssertNil(DictationHints.constrain(detected: nil, to: picked))
+        XCTAssertEqual(DictationHints.constrain(detected: "en", to: "de"), "de")
+        XCTAssertNil(DictationHints.constrain(detected: "en", to: "auto"))
+    }
+
+    func testThreeLanguagesReachGPTTranscribeAndGemini() throws {
+        let gpt = try XCTUnwrap(RemoteTranscriptionModel.model(id: "gpt-transcribe"))
+        let request = try RemoteTranscriptionClient(provider: .openAI, model: gpt).makeRequest(
+            key: "test", audioData: Data(), filename: "test.wav", language: "sv,en,de", dictionary: "")
+        let body = try XCTUnwrap(request.httpBody.map { String(decoding: $0, as: UTF8.self) })
+        for code in ["sv", "en", "de"] {
+            XCTAssertTrue(body.contains("name=\"languages[]\"\r\n\r\n\(code)"))
+        }
+        XCTAssertFalse(body.contains("name=\"language\""))
+
+        let instruction = RemoteTranscriptionClient.geminiInstruction(language: "sv,en,de", keywords: [])
+        XCTAssertTrue(instruction.contains("Swedish, English or German"))
+        XCTAssertTrue(instruction.contains("Never translate"))
+    }
+
+    func testLanguageSummaryStaysShort() {
+        XCTAssertEqual(SpokenLanguageSection.summary(for: []), "Auto-detect")
+        XCTAssertEqual(SpokenLanguageSection.summary(for: ["sv"]), "Swedish")
+        XCTAssertEqual(SpokenLanguageSection.summary(for: ["sv", "en"]), "Swedish, English")
+        XCTAssertEqual(SpokenLanguageSection.summary(for: ["sv", "en", "de", "fr"]), "Swedish, English +2")
+    }
+
     func testHaikuIsPinnedAndDisablesThinkingForShortCleanup() {
         XCTAssertEqual(CleanupModel.defaultModelID, "anthropic/claude-haiku-5.5")
         let payload = RemoteCleanupClient.requestBody(

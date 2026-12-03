@@ -54,12 +54,12 @@ struct MiniRecorderView: View {
     private let quickLanguageDefaults = ["en", "es", "fr", "de", "hi", "pt", "ja", "zh"]
 
     private var recentLanguageCodes: [String] {
-        recentLanguagesString.split(separator: ",").map(String.init).filter { $0 != DictationHints.swedishEnglish }
+        recentLanguagesString.split(separator: ",").map(String.init)
     }
 
     private var quickLanguageCodes: [String] {
         var orderedCodes: [String] = []
-        let candidateCodes = [transcriptionLanguage] + recentLanguageCodes + quickLanguageDefaults
+        let candidateCodes = DictationHints.languages(for: transcriptionLanguage) + recentLanguageCodes + quickLanguageDefaults
 
         for code in candidateCodes where code != "auto" {
             guard !orderedCodes.contains(code) else { continue }
@@ -73,7 +73,7 @@ struct MiniRecorderView: View {
     }
 
     private func updateRecentLanguages(code: String) {
-        guard code != "auto", code != DictationHints.swedishEnglish else { return }
+        guard DictationHints.languages(for: code).count == 1 else { return }
         var recents = recentLanguageCodes.filter { $0 != code }
         recents.insert(code, at: 0)
         recentLanguagesString = recents.prefix(5).joined(separator: ",")
@@ -86,7 +86,8 @@ struct MiniRecorderView: View {
 
     private var currentLanguageLabel: String {
         if transcriptionLanguage == "auto" { return "Auto" }
-        if transcriptionLanguage == DictationHints.swedishEnglish { return "SV + EN" }
+        let picked = DictationHints.languages(for: transcriptionLanguage)
+        if picked.count > 1 { return picked.map { $0.uppercased() }.joined(separator: " + ") }
         return spokenLanguageDisplayName(for: transcriptionLanguage)
     }
 
@@ -94,8 +95,9 @@ struct MiniRecorderView: View {
         if transcriptionLanguage == "auto" {
             return "Spoken language hint: Auto-detect. Hum will try to detect the language you are speaking."
         }
-        if transcriptionLanguage == DictationHints.swedishEnglish {
-            return "GPT Transcribe gets both Swedish and English as hints. Other models detect the language automatically."
+        let picked = DictationHints.languages(for: transcriptionLanguage)
+        if picked.count > 1 {
+            return "Spoken languages: \(SpokenLanguageSection.summary(for: picked)). Hum picks the one you speak."
         }
 
         return

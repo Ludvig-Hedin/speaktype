@@ -226,8 +226,8 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             }
             // Keep the multipart import path for audio extensions the JSON API doesn't list.
             var context: [String] = []
-            if language == DictationHints.swedishEnglish {
-                context.append("The audio may mix Swedish and English.")
+            if languages.count > 1 {
+                context.append("The audio may mix \(DictationHints.spokenList(languages).replacingOccurrences(of: " or ", with: " and ")).")
             }
             if !keywords.isEmpty { context.append("Possible terms: \(keywords.joined(separator: ", ")).") }
             if !context.isEmpty { fields.append(("prompt", context.joined(separator: " "))) }
@@ -285,8 +285,9 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             "Never translate. Keep every word in the language it was spoken in.",
             "If there is no speech, return an empty response.",
         ]
-        if language == DictationHints.swedishEnglish {
-            lines.append("The speaker mixes Swedish and English.")
+        let picked = DictationHints.languages(for: language)
+        if picked.count > 1 {
+            lines.append("The speech is in \(DictationHints.spokenList(picked)), and may switch between them.")
         } else if let single = DictationHints.singleLanguage(language),
                   let name = Locale(identifier: "en").localizedString(forLanguageCode: single) {
             lines.append("The speech is in \(name).")

@@ -328,7 +328,7 @@ class WhisperService {
         print("Starting transcription for: \(audioFile.lastPathComponent)")
 
         do {
-            let options = decodingOptions(for: language)
+            let options = await decodingOptions(for: language, audioPath: audioFile.path, pipe: pipe)
             let results = try await pipe.transcribe(audioPath: audioFile.path, decodeOptions: options)
             let text = Self.normalizedTranscription(
                 from: results.map { $0.text }.joined(separator: " "))
@@ -355,16 +355,32 @@ class WhisperService {
 
         print("🔪 Chunk transcription started: \(audioFile.lastPathComponent)")
 
-        let results = try await pipe.transcribe(
-            audioPath: audioFile.path,
-            decodeOptions: decodingOptions(for: language)
-        )
+        let options = await decodingOptions(for: language, audioPath: audioFile.path, pipe: pipe)
+        let results = try await pipe.transcribe(audioPath: audioFile.path, decodeOptions: options)
         let text = Self.normalizedTranscription(from: results.map { $0.text }.joined(separator: " "))
 
         print("🔪 Chunk done: \(text.prefix(40))...")
         // Clean up temp chunk file after transcription
         try? FileManager.default.removeItem(at: audioFile)
         return text
+    }
+
+    /// Several spoken languages picked: listen to the start once, then hold Whisper to the
+    /// picked language it heard instead of letting it drift into a neighbour.
+    private func decodingOptions(for language: String, audioPath: String, pipe: WhisperKit) async -> DecodingOptions {
+        var options = decodingOptions(for: language)
+        // English-only models can't detect a language and only write English anyway.
+        guard pipe.textDecoder.isModelMultilingual else { return options }
+        if DictationHints.languages(for: language).count > 1 {
+            let started = Date()
+            let detected = try? await pipe.detectLanguage(audioPath: audioPath).language
+            options.language = DictationHints.constrain(detected: detected, to: language)
+            let seconds = Date().timeIntervalSince(started)
+            AppLogger.transcription.notice("stage=language_pick heard=\(detected ?? "none", privacy: .public) using=\(options.language ?? "auto", privacy: .public) seconds=\(seconds, format: .fixed(precision: 3))")
+        }
+        // No language set: let Whisper detect it. Without this flag WhisperKit writes English.
+        options.detectLanguage = options.language == nil
+        return options
     }
 
     private func decodingOptions(for language: String) -> DecodingOptions {

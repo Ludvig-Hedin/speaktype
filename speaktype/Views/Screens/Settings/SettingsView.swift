@@ -309,19 +309,10 @@ private struct GeneralBehaviorSection: View {
 // MARK: - Spoken language
 
 struct SpokenLanguageSection: View {
-    @AppStorage("transcriptionLanguage") private var transcriptionLanguage: String = "auto"
-    @AppStorage("recentTranscriptionLanguages") private var recentLanguagesString: String = ""
+    @AppStorage(DictationHints.languageKey) private var transcriptionLanguage: String = "auto"
+    @State private var showingPicker = false
 
-    private var recentLanguageCodes: [String] {
-        recentLanguagesString.split(separator: ",").map(String.init).filter { $0 != DictationHints.swedishEnglish }
-    }
-
-    private func updateRecentLanguages(code: String) {
-        guard code != "auto", code != DictationHints.swedishEnglish else { return }
-        var recents = recentLanguageCodes.filter { $0 != code }
-        recents.insert(code, at: 0)
-        recentLanguagesString = recents.prefix(5).joined(separator: ",")
-    }
+    private var picked: [String] { DictationHints.languages(for: transcriptionLanguage) }
 
     var body: some View {
         SettingsSection {
@@ -329,48 +320,35 @@ struct SpokenLanguageSection: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Language")
+                    Text("Languages")
                         .font(Typography.bodyMedium)
                         .foregroundStyle(Color.textPrimary)
                     Spacer()
-                    Menu {
-                        Button("Auto-detect") { transcriptionLanguage = "auto" }
-                        if !recentLanguageCodes.isEmpty {
-                            Divider()
-                            ForEach(recentLanguageCodes, id: \.self) { code in
-                                if let lang = Self.languageOptions.first(where: { $0.code == code }) {
-                                    Button(lang.name) {
-                                        transcriptionLanguage = code
-                                        updateRecentLanguages(code: code)
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        ForEach(Self.languageOptions, id: \.code) { lang in
-                            Button(lang.name) {
-                                transcriptionLanguage = lang.code
-                                updateRecentLanguages(code: lang.code)
-                            }
-                        }
+                    Button {
+                        showingPicker.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            Text(displayName(for: transcriptionLanguage))
+                            Text(Self.summary(for: picked))
                                 .font(Typography.bodySmall)
                                 .foregroundStyle(Color.textPrimary)
+                                .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 9))
                                 .foregroundStyle(Color.textMuted)
                         }
                         .menuCapsule()
+                        .contentShape(Rectangle())
                     }
-                    .appMenuStyle()
+                    .buttonStyle(.plain)
                     .fixedSize()
                     .clickActionPointerCursor()
+                    .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+                        SpokenLanguagePicker(selection: $transcriptionLanguage)
+                    }
                 }
 
-                if transcriptionLanguage == DictationHints.swedishEnglish {
-                    Text("Best with GPT Transcribe. Other engines auto-detect.")
+                if picked.count > 1 {
+                    Text("Hum picks the one you speak. Some cloud models only auto-detect.")
                         .font(Typography.caption)
                         .foregroundStyle(Color.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -380,13 +358,20 @@ struct SpokenLanguageSection: View {
         }
     }
 
-    private func displayName(for code: String) -> String {
+    /// "Auto-detect", "Swedish", "Swedish, English", "Swedish, English +2".
+    static func summary(for codes: [String]) -> String {
+        guard !codes.isEmpty else { return "Auto-detect" }
+        let names = codes.map(name(for:))
+        if names.count <= 2 { return names.joined(separator: ", ") }
+        return names.prefix(2).joined(separator: ", ") + " +\(names.count - 2)"
+    }
+
+    static func name(for code: String) -> String {
         if code == "auto" { return "Auto-detect" }
-        return Self.languageOptions.first(where: { $0.code == code })?.name ?? code
+        return languageOptions.first(where: { $0.code == code })?.name ?? code
     }
 
     static let languageOptions: [(code: String, name: String)] = [
-        (DictationHints.swedishEnglish, DictationHints.swedishEnglishLabel),
         ("af", "Afrikaans"), ("sq", "Albanian"), ("am", "Amharic"), ("ar", "Arabic"),
         ("hy", "Armenian"), ("as", "Assamese"), ("az", "Azerbaijani"), ("ba", "Bashkir"),
         ("eu", "Basque"), ("be", "Belarusian"), ("bn", "Bengali"), ("bs", "Bosnian"),

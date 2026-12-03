@@ -66,6 +66,15 @@
                 page(.aiModels, "ai-cloud-\(suffix)", dark: dark, out: out)
                 page(.settings, "settings-\(suffix)", dark: dark, out: out)
 
+                // Several spoken languages picked, and the picker itself.
+                defaults.set(DictationHints.selection(for: ["sv", "en", "de"]), forKey: DictationHints.languageKey)
+                page(.settings, "settings-languages-\(suffix)", dark: dark, out: out)
+                snapshot(
+                    SpokenLanguagePicker(selection: .constant(DictationHints.selection(for: ["sv", "en", "de"])))
+                        .background(Color.bgCard),
+                    name: "language-picker-\(suffix)", size: CGSize(width: 260, height: 360), dark: dark, out: out)
+                defaults.removeObject(forKey: DictationHints.languageKey)
+
                 // 3. Typing a key, and a key the company refused.
                 snapshot(
                     keyStates.frame(width: 700).padding(24),
