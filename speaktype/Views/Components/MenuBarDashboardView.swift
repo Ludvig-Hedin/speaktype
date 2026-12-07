@@ -151,10 +151,9 @@ struct MenuBarDashboardView: View {
                 .disabled(!hotkeyEnabled)
 
                 // Enable/disable toggle
-                Toggle("", isOn: $hotkeyEnabled)
+                Toggle("Hotkey on", isOn: $hotkeyEnabled)
                     .labelsHidden()
-                    .toggleStyle(.switch)
-                    .scaleEffect(0.85)
+                    .toggleStyle(.appSwitch)
             }
 
             // Divider
@@ -415,8 +414,8 @@ private struct MenuBarModePicker: View {
                 .font(Typography.captionSmall)
                 .fontWeight(selected ? .semibold : .regular)
                 .foregroundStyle(selected ? Color.textPrimary : Color.textMuted)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 12)
+                .frame(height: 26)
                 .background {
                     if selected {
                         Capsule(style: .continuous).fill(.ultraThinMaterial)

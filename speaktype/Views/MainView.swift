@@ -33,6 +33,8 @@ struct MainView: View {
             .animation(.easeInOut(duration: 0.22), value: selection)
         }
         .background(Color.bgSidebar)
+        // The title bar is hidden: run to the top edge so the panel sits 8pt from it.
+        .ignoresSafeArea(.container, edges: .top)
         .onAppear {
             #if DEBUG
                 // Dev-only: `-uiPreviewTab Settings` opens a section directly (screenshot checks).

@@ -73,7 +73,7 @@ struct StatisticsView: View {
                 )
             }
         }
-        .padding(2)
+        .padding(SegmentMetrics.trackPadding)
         .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 
@@ -301,10 +301,10 @@ struct PeriodButton: View {
     var body: some View {
         Button(action: action) {
             Text(period.rawValue)
-                .font(Typography.labelMedium)
+                .font(SegmentMetrics.font)
                 .foregroundStyle(isSelected ? Color.textPrimary : Color.textMuted)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
+                .padding(.horizontal, SegmentMetrics.horizontalPadding)
+                .frame(height: SegmentMetrics.height)
                 .background {
                     if isSelected {
                         Capsule(style: .continuous)

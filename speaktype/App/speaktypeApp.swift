@@ -36,6 +36,9 @@ struct speaktypeApp: App {
             }
         }
         .defaultSize(width: 1200, height: 800)
+        // No separate title bar: the sidebar runs to the top edge and the traffic lights sit
+        // on it, so the frame and the app are one colour (owner, 2026-12-07).
+        .windowStyle(.hiddenTitleBar)
         .handlesExternalEvents(matching: ["main-dashboard", "open"])
         .commands {
             SidebarCommands()
@@ -78,8 +81,7 @@ struct speaktypeApp: App {
         .environmentObject(licenseManager)
         .environmentObject(trialManager)
         .preferredColorScheme(appTheme.colorScheme)
-        // Tint native controls (toggles, radios, progress) in ink, never the user's system
-        // accent: the E&W style is monochrome.
+        // Tint native controls in the app's control blue, never the user's system accent.
         .tint(Color.controlTint)
         .modifier(KeyboardFocusEffect(visibility: appDelegate.keyboardFocusVisibility))
     }

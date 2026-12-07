@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Blue for on/off.** Switches, checkboxes and radio buttons are blue again, so a setting that is on stands out. Buttons stay black or white.
+- **Bigger tabs and sidebar.** Pill tabs (Hold / Toggle, Week / Month / Year, On this Mac / Cloud) and sidebar items are taller with larger text.
+- **One-colour window.** The separate title bar is gone: the sidebar runs to the top and the traffic lights sit on it, like Things or Linear.
+- **New setup.** Four short steps, every one skippable: welcome, allow microphone and accessibility, choose on this Mac (download the model) or cloud (paste an API key, checked right away), then try a dictation in a box and see it work.
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
 ## [1.0.48] - 2026-12-03

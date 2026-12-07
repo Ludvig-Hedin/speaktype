@@ -376,7 +376,7 @@ private struct SpeechToTextSection: View {
                 Spacer(minLength: 0)
                 Toggle("Send audio to the cloud", isOn: $consent)
                     .labelsHidden()
-                    .toggleStyle(.switch)
+                    .toggleStyle(.appSwitch)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -501,7 +501,7 @@ private struct WritingPolishSection: View {
             ) {
                 Toggle("Polish", isOn: $enabled.animation(.easeOut(duration: 0.2)))
                     .labelsHidden()
-                    .toggleStyle(.switch)
+                    .toggleStyle(.appSwitch)
                     .accessibilityLabel("Polish my words")
             }
 
@@ -558,7 +558,7 @@ private struct WritingPolishSection: View {
                 Spacer()
                 Toggle("Remove filler words", isOn: $removeFillers)
                     .labelsHidden()
-                    .toggleStyle(.switch)
+                    .toggleStyle(.appSwitch)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)

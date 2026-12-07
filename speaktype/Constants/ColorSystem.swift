@@ -226,16 +226,8 @@ extension Color {
                     : NSColor(hex: "FFFFFF")
             }))
 
-    /// Native control tint (switches, radios, progress). Dark mode uses a mid grey so the
-    /// white switch knob stays visible.
-    static let controlTint = Color(
-        nsColor: NSColor(
-            name: "controlTint",
-            dynamicProvider: { appearance in
-                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(hex: "8C8C8C")
-                    : NSColor(hex: "0A0A0A")
-            }))
+    /// Native control tint (progress, any remaining system controls): the control blue.
+    static let controlTint = Color.controlAccent
 
     /// Soft group fill behind rows ("the box"): Figma gray-100 / white 4%.
     static let groupFill = Color(

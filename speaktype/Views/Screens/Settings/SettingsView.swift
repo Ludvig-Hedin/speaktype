@@ -296,7 +296,7 @@ private struct GeneralBehaviorSection: View {
                 .font(Typography.bodyMedium)
                 .foregroundStyle(Color.textPrimary)
             Spacer(minLength: 0)
-            Toggle("", isOn: isOn).labelsHidden()
+            Toggle(title, isOn: isOn).labelsHidden()
         }
         .settingsRowPadding()
         .help(help ?? "")
@@ -435,7 +435,7 @@ private struct UpdatesSection: View {
                         .font(Typography.bodyMedium)
                         .foregroundStyle(Color.textPrimary)
                     Spacer()
-                    Toggle("", isOn: $autoUpdate).labelsHidden()
+                    Toggle("Check for updates automatically", isOn: $autoUpdate).labelsHidden()
                 }
                 .settingsRowPadding()
                 .clickActionPointerCursor()
@@ -616,7 +616,7 @@ struct SettingsSection<Content: View>: View {
         .padding(Constants.UI.boxInset)
         .boxFrame()
         // Settings rows are switches, like System Settings — not checkboxes.
-        .toggleStyle(.switch)
+        .toggleStyle(.appSwitch)
     }
 }
 
@@ -642,17 +642,7 @@ struct RadioButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            Color.textMuted.opacity(0.55),
-                            lineWidth: isSelected ? 1.5 : 1.25
-                        )
-                        .frame(width: 16, height: 16)
-                    if isSelected {
-                        Circle().fill(Color.accentBlue).frame(width: 8, height: 8)
-                    }
-                }
+                AppRadioDot(isSelected: isSelected)
 
                 Text(title)
                     .font(Typography.bodyMedium)
@@ -711,14 +701,7 @@ private struct DeviceListRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(Color.textMuted.opacity(0.55), lineWidth: isSelected ? 1.5 : 1.25)
-                        .frame(width: 16, height: 16)
-                    if isSelected {
-                        Circle().fill(Color.accentBlue).frame(width: 8, height: 8)
-                    }
-                }
+                AppRadioDot(isSelected: isSelected)
                 Text(name)
                     .font(Typography.bodyMedium)
                     .foregroundStyle(isSelected || isHovered ? Color.textPrimary : Color.textSecondary)
@@ -748,7 +731,7 @@ private struct RecordingModePicker: View {
             modeSegment(tag: 0, title: "Hold")
             modeSegment(tag: 1, title: "Toggle")
         }
-        .padding(2)
+        .padding(SegmentMetrics.trackPadding)
         .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 
@@ -758,10 +741,10 @@ private struct RecordingModePicker: View {
             recordingMode = tag
         } label: {
             Text(title)
-                .font(Typography.labelMedium)
+                .font(SegmentMetrics.font)
                 .foregroundStyle(selected ? Color.textPrimary : Color.textMuted)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
+                .padding(.horizontal, SegmentMetrics.horizontalPadding)
+                .frame(height: SegmentMetrics.height)
                 .frame(maxWidth: .infinity)
                 .background {
                     if selected {

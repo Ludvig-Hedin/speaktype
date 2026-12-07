@@ -101,9 +101,7 @@ struct DeviceRow: View {
     
     var body: some View {
         HStack {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? Color.accentPrimary : Color.textMuted)
-                .font(.title3)
+            AppRadioDot(isSelected: isSelected)
             
             Text(name)
                 .font(Typography.bodyMedium)

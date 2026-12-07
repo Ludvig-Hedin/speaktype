@@ -80,8 +80,8 @@ enum Typography {
     // MARK: - Sidebar
 
     static var sidebarLogo: Font { .inter(14, 550) }
-    static var sidebarItem: Font { .inter(13, 450) }
-    static var sidebarItemActive: Font { .inter(13, 500) }
+    static var sidebarItem: Font { .inter(14, 450) }
+    static var sidebarItemActive: Font { .inter(14, 500) }
     static var sidebarBadge: Font { .geistMono(10) }
     static var sidebarPromoTitle: Font { .inter(14, 550) }
     static var sidebarPromoSubtitle: Font { .inter(13, 450) }

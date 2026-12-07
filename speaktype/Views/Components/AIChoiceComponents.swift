@@ -86,19 +86,7 @@ struct ChoiceRadio: View {
     var isEnabled: Bool = true
 
     var body: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(
-                    isSelected ? Color.accentBlue : Color.textMuted.opacity(isEnabled ? 0.55 : 0.3),
-                    lineWidth: isSelected ? 1.5 : 1.25
-                )
-                .frame(width: 16, height: 16)
-            if isSelected {
-                Circle().fill(Color.accentBlue).frame(width: 8, height: 8)
-                    .transition(.scale(scale: 0.4).combined(with: .opacity))
-            }
-        }
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isSelected)
+        AppRadioDot(isSelected: isSelected, isEnabled: isEnabled)
     }
 }
 
@@ -519,10 +507,10 @@ struct AppSegmentedControl<Value: Hashable>: View {
                     withAnimation(.easeOut(duration: 0.18)) { selection = option.value }
                 } label: {
                     Text(option.title)
-                        .font(Typography.labelMedium)
+                        .font(SegmentMetrics.font)
                         .foregroundStyle(selected ? Color.textPrimary : Color.textMuted)
-                        .padding(.horizontal, 14)
-                        .frame(height: 26)
+                        .padding(.horizontal, SegmentMetrics.horizontalPadding)
+                        .frame(height: SegmentMetrics.height)
                         .frame(maxWidth: .infinity)
                         .background {
                             if selected {
@@ -536,7 +524,7 @@ struct AppSegmentedControl<Value: Hashable>: View {
                 .buttonStyle(.stPlain)
             }
         }
-        .padding(2)
+        .padding(SegmentMetrics.trackPadding)
         .background(Capsule(style: .continuous).fill(Color.bgHover))
     }
 }

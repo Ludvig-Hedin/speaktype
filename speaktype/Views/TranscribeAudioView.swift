@@ -32,7 +32,7 @@ struct TranscribeAudioView: View {
                 Toggle("Polish new transcripts", isOn: $polishNewTranscripts)
                     .font(Typography.bodySmall)
                     .foregroundStyle(Color.textSecondary)
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.appCheckbox)
 
                 if let actionError {
                     Text(actionError)

@@ -85,6 +85,35 @@
                 snapshot(
                     keyStates.frame(width: 700).padding(24),
                     name: "key-entry-\(suffix)", size: CGSize(width: 748, height: 420), dark: dark, out: out)
+
+                // Whole window with its frame: title bar and app share one colour.
+                UserDefaults.standard.set(SidebarItem.settings.rawValue, forKey: "uiPreviewTab")
+                windowShot(
+                    ThemeProvider { MainView(initialSelection: .settings) },
+                    name: "window-settings-\(suffix)", size: CGSize(width: 1100, height: 720), dark: dark, out: out)
+                UserDefaults.standard.removeObject(forKey: "uiPreviewTab")
+                windowShot(
+                    ThemeProvider { OnboardingView(initialStep: .permissions) },
+                    name: "window-onboarding-\(suffix)", size: CGSize(width: 1000, height: 720), dark: dark, out: out)
+
+                // 4. First-run setup, every step (cloud shows the fake OpenRouter key).
+                let setup: [(String, OnboardingView.Step, OnboardingPreview?)] = [
+                    ("welcome", .welcome, nil),
+                    ("permissions", .permissions, nil),
+                    ("voice-local", .voice, nil),
+                    ("voice-cloud", .voice, nil),
+                    ("test", .test, nil),
+                    ("test-heard", .test, OnboardingPreview(heard: "Hey Sara, can we move lunch to Thursday?")),
+                ]
+                for (stepName, step, preview) in setup {
+                    let mode: TranscriptionMode = stepName == "voice-cloud" ? .remoteOnly : .localOnly
+                    defaults.set(mode.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+                    snapshot(
+                        ThemeProvider { OnboardingView(initialStep: step, preview: preview) },
+                        name: "onboarding-\(stepName)-\(suffix)", size: CGSize(width: 1000, height: 720),
+                        dark: dark, out: out)
+                }
+                defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
             }
             return true
         }
@@ -103,6 +132,39 @@
                     .padding(16)
                     .themedCard(padding: 0)
             }
+        }
+
+        /// The whole window as the user sees it: hidden title bar, traffic lights over the
+        /// sidebar, captured from the window frame so the buttons are included.
+        static func windowShot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL) {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let host = NSHostingView(rootView: view
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .tint(Color.controlTint))
+            let window = NSWindow(
+                contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.appearance = appearance
+            NSApp.appearance = appearance
+            window.contentView = host
+            window.setFrameOrigin(NSPoint(x: -40_000, y: -40_000))
+            window.orderFrontRegardless()
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+            // Layer-backed scroll content only draws after a real display pass.
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            guard let frame = window.contentView?.superview else { return }
+            frame.layoutSubtreeIfNeeded()
+            guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
+            frame.cacheDisplay(in: frame.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: out.appendingPathComponent("\(name).png"))
+            }
+            window.orderOut(nil)
+            window.contentView = nil
         }
 
         private static func page(_ item: SidebarItem, _ name: String, dark: Bool, out: URL) {

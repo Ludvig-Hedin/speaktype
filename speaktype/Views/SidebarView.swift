@@ -51,15 +51,15 @@ struct SidebarView: View {
 // MARK: - Constants
 
 private enum SidebarConstants {
-    static let width: CGFloat = 220
+    static let width: CGFloat = 240
     static let topInset: CGFloat = 48
     static let horizontalPadding: CGFloat = 18
     static let itemHorizontalPadding: CGFloat = 8
     static let headerBottomPadding: CGFloat = 20
-    static let itemSpacing: CGFloat = 2
+    static let itemSpacing: CGFloat = 4
     static let bottomPadding: CGFloat = 20
-    static let iconSize: CGFloat = 14
-    static let itemVerticalPadding: CGFloat = 6
+    static let iconSize: CGFloat = 15
+    static let itemHeight: CGFloat = 32
     static let itemCornerRadius: CGFloat = 8
 }
 
@@ -98,7 +98,7 @@ struct SidebarButton: View {
                 Image(systemName: item.icon)
                     .font(.app(size: SidebarConstants.iconSize))
                     .foregroundStyle(isSelected ? Color.textPrimary : Color.textMuted)
-                    .frame(width: 18)
+                    .frame(width: 20)
 
                 Text(item.rawValue)
                     .font(isSelected ? Typography.sidebarItemActive : Typography.sidebarItem)
@@ -107,7 +107,7 @@ struct SidebarButton: View {
                 Spacer()
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, SidebarConstants.itemVerticalPadding)
+            .frame(height: SidebarConstants.itemHeight)
             .background {
                 let shape = RoundedRectangle(cornerRadius: SidebarConstants.itemCornerRadius, style: .continuous)
                 if isSelected {

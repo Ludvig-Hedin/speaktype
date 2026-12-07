@@ -2,60 +2,93 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
+/// First-run setup: welcome, permissions, how Hum hears you (this Mac or your own API key),
+/// and a live test. Every step can be skipped; everything can be changed later.
 struct OnboardingView: View {
+    enum Step: Int, CaseIterable {
+        case welcome, permissions, voice, test
+    }
+
     @AppStorage("hasCompletedOnboarding") var hasCompletedOnboarding: Bool = false
-    @State private var currentPage = 0
+    @State private var step: Step
+    @State private var canContinue = false
+    /// Dev snapshots only.
+    private let preview: OnboardingPreview?
+
+    init(initialStep: Step = .welcome, preview: OnboardingPreview? = nil) {
+        _step = State(initialValue: initialStep)
+        self.preview = preview
+    }
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                // Background - Match main app exactly
-                Color.bgApp.ignoresSafeArea()
+        ZStack {
+            Color.bgApp.ignoresSafeArea()
 
-                // Content ZStack
+            VStack(spacing: 0) {
                 ZStack {
-                    if currentPage == 0 {
-                        WelcomePage(action: {
-                            withAnimation(.easeInOut(duration: 0.5)) { currentPage = 1 }
-                        })
+                    page
+                        .id(step)
                         .transition(.opacity)
-                    } else if currentPage == 1 {
-                        GlobeKeyOptimizationPage(action: {
-                            withAnimation(.easeInOut(duration: 0.5)) { currentPage = 2 }
-                        })
-                        .transition(.opacity)
-                    } else if currentPage == 2 {
-                        PermissionsPage(onContinue: {
-                            withAnimation(.easeInOut(duration: 0.5)) { currentPage = 3 }
-                        })
-                        .transition(.opacity)
-                    } else if currentPage == 3 {
-                        OnboardingPolishModelPage(onContinue: {
-                            withAnimation(.easeInOut(duration: 0.5)) { currentPage = 4 }
-                        })
-                        .transition(.opacity)
-                    } else if currentPage == 4 {
-                        OnboardingTranscriptionEnginePage(onContinue: {
-                            if TranscriptionModeUserDefaults.mode == .remoteOnly {
-                                completeOnboarding()
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.5)) { currentPage = 5 }
-                            }
-                        })
-                        .transition(.opacity)
-                    } else {
-                        OnboardingModelDownloadPage(finishAction: {
-                            completeOnboarding()
-                        })
-                        .transition(.opacity)
-                    }
                 }
-                .padding(40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if step != .welcome {
+                    bottomBar
+                }
             }
         }
-        .frame(minWidth: 600, minHeight: 500)  // Lower minimum size
-        .frame(minWidth: 600, minHeight: 500)  // Lower minimum size
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 640, minHeight: 600)
+        .animation(.easeInOut(duration: 0.25), value: step)
+    }
+
+    @ViewBuilder private var page: some View {
+        switch step {
+        case .welcome:
+            OnboardingWelcomeStep(start: { go(to: .permissions) }, skip: completeOnboarding)
+        case .permissions:
+            OnboardingPermissionsStep(canContinue: $canContinue)
+        case .voice:
+            OnboardingVoiceStep(canContinue: $canContinue, preview: preview)
+        case .test:
+            OnboardingTestStep(goToPermissions: { go(to: .permissions) }, preview: preview)
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                if let back = Step(rawValue: step.rawValue - 1) { go(to: back) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left").font(.app(size: 11, weight: .semibold))
+                    Text("Back")
+                }
+            }
+            .buttonStyle(OnboardingTextButtonStyle())
+
+            Spacer()
+
+            if step == .test {
+                OnboardingPrimaryButton(title: "Start using Hum", action: completeOnboarding)
+            } else {
+                Button(step == .voice ? "Set up later" : "Skip for now") { advance() }
+                    .buttonStyle(OnboardingTextButtonStyle())
+                OnboardingPrimaryButton(title: "Continue", isEnabled: canContinue, action: advance)
+            }
+        }
+        .overlay { StepDots(current: step.rawValue, count: Step.allCases.count - 1) }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 20)
+    }
+
+    private func advance() {
+        if let next = Step(rawValue: step.rawValue + 1) { go(to: next) }
+    }
+
+    private func go(to next: Step) {
+        canContinue = false
+        step = next
     }
 
     func completeOnboarding() {
@@ -69,779 +102,641 @@ struct OnboardingView: View {
     }
 }
 
-struct WelcomePage: View {
-    let action: () -> Void
+/// Dev-only knobs so offscreen snapshots can show each state.
+struct OnboardingPreview {
+    var heard: String? = nil
+}
+
+// MARK: - Shared pieces
+
+private struct StepHeader: View {
+    let title: String
+    let subtitle: String
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // Icon / Hero with refined shadow
-            Image("AppLogo")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 88, height: 88)
-                .shadow(color: Color.black.opacity(0.08), radius: 20, x: 0, y: 8)
-
-            VStack(spacing: 14) {
-                Text("Welcome to")
-                    .font(.app(size: 14, weight: .medium))
-                    .foregroundStyle(Color.textSecondary)
-
-                Text("Hum")
-                    .font(.app(size: 48, weight: .semibold))
-                    .foregroundStyle(Color.textPrimary)
-                    .tracking(-0.5)
-
-                HStack(spacing: 0) {
-                    Text("Turn speech into clear writing, right on your Mac.")
-                        .font(.app(size: 16, weight: .regular))
-                        .foregroundStyle(Color.textSecondary)
-
-                    Text(" Private. Fast. Offline.")
-                        .font(.app(size: 16, weight: .regular))
-                        .italic()
-                        .foregroundStyle(Color.textSecondary)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .padding(.top, 32)
-
-            HStack(spacing: 20) {
-                FeatureCard(
-                    icon: "lock.shield.fill", title: "Private",
-                    description: "Your audio never leaves your device")
-                FeatureCard(
-                    icon: "bolt.fill", title: "Fast", description: "Optimized for Apple Silicon")
-                FeatureCard(
-                    icon: "keyboard.fill", title: "Universal", description: "Works in any app")
-            }
-            .padding(.top, 48)
-
-            Spacer()
-
-            GetStartedButton(action: action)
-                .padding(.bottom, 48)
+        VStack(spacing: 10) {
+            Text(title)
+                .font(.app(size: 28, weight: .semibold))
+                .tracking(-0.4)
+                .foregroundStyle(Color.textPrimary)
+            Text(subtitle)
+                .font(.app(size: 15))
+                .foregroundStyle(Color.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 440)
         }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
     }
 }
 
-struct GetStartedButton: View {
+/// One step's body: header, then content in a 520pt column, centred in the window.
+private struct StepLayout<Content: View>: View {
+    let title: String
+    let subtitle: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 32) {
+                StepHeader(title: title, subtitle: subtitle)
+                VStack(spacing: 16, content: content)
+                    .frame(maxWidth: 520)
+            }
+            .padding(.horizontal, 40)
+            .padding(.top, 72)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+private struct StepDots: View {
+    let current: Int
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(1...count, id: \.self) { index in
+                Capsule(style: .continuous)
+                    .fill(index == current ? Color.textPrimary : Color.textPrimary.opacity(0.15))
+                    .frame(width: index == current ? 18 : 6, height: 6)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: current)
+        .accessibilityElement()
+        .accessibilityLabel("Step \(current) of \(count)")
+    }
+}
+
+struct OnboardingPrimaryButton: View {
+    let title: String
+    var isEnabled: Bool = true
     let action: () -> Void
-    @State private var isHovered = false
-    @State private var isPressed = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Text("Get Started")
-                    .font(.app(size: 15, weight: .medium))
-                Image(systemName: "arrow.right")
-                    .font(.app(size: 12, weight: .medium))
-                    .offset(x: isHovered ? 3 : 0)
-            }
-            .foregroundStyle(Color.onAccent)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 14)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.accentBlue)
-            )
-            .shadow(
-                color: Color.black.opacity(isHovered ? 0.14 : 0.08), radius: isHovered ? 10 : 6, x: 0,
-                y: isHovered ? 4 : 2
-            )
-            .scaleEffect(isPressed ? 0.97 : 1.0)
+            Text(title)
+                .font(.app(size: 14, weight: .medium))
+                .foregroundStyle(isEnabled ? Color.onAccent : Color.textMuted)
+                .padding(.horizontal, 20)
+                .frame(height: 36)
+                .background(Capsule(style: .continuous).fill(isEnabled ? Color.accentBlue : Color.bgHover))
+                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.15), value: isHovered)
-        .animation(.easeOut(duration: 0.1), value: isPressed)
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                NSCursor.pointingHand.push()
-            } else {
-                NSCursor.pop()
-            }
-        }
-        .onDisappear {
-            if isHovered {
-                NSCursor.pop()
-                isHovered = false
-            }
-        }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in isPressed = true }
-                .onEnded { _ in isPressed = false }
-        )
+        .buttonStyle(.stPlain)
+        .disabled(!isEnabled)
+        .animation(.easeOut(duration: 0.15), value: isEnabled)
+        .keyboardShortcut(.defaultAction)
     }
 }
 
-struct PermissionsPage: View {
-    var onContinue: () -> Void
-    @ObservedObject private var permissions = PermissionService.shared
+private struct OnboardingTextButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.app(size: 14, weight: .medium))
+            .foregroundStyle(Color.textSecondary)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(configuration.isPressed ? Color.bgHover : Color.clear)
+            )
+            .contentShape(Capsule())
+            .modifier(ClickActionPointerCursorModifier())
+    }
+}
+
+// MARK: - 1. Welcome
+
+private struct OnboardingWelcomeStep: View {
+    let start: () -> Void
+    let skip: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
 
-            VStack(spacing: 16) {
-                Text("Quick setup")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentBlue)
+            Image("AppLogo")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 80, height: 80)
+                .shadow(color: Color.black.opacity(0.08), radius: 20, x: 0, y: 8)
 
-                Text("Permissions")
-                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
-                    .foregroundStyle(Color.textPrimary)
+            Text("Hum")
+                .font(.app(size: 44, weight: .semibold))
+                .tracking(-0.6)
+                .foregroundStyle(Color.textPrimary)
+                .padding(.top, 24)
 
-                Text("Two quick permissions and you're ready to dictate.")
-                    .font(.app(size: 15, weight: .regular))
-                    .foregroundStyle(Color.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
+            Text("Talk, and Hum types it where your cursor is.\nIn any app, right on your Mac.")
+                .font(.app(size: 16))
+                .foregroundStyle(Color.textSecondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .padding(.top, 10)
+
+            VStack(spacing: 6) {
+                OnboardingPrimaryButton(title: "Set up Hum", action: start)
+                Button("Skip setup", action: skip)
+                    .buttonStyle(OnboardingTextButtonStyle())
             }
+            .padding(.top, 36)
 
-            VStack(spacing: 12) {
-                // Microphone
-                OnboardingPermissionRow(
-                    icon: "mic.fill",
+            Text("Takes about a minute. Everything can be changed later in Settings.")
+                .font(.app(size: 12))
+                .foregroundStyle(Color.textMuted)
+                .padding(.top, 8)
+
+            Spacer()
+        }
+        .padding(40)
+    }
+}
+
+// MARK: - 2. Permissions
+
+private struct OnboardingPermissionsStep: View {
+    @Binding var canContinue: Bool
+    @ObservedObject private var permissions = PermissionService.shared
+
+    var body: some View {
+        StepLayout(
+            title: "Allow two things",
+            subtitle: "Hum needs to hear you, and to type the text into the app you're in."
+        ) {
+            VStack(spacing: 0) {
+                PermissionStepRow(
+                    icon: "mic",
                     title: "Microphone",
-                    description: "To hear and transcribe your voice",
+                    detail: "So Hum can hear you while you hold the key",
                     isGranted: permissions.isMicGranted,
                     action: permissions.requestMicPermission
                 )
-
-                // Accessibility
-                OnboardingPermissionRow(
-                    icon: "hand.raised.fill",
+                RowDivider().padding(.leading, 56)
+                PermissionStepRow(
+                    icon: "keyboard",
                     title: "Accessibility",
-                    description: "To type transcribed text into any app",
+                    detail: "So Hum can type the text where your cursor is",
                     isGranted: permissions.isAccessibilityGranted,
                     action: permissions.requestAccessibilityPermission
                 )
             }
-            .frame(maxWidth: 520)
-            .padding(.top, 48)
+            .themedCard(padding: 0)
 
-            Spacer()
-
-            ContinueButton(
-                isEnabled: permissions.arePermissionsGranted,
-                action: onContinue
-            )
-            .padding(.bottom, 48)
+            Text("Accessibility opens System Settings. Turn on Hum there, then come back.")
+                .font(.app(size: 12))
+                .foregroundStyle(Color.textMuted)
+                .multilineTextAlignment(.center)
         }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
         .onAppear { permissions.startObserving() }
         .onDisappear { permissions.stopObserving() }
-        .onReceive(
-            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-        ) { _ in
+        .onChange(of: permissions.arePermissionsGranted, initial: true) { _, granted in canContinue = granted }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissions.refresh() }
         }
     }
-
-    func openSettings(for pane: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")
-        {
-            NSWorkspace.shared.open(url)
-        }
-    }
 }
 
-struct FeatureCard: View {
+private struct PermissionStepRow: View {
     let icon: String
     let title: String
-    let description: String
-    @State private var isHovered = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // Icon with subtle background
-            ZStack {
-                Circle()
-                    .fill(Color.textPrimary.opacity(0.05))
-                    .frame(width: 52, height: 52)
-
-                Image(systemName: icon)
-                    .font(.app(size: 22, weight: .medium))
-                    .foregroundStyle(Color.textPrimary)
-            }
-
-            Spacer()
-                .frame(height: 20)
-
-            Text(title)
-                .font(.app(size: 16, weight: .semibold))
-                .foregroundStyle(Color.textPrimary)
-
-            Spacer()
-                .frame(height: 6)
-
-            // Description
-            Text(description)
-                .font(.app(size: 12, weight: .regular))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer()
-        }
-        .frame(width: 160, height: 165)
-        .padding(.horizontal, 16)
-        .background(
-            RoundedRectangle(cornerRadius: Constants.UI.radiusCard, style: .continuous)
-                .fill(Color.bgCard)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Constants.UI.radiusCard, style: .continuous)
-                .strokeBorder(Color.border.opacity(0.5), lineWidth: 0.5)
-        )
-        .shadow(
-            color: Color.black.opacity(isHovered ? 0.10 : 0.05), radius: isHovered ? 16 : 10, x: 0,
-            y: isHovered ? 8 : 4
-        )
-        .scaleEffect(isHovered ? 1.02 : 1.0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-    }
-}
-
-struct OnboardingPermissionRow: View {
-    let icon: String
-    let title: String
-    let description: String
+    let detail: String
     let isGranted: Bool
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            // Clean icon
-            Image(systemName: isGranted ? "checkmark.circle.fill" : icon)
-                .font(.app(size: 24, weight: .regular))
-                .foregroundStyle(isGranted ? Color.accentSuccess : Color.textPrimary.opacity(0.7))
-                .frame(width: 40)
-
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.app(size: 15, weight: .medium))
+                .foregroundStyle(Color.textSecondary)
+                .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.app(size: 14, weight: .medium))
+                    .font(Typography.titleMedium)
                     .foregroundStyle(Color.textPrimary)
-
-                Text(description)
-                    .font(.app(size: 12, weight: .regular))
-                    .foregroundStyle(Color.textSecondary)
+                Text(detail)
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
             }
-
-            Spacer()
-
+            Spacer(minLength: 8)
             if isGranted {
-                Image(systemName: "checkmark")
-                    .font(.app(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentSuccess)
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentSuccess)
+                    Text("Allowed")
+                        .font(Typography.labelMedium)
+                        .foregroundStyle(Color.textSecondary)
+                }
             } else {
-                Button(action: action) {
-                    Text("Allow")
-                        .font(.app(size: 13, weight: .medium))
-                        .foregroundStyle(Color.bgApp)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.textPrimary)
-                        )
-                }
-                .buttonStyle(.stPlain)
+                Button("Allow", action: action)
+                    .buttonStyle(.stAction)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.bgCard)
-                .shadow(
-                    color: Color.black.opacity(isHovered ? 0.08 : 0.04), radius: isHovered ? 8 : 4,
-                    x: 0, y: 2)
-        )
-        .scaleEffect(isHovered ? 1.01 : 1.0)
-        .animation(.easeOut(duration: 0.15), value: isHovered)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 64)
+        .animation(.easeOut(duration: 0.2), value: isGranted)
     }
 }
 
-struct ContinueButton: View {
-    let isEnabled: Bool
-    let action: () -> Void
-    @State private var isHovered = false
-    @State private var isPressed = false
-    /// Tracks whether this control called `NSCursor.pointingHand.push()` so we can balance on disappear or when disabled mid-hover.
-    @State private var handCursorPushed = false
+// MARK: - 3. How Hum hears you
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Text("Continue")
-                    .font(.app(size: 15, weight: .medium))
-                Image(systemName: isEnabled ? "arrow.right" : "lock.fill")
-                    .font(.app(size: isEnabled ? 12 : 10, weight: .medium))
-                    .offset(x: (isHovered && isEnabled) ? 3 : 0)
-            }
-            .foregroundStyle(isEnabled ? Color.onAccent : Color.textMuted)
-            .frame(width: 160, height: 44)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isEnabled ? Color.accentBlue : Color.bgHover)
-            )
-            .shadow(
-                color: isEnabled ? Color.black.opacity(isHovered ? 0.14 : 0.08) : Color.clear,
-                radius: isHovered ? 12 : 6, x: 0, y: isHovered ? 6 : 3
-            )
-            .scaleEffect(isPressed ? 0.97 : 1.0)
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .animation(.easeOut(duration: 0.15), value: isHovered)
-        .animation(.easeOut(duration: 0.1), value: isPressed)
-        .onHover { hovering in
-            if isEnabled { isHovered = hovering }
-            if isEnabled {
-                if hovering {
-                    NSCursor.pointingHand.push()
-                    handCursorPushed = true
-                } else {
-                    NSCursor.pop()
-                    handCursorPushed = false
-                }
-            }
-        }
-        .onChange(of: isEnabled) { _, enabled in
-            if !enabled && handCursorPushed {
-                NSCursor.pop()
-                handCursorPushed = false
-            }
-        }
-        .onDisappear {
-            if handCursorPushed {
-                NSCursor.pop()
-                handCursorPushed = false
-            }
-            isHovered = false
-        }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in if isEnabled { isPressed = true } }
-                .onEnded { _ in isPressed = false }
-        )
-    }
-}
+private struct OnboardingVoiceStep: View {
+    @Binding var canContinue: Bool
+    let preview: OnboardingPreview?
 
-struct GlobeKeyOptimizationPage: View {
-    let action: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                Text("Optimize your workflow")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentBlue)
-
-                Text("The Globe Key")
-                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
-                    .foregroundStyle(Color.textPrimary)
-
-                Text(
-                    "By default, macOS uses the \u{1F310} key to show the Emoji Picker, which interrupts Hum.\n\nPlease open Keyboard Settings and change **\"Press \u{1F310} key to\"** to **\"Do Nothing\"**."
-                )
-                .font(.app(size: 15, weight: .regular))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-                .lineSpacing(4)
-            }
-
-            VStack(spacing: 12) {
-                Button(action: openKeyboardSettings) {
-                    HStack {
-                        Image(systemName: "switch.2")
-                        Text("Open Keyboard Settings")
-                    }
-                    .font(.app(size: 14, weight: .medium))
-                    .foregroundStyle(Color.bgApp)
-                    .frame(width: 260, height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.textPrimary)
-                    )
-                }
-                .buttonStyle(.stPlain)
-            }
-            .padding(.top, 40)
-
-            Spacer()
-
-            ContinueButton(
-                isEnabled: true,
-                action: action
-            )
-            .padding(.bottom, 48)
-        }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
-    }
-
-    private func openKeyboardSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-}
-
-// MARK: - Ollama polish model (onboarding)
-
-/// Guided download of a small Ollama model for writing polish (one tap pull + use).
-struct OnboardingPolishModelPage: View {
-    let onContinue: () -> Void
-
-    @AppStorage(WritingPolishUserDefaults.ollamaBaseURLKey) private var ollamaBaseURL =
-        WritingPolishUserDefaults.defaultOllamaBaseURL
-    @AppStorage(WritingPolishUserDefaults.ollamaModelKey) private var ollamaModel =
-        WritingPolishUserDefaults.defaultOllamaModel
-    @AppStorage("writingPolishEnabled") private var writingPolishEnabled = true
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                Text("Writing polish")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentBlue)
-
-                Text("Pick a polish model")
-                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
-                    .foregroundStyle(Color.textPrimary)
-                    .multilineTextAlignment(.center)
-
-                Text(
-                    "Hum can tighten dictation with a local model through Ollama. Choose a size that fits your Mac — download is one tap. Skip anytime; you can change this in Settings."
-                )
-                .font(.app(size: 15, weight: .regular))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Ollama server")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.textPrimary)
-                TextField("http://127.0.0.1:11434", text: $ollamaBaseURL)
-                    .textFieldStyle(.app)
-            }
-            .frame(maxWidth: 520)
-            .padding(.top, 28)
-
-            OllamaRecommendedModelsView(
-                ollamaBaseURL: $ollamaBaseURL,
-                selectedModelTag: $ollamaModel,
-                layout: .onboarding
-            )
-            .frame(maxWidth: 520)
-            .padding(.top, 12)
-
-            Toggle(isOn: $writingPolishEnabled) {
-                Text("Enable writing polish after setup")
-                    .font(.app(size: 13, weight: .medium))
-                    .foregroundStyle(Color.textPrimary)
-            }
-            .toggleStyle(.switch)
-            .frame(maxWidth: 520, alignment: .leading)
-            .padding(.top, 8)
-
-            Spacer()
-
-            ContinueButton(isEnabled: true, action: onContinue)
-                .padding(.bottom, 48)
-        }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
-    }
-}
-
-// MARK: - Transcription engine (onboarding)
-
-/// Lets new users choose on-device vs cloud transcription. Defaults to on-device (privacy-safe);
-/// cloud API keys are entered later in Settings so onboarding stays short.
-struct OnboardingTranscriptionEnginePage: View {
-    let onContinue: () -> Void
-
-    @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
-
-    private var mode: TranscriptionMode { TranscriptionMode(rawValue: modeRaw) ?? .localOnly }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                Text("Transcription engine")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentBlue)
-
-                Text("On-device or cloud?")
-                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
-                    .foregroundStyle(Color.textPrimary)
-                    .multilineTextAlignment(.center)
-
-                Text(
-                    "On-device keeps every recording on your Mac. Cloud (OpenAI, Gemini, OpenRouter or Groq) can be faster and lighter on resources, but uploads your audio. Automatic balances both based on your Mac's load. You can change this anytime in AI Models."
-                )
-                .font(.app(size: 15, weight: .regular))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
-            }
-
-            VStack(spacing: 10) {
-                ForEach(TranscriptionMode.allCases) { option in
-                    Button(action: { modeRaw = option.rawValue }) {
-                        HStack(spacing: 12) {
-                            Image(systemName: mode == option ? "largecircle.fill.circle" : "circle")
-                                .foregroundStyle(mode == option ? Color.textPrimary : Color.textMuted)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(option.displayName)
-                                    .font(.app(size: 14, weight: .semibold))
-                                    .foregroundStyle(Color.textPrimary)
-                                Text(option.explanation)
-                                    .font(.app(size: 12))
-                                    .foregroundStyle(Color.textSecondary)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer()
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(mode == option ? Color.bgSelected.opacity(0.6) : Color.bgCard)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.border.opacity(mode == option ? 0.5 : 0.25), lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if mode.canUseRemote {
-                    Text("You'll pick a cloud model and add its API key in AI Models.")
-                        .font(.app(size: 12))
-                        .foregroundStyle(Color.textMuted)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 4)
-                }
-            }
-            .frame(maxWidth: 520)
-            .padding(.top, 28)
-
-            Spacer()
-
-            ContinueButton(isEnabled: true, action: onContinue)
-                .padding(.bottom, 48)
-        }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
-    }
-}
-
-// MARK: - Model download (onboarding)
-
-/// Lets new users pull the recommended Core ML model before the first hotkey, so transcription works immediately after setup.
-struct OnboardingModelDownloadPage: View {
-    let finishAction: () -> Void
     @ObservedObject private var downloadService = ModelDownloadService.shared
-    @State private var showOtherModels = false
+    @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
+    @AppStorage(TranscriptionModeUserDefaults.remoteProviderKey) private var providerRaw = ""
+    @AppStorage(TranscriptionModeUserDefaults.remoteModelKey) private var remoteModelId = ""
+    @AppStorage(TranscriptionModeUserDefaults.consentKey) private var consent = false
+    @StateObject private var keys = ProviderKeyState()
+    @State private var expanded: AIProvider?
+
+    private static let cloudProviders: [AIProvider] = [.openAI, .gemini, .openRouter, .groq]
+
+    private var usesCloud: Bool { TranscriptionMode(rawValue: modeRaw)?.canUseRemote ?? false }
 
     private var recommended: AIModel {
         AIModel.recommendedModel(forDeviceRAMGB: WhisperService.deviceRAMGB)
     }
 
-    private var otherModels: [AIModel] {
-        AIModel.availableModels.filter { $0.variant != recommended.variant }
+    private var localReady: Bool {
+        (downloadService.downloadProgress[recommended.variant] ?? 0) >= 1.0
     }
 
-    private var hasAnyModelDownloaded: Bool {
-        downloadService.downloadProgress.values.contains { $0 >= 1.0 }
+    private var connectedCloud: AIProvider? {
+        Self.cloudProviders.first { keys.has($0) }
     }
 
-    private func progress(for variant: String) -> Double {
-        downloadService.downloadProgress[variant] ?? 0
+    private var cloudReady: Bool { connectedCloud != nil && consent }
+
+    var body: some View {
+        StepLayout(
+            title: "How should Hum hear you?",
+            subtitle: "Pick one. You can switch anytime in AI Models."
+        ) {
+            HStack(spacing: 12) {
+                choice(
+                    cloud: false, title: "On this Mac",
+                    detail: "Private and free. Your voice never leaves your Mac.")
+                choice(
+                    cloud: true, title: "Cloud",
+                    detail: "Use your own API key. Fast on any Mac.")
+            }
+
+            if usesCloud { cloudSetup } else { localSetup }
+        }
+        .onAppear {
+            keys.refresh()
+            Task { await downloadService.refreshDownloadedModels() }
+        }
+        .onDisappear {
+            // Picked Cloud but left without a working key and consent: stay on this Mac.
+            if usesCloud && !cloudReady { modeRaw = TranscriptionMode.localOnly.rawValue }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RemoteAPIKeyStore.didChangeNotification)) { _ in
+            keys.refresh()
+        }
+        .onChange(of: keys.connected) { _, _ in applyCloudChoice() }
+        .onChange(of: modeRaw) { _, _ in applyCloudChoice() }
+        .onChange(of: isReady, initial: true) { _, ready in canContinue = ready }
+    }
+
+    private func choice(cloud: Bool, title: String, detail: String) -> some View {
+        let selected = usesCloud == cloud
+        return Button {
+            withAnimation(.easeOut(duration: 0.2)) {
+                modeRaw = (cloud ? TranscriptionMode.remoteOnly : .localOnly).rawValue
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                AppRadioDot(isSelected: selected)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(Typography.titleMedium)
+                        .foregroundStyle(Color.textPrimary)
+                    Text(detail)
+                        .font(Typography.caption)
+                        .foregroundStyle(Color.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.bgCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(selected ? Color.controlAccent : Color.border.opacity(0.6),
+                                  lineWidth: selected ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.stPlain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: On this Mac
+
+    private var localSetup: some View {
+        let variant = recommended.variant
+        let progress = downloadService.downloadProgress[variant] ?? 0
+        let loading = downloadService.isDownloading[variant] == true
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(recommended.name)
+                        .font(Typography.titleMedium)
+                        .foregroundStyle(Color.textPrimary)
+                    Text("\(recommended.size) · Best match for your Mac")
+                        .font(Typography.caption)
+                        .foregroundStyle(Color.textMuted)
+                }
+                Spacer(minLength: 8)
+                if localReady {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentSuccess)
+                        Text("Ready").font(Typography.labelMedium).foregroundStyle(Color.textSecondary)
+                    }
+                } else if loading {
+                    Text("\(Int(progress * 100))%")
+                        .font(Typography.labelMedium.monospacedDigit())
+                        .foregroundStyle(Color.textSecondary)
+                } else {
+                    Button("Download") { downloadService.downloadModel(variant: variant) }
+                        .buttonStyle(.stAction)
+                }
+            }
+            if loading && progress < 1 {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+                    .tint(Color.controlAccent)
+                    .controlSize(.small)
+            }
+            if !loading && !localReady, let error = downloadService.downloadError[variant], !error.isEmpty {
+                Text("The download stopped. Check your internet and try again.")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.accentError)
+            }
+        }
+        .padding(16)
+        .themedCard(padding: 0)
+    }
+
+    // MARK: Cloud
+
+    private var cloudSetup: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 0) {
+                ForEach(Self.cloudProviders) { provider in
+                    if provider != Self.cloudProviders.first { RowDivider().padding(.leading, 56) }
+                    APIKeyRow(provider: provider, expanded: $expanded)
+                }
+            }
+            .themedCard(padding: 0)
+
+            if let connectedCloud {
+                Toggle(isOn: $consent) {
+                    Text("Send my audio to \(connectedCloud.shortName) to turn it into text")
+                        .font(Typography.bodySmall)
+                        .foregroundStyle(Color.textSecondary)
+                }
+                .toggleStyle(.appCheckbox)
+                .padding(.leading, 4)
+                .transition(.opacity)
+            } else {
+                Text("Add a key from one company. It's checked right away.")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+
+    /// When a key lands, make it the speech-to-text engine, and the polish engine if polish
+    /// has no working key yet.
+    private func applyCloudChoice() {
+        guard usesCloud, let provider = connectedCloud, let remote = RemoteProvider(provider) else { return }
+        if RemoteProvider(rawValue: providerRaw).map({ !keys.has($0.aiProvider) }) ?? true {
+            providerRaw = remote.rawValue
+            remoteModelId = RemoteTranscriptionModel.defaultModel(for: remote)?.id ?? ""
+        }
+        let defaults = UserDefaults.standard
+        let currentPolish = defaults.string(forKey: WritingPolishUserDefaults.cleanupProviderKey)
+            .flatMap(CleanupProvider.init(rawValue:))
+        let polishHasKey = currentPolish?.aiProvider.map { keys.has($0) } ?? true
+        if !polishHasKey, provider.canPolish, let cleanup = CleanupProvider(rawValue: provider.rawValue),
+           let model = CleanupModel.models(for: cleanup).first {
+            defaults.set(cleanup.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
+            defaults.set(model.id, forKey: WritingPolishUserDefaults.cleanupModelKey)
+        }
+    }
+
+    private var isReady: Bool { usesCloud ? cloudReady : localReady }
+}
+
+// MARK: - 4. Try it
+
+private struct OnboardingTestStep: View {
+    let goToPermissions: () -> Void
+    let preview: OnboardingPreview?
+
+    @ObservedObject private var permissions = PermissionService.shared
+    @ObservedObject private var history = HistoryService.shared
+    @AppStorage("selectedHotkey") private var selectedHotkey: HotkeyOption = .fn
+    @AppStorage("recordingMode") private var recordingMode: Int = 0
+    @State private var text = ""
+    @State private var startedAt = Date()
+    @State private var heard = false
+    @State private var transcribing = false
+    @State private var failure: String?
+
+    /// The newest dictation made on this step. `HistoryItem` equality only compares ids, so
+    /// the parts that change while it is transcribed are copied out to drive `onChange`.
+    private struct Newest: Equatable {
+        let text: String
+        let failure: String?
+        let working: Bool
+    }
+
+    private var newest: Newest? {
+        guard let item = history.items.first, item.date >= startedAt, item.isMeeting != true else { return nil }
+        return Newest(
+            text: item.transcript, failure: item.failureReason,
+            working: history.retryingItemIDs.contains(item.id))
+    }
+    @FocusState private var focused: Bool
+
+    init(goToPermissions: @escaping () -> Void, preview: OnboardingPreview?) {
+        self.goToPermissions = goToPermissions
+        self.preview = preview
+        if let heard = preview?.heard {
+            _text = State(initialValue: heard)
+            _heard = State(initialValue: true)
+        }
+    }
+
+    private var keyLabel: String {
+        selectedHotkey == .fn ? "fn" : selectedHotkey.configuredLabel
+    }
+
+    private var instruction: String {
+        recordingMode == 0
+            ? "Click the box below. Then hold \(keyLabel), say a sentence, and let go."
+            : "Click the box below. Press \(keyLabel), say a sentence, and press it again."
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                Text("Voice model")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentBlue)
-
-                Text("Download transcription model")
-                    .font(.app(size: 40, weight: .semibold)).tracking(-0.6)
-                    .foregroundStyle(Color.textPrimary)
-                    .multilineTextAlignment(.center)
-
-                Text(
-                    "Hum runs entirely on your Mac. Grab the recommended model for \(WhisperService.deviceRAMGB) GB RAM — you can start dictating as soon as the download finishes."
-                )
-                .font(.app(size: 15, weight: .regular))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
+        StepLayout(title: "Try it", subtitle: instruction) {
+            HStack(spacing: 8) {
+                KeyCap(label: keyLabel, showsGlobe: selectedHotkey == .fn)
+                Text(recordingMode == 0 ? "Hold to talk" : "Press to start and stop")
+                    .font(Typography.labelMedium)
+                    .foregroundStyle(Color.textSecondary)
             }
 
-            VStack(alignment: .leading, spacing: 14) {
-                recommendedCard
-
-                DisclosureGroup(isExpanded: $showOtherModels) {
-                    VStack(spacing: 10) {
-                        ForEach(otherModels) { model in
-                            otherModelRow(model)
-                        }
-                    }
-                    .padding(.top, 8)
-                } label: {
-                    Text("Other models")
-                        .font(.app(size: 14, weight: .medium))
-                        .foregroundStyle(Color.textPrimary)
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text)
+                    .font(.app(size: 15))
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .padding(12)
+                if text.isEmpty {
+                    Text("Your words show up here")
+                        .font(.app(size: 15))
+                        .foregroundStyle(Color.textMuted)
+                        .padding(.horizontal, 17)
+                        .padding(.vertical, 12)
+                        .allowsHitTesting(false)
                 }
-                .tint(Color.textPrimary)
             }
-            .frame(maxWidth: 520)
-            .padding(.top, 36)
+            .frame(height: 120)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.bgCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(focused ? Color.controlAccent : Color.border.opacity(0.6),
+                                  lineWidth: focused ? 1.5 : 1)
+            )
 
-            Spacer()
-
-            ContinueButton(isEnabled: hasAnyModelDownloaded, action: finishAction)
-                .padding(.bottom, 48)
+            status
         }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 40)
         .onAppear {
-            Task {
-                await downloadService.refreshDownloadedModels()
+            startedAt = Date()
+            if preview == nil { focused = true }
+        }
+        // Wait until the newest dictation has its text (or has really failed).
+        .onChange(of: newest) { _, newest in
+            guard let newest else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                if newest.failure == nil && !newest.text.isEmpty {
+                    heard = true; transcribing = false; failure = nil
+                    // If the paste went elsewhere, still show what Hum heard.
+                    if text.isEmpty { text = newest.text }
+                } else if newest.working {
+                    transcribing = true; failure = nil
+                } else if let reason = newest.failure {
+                    failure = reason; transcribing = false; heard = false
+                }
             }
         }
     }
 
-    private var recommendedCard: some View {
-        let variant = recommended.variant
-        let p = progress(for: variant)
-        let loading = downloadService.isDownloading[variant] == true
+    /// Stopped or silent recordings just need another go; other errors point back a step.
+    private func failureMessage(_ reason: String) -> String {
+        let cleaned = reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let retryOnly = ["Dictation stopped", "No speech detected"].contains(cleaned)
+        return retryOnly
+            ? "\(cleaned). Try again."
+            : "\(cleaned). Try again, or go back and choose how Hum hears you."
+    }
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(recommended.name)
-                        .font(.app(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.textPrimary)
-                    Text("\(recommended.size) · \(recommended.details)")
-                        .font(.app(size: 13))
-                        .foregroundStyle(Color.textSecondary)
-                    Text("Best match for your Mac (\(WhisperService.deviceRAMGB) GB RAM)")
-                        .font(.app(size: 12, weight: .medium))
-                        .foregroundStyle(Color.textMuted)
-                }
-                Spacer()
-                statusTrailing(variant: variant, progress: p, isDownloading: loading)
+    @ViewBuilder private var status: some View {
+        if transcribing && !heard {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Turning your words into text…")
+                    .font(Typography.bodySmall)
+                    .foregroundStyle(Color.textSecondary)
+                Spacer(minLength: 0)
             }
-
-            if p > 0 && p < 1 {
-                ProgressView(value: p)
-                    .controlSize(.small)
+        } else if let failure, !heard {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.accentWarning)
+                Text(failureMessage(failure))
+                    .font(Typography.bodySmall)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+        } else if heard {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentSuccess)
+                Text("It works. Use it the same way in any app.")
+                    .font(Typography.bodySmall)
+                    .foregroundStyle(Color.textPrimary)
+                Spacer(minLength: 0)
+            }
+            .transition(.opacity)
+        } else if !permissions.arePermissionsGranted {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.accentWarning)
+                Text("Hum still needs microphone and accessibility access.")
+                    .font(Typography.bodySmall)
+                    .foregroundStyle(Color.textSecondary)
+                Spacer(minLength: 8)
+                Button("Allow access", action: goToPermissions)
+                    .buttonStyle(.stSecondary)
+            }
+        } else if selectedHotkey == .fn {
+            HStack(spacing: 8) {
+                Text("Emoji picker pops up instead? Set \"Press 🌐 key to\" to \"Do Nothing\".")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                Spacer(minLength: 8)
+                Button("Open Keyboard Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.stSecondary)
             }
         }
-        .padding(20)
+    }
+}
+
+private struct KeyCap: View {
+    let label: String
+    let showsGlobe: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.app(size: 13, weight: .medium))
+            if showsGlobe {
+                Image(systemName: "globe")
+                    .font(.app(size: 11))
+            }
+        }
+        .foregroundStyle(Color.textPrimary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(minWidth: 40, minHeight: 40, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.bgCard)
-                .shadow(color: Color.black.opacity(0.06), radius: 8, x: 0, y: 3)
+                .shadow(color: .black.opacity(0.12), radius: 0, y: 1.5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.textPrimary.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.border.opacity(0.7), lineWidth: 1)
         )
-    }
-
-    private func otherModelRow(_ model: AIModel) -> some View {
-        let p = progress(for: model.variant)
-        let loading = downloadService.isDownloading[model.variant] == true
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.name)
-                        .font(.app(size: 14, weight: .medium))
-                        .foregroundStyle(Color.textPrimary)
-                    Text(model.size)
-                        .font(.app(size: 12))
-                        .foregroundStyle(Color.textSecondary)
-                }
-                Spacer()
-                statusTrailing(variant: model.variant, progress: p, isDownloading: loading)
-            }
-            if p > 0 && p < 1 {
-                ProgressView(value: p)
-                    .controlSize(.small)
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.textPrimary.opacity(0.04))
-        )
-    }
-
-    @ViewBuilder
-    private func statusTrailing(variant: String, progress: Double, isDownloading: Bool) -> some View {
-        if progress >= 1.0 {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.app(size: 22))
-                .foregroundStyle(Color.accentSuccess)
-        } else if isDownloading {
-            ProgressView()
-                .controlSize(.regular)
-        } else {
-            Button {
-                downloadService.downloadModel(variant: variant)
-            } label: {
-                Text("Download")
-                    .font(.app(size: 13, weight: .medium))
-                    .foregroundStyle(Color.bgApp)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.textPrimary)
-                    )
-            }
-            .buttonStyle(.stPlain)
-        }
     }
 }
 

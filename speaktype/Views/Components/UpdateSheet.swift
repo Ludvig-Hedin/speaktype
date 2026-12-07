@@ -111,7 +111,7 @@ struct UpdateSheet: View {
                             .font(Typography.bodySmall)
                             .foregroundStyle(.secondary)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.appCheckbox)
                 }
                 .clickActionPointerCursor()
                 .padding(.horizontal, 24)
