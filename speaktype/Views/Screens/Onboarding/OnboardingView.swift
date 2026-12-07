@@ -2,11 +2,11 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-/// First-run setup: welcome, permissions, how Hum hears you (this Mac or your own API key),
+/// First-run setup: permissions, how Hum hears you (this Mac or your own API key),
 /// and a live test. Every step can be skipped; everything can be changed later.
 struct OnboardingView: View {
     enum Step: Int, CaseIterable {
-        case welcome, permissions, voice, test
+        case permissions, voice, test
     }
 
     @AppStorage("hasCompletedOnboarding") var hasCompletedOnboarding: Bool = false
@@ -15,7 +15,7 @@ struct OnboardingView: View {
     /// Dev snapshots only.
     private let preview: OnboardingPreview?
 
-    init(initialStep: Step = .welcome, preview: OnboardingPreview? = nil) {
+    init(initialStep: Step = .permissions, preview: OnboardingPreview? = nil) {
         _step = State(initialValue: initialStep)
         self.preview = preview
     }
@@ -32,9 +32,7 @@ struct OnboardingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if step != .welcome {
-                    bottomBar
-                }
+                bottomBar
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -44,8 +42,6 @@ struct OnboardingView: View {
 
     @ViewBuilder private var page: some View {
         switch step {
-        case .welcome:
-            OnboardingWelcomeStep(start: { go(to: .permissions) }, skip: completeOnboarding)
         case .permissions:
             OnboardingPermissionsStep(canContinue: $canContinue)
         case .voice:
@@ -57,15 +53,15 @@ struct OnboardingView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            Button {
-                if let back = Step(rawValue: step.rawValue - 1) { go(to: back) }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").font(.app(size: 11, weight: .semibold))
-                    Text("Back")
+            if let back = Step(rawValue: step.rawValue - 1) {
+                Button { go(to: back) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.app(size: 11, weight: .semibold))
+                        Text("Back")
+                    }
                 }
+                .buttonStyle(OnboardingTextButtonStyle())
             }
-            .buttonStyle(OnboardingTextButtonStyle())
 
             Spacer()
 
@@ -77,7 +73,7 @@ struct OnboardingView: View {
                 OnboardingPrimaryButton(title: "Continue", isEnabled: canContinue, action: advance)
             }
         }
-        .overlay { StepDots(current: step.rawValue, count: Step.allCases.count - 1) }
+        .overlay { StepDots(current: step.rawValue + 1, count: Step.allCases.count) }
         .padding(.horizontal, 28)
         .padding(.vertical, 20)
     }
@@ -207,54 +203,7 @@ private struct OnboardingTextButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - 1. Welcome
-
-private struct OnboardingWelcomeStep: View {
-    let start: () -> Void
-    let skip: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            Image("AppLogo")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 80, height: 80)
-                .shadow(color: Color.black.opacity(0.08), radius: 20, x: 0, y: 8)
-
-            Text("Hum")
-                .font(.app(size: 44, weight: .semibold))
-                .tracking(-0.6)
-                .foregroundStyle(Color.textPrimary)
-                .padding(.top, 24)
-
-            Text("Talk, and Hum types it where your cursor is.\nIn any app, right on your Mac.")
-                .font(.app(size: 16))
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-                .padding(.top, 10)
-
-            VStack(spacing: 6) {
-                OnboardingPrimaryButton(title: "Set up Hum", action: start)
-                Button("Skip setup", action: skip)
-                    .buttonStyle(OnboardingTextButtonStyle())
-            }
-            .padding(.top, 36)
-
-            Text("Takes about a minute. Everything can be changed later in Settings.")
-                .font(.app(size: 12))
-                .foregroundStyle(Color.textMuted)
-                .padding(.top, 8)
-
-            Spacer()
-        }
-        .padding(40)
-    }
-}
-
-// MARK: - 2. Permissions
+// MARK: - 1. Permissions
 
 private struct OnboardingPermissionsStep: View {
     @Binding var canContinue: Bool
@@ -339,7 +288,7 @@ private struct PermissionStepRow: View {
     }
 }
 
-// MARK: - 3. How Hum hears you
+// MARK: - 2. How Hum hears you
 
 private struct OnboardingVoiceStep: View {
     @Binding var canContinue: Bool
@@ -352,6 +301,8 @@ private struct OnboardingVoiceStep: View {
     @AppStorage(TranscriptionModeUserDefaults.consentKey) private var consent = false
     @StateObject private var keys = ProviderKeyState()
     @State private var expanded: AIProvider?
+    /// Consent this step turned on, so it can be taken back if the user ends up on this Mac.
+    @State private var grantedConsent = false
 
     private static let cloudProviders: [AIProvider] = [.openAI, .gemini, .openRouter, .groq]
 
@@ -369,7 +320,8 @@ private struct OnboardingVoiceStep: View {
         Self.cloudProviders.first { keys.has($0) }
     }
 
-    private var cloudReady: Bool { connectedCloud != nil && consent }
+    /// Picking Cloud and adding a key is the consent; the line under the keys says where audio goes.
+    private var cloudReady: Bool { connectedCloud != nil }
 
     var body: some View {
         StepLayout(
@@ -392,8 +344,9 @@ private struct OnboardingVoiceStep: View {
             Task { await downloadService.refreshDownloadedModels() }
         }
         .onDisappear {
-            // Picked Cloud but left without a working key and consent: stay on this Mac.
+            // Picked Cloud but left without a working key: stay on this Mac.
             if usesCloud && !cloudReady { modeRaw = TranscriptionMode.localOnly.rawValue }
+            if !usesCloud && grantedConsent { consent = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: RemoteAPIKeyStore.didChangeNotification)) { _ in
             keys.refresh()
@@ -501,14 +454,12 @@ private struct OnboardingVoiceStep: View {
             .themedCard(padding: 0)
 
             if let connectedCloud {
-                Toggle(isOn: $consent) {
-                    Text("Send my audio to \(connectedCloud.shortName) to turn it into text")
-                        .font(Typography.bodySmall)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                .toggleStyle(.appCheckbox)
-                .padding(.leading, 4)
-                .transition(.opacity)
+                Text(Self.notice(for: connectedCloud))
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                    .tint(Color.controlAccent)
+                    .padding(.leading, 4)
+                    .transition(.opacity)
             } else {
                 Text("Add a key from one company. It's checked right away.")
                     .font(Typography.caption)
@@ -522,6 +473,7 @@ private struct OnboardingVoiceStep: View {
     /// has no working key yet.
     private func applyCloudChoice() {
         guard usesCloud, let provider = connectedCloud, let remote = RemoteProvider(provider) else { return }
+        if !consent { consent = true; grantedConsent = true }
         if RemoteProvider(rawValue: providerRaw).map({ !keys.has($0.aiProvider) }) ?? true {
             providerRaw = remote.rawValue
             remoteModelId = RemoteTranscriptionModel.defaultModel(for: remote)?.id ?? ""
@@ -538,9 +490,26 @@ private struct OnboardingVoiceStep: View {
     }
 
     private var isReady: Bool { usesCloud ? cloudReady : localReady }
+
+    /// "Your audio is sent to OpenAI to turn it into text. Privacy policy" (linked).
+    private static func notice(for provider: AIProvider) -> AttributedString {
+        let urls: [AIProvider: String] = [
+            .openAI: "https://openai.com/policies/privacy-policy",
+            .gemini: "https://policies.google.com/privacy",
+            .openRouter: "https://openrouter.ai/privacy",
+            .groq: "https://groq.com/privacy-policy",
+        ]
+        var text = AttributedString("Your audio is sent to \(provider.shortName) to turn it into text.")
+        if let url = urls[provider].flatMap(URL.init(string:)) {
+            var link = AttributedString("Privacy policy")
+            link.link = url
+            text += AttributedString(" ") + link
+        }
+        return text
+    }
 }
 
-// MARK: - 4. Try it
+// MARK: - 3. Try it
 
 private struct OnboardingTestStep: View {
     let goToPermissions: () -> Void

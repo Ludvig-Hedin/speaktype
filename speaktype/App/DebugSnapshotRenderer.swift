@@ -98,7 +98,6 @@
 
                 // 4. First-run setup, every step (cloud shows the fake OpenRouter key).
                 let setup: [(String, OnboardingView.Step, OnboardingPreview?)] = [
-                    ("welcome", .welcome, nil),
                     ("permissions", .permissions, nil),
                     ("voice-local", .voice, nil),
                     ("voice-cloud", .voice, nil),

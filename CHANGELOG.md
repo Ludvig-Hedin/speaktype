@@ -7,6 +7,10 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.50] - 2026-12-08
+- **Shorter setup.** The welcome screen is gone; setup starts at allowing microphone and accessibility. Three steps, each skippable.
+- **No cloud checkbox.** Picking Cloud and adding a key is enough. A short line says where your audio goes, with a link to that company's privacy policy.
+
 ## [1.0.49] - 2026-12-07
 - **Blue for on/off.** Switches, checkboxes and radio buttons are blue again, so a setting that is on stands out. Buttons stay black or white.
 - **Bigger tabs and sidebar.** Pill tabs (Hold / Toggle, Week / Month / Year, On this Mac / Cloud) and sidebar items are taller with larger text.
