@@ -15,6 +15,12 @@ with keys: sign in, pay, dictate. This plan is **phase 1 only, on the Mac**.
 Sync between Macs and the iPhone keyboard are separate follow-up plans,
 summarised at the end so the owner can see where this goes.
 
+## Owner decisions
+
+- 2026-12-09: Price $8/month or $72/year, 15 hours of Hum Cloud a month.
+- 2026-12-09: Buy an own Hum domain (agents propose free names, owner pays).
+- 2026-12-09: Version one includes all three: Hum Cloud on Mac, sync between Macs (section 11) in the same release, and a parallel one-day iPhone keyboard feasibility test on a real device.
+
 ## 1. Summary
 
 | | |
@@ -124,6 +130,34 @@ $20 of OpenRouter credit with auto top-up and a monthly ceiling.
 - **App routing.** Add `RemoteProvider.humCloud` (base URL our relay, auth = device token, no Keychain key). It goes first in `AIModelsView.cloudOrder`. `TranscriptionRouter` treats Hum Cloud like any configured cloud provider; when it returns `402 quota` or `403 no entitlement` the router switches to local for the rest of the period and posts one notice. Polish uses `/v1/polish` when Hum Cloud is the polish provider. History retry and meeting transcription go through the same provider. All network and Keychain I/O off the main actor.
 - **Isolation (owner rule).** Tests use Convex dev deployment, Clerk dev instance, Polar sandbox and a separate OpenRouter account. Test and DEBUG builds read a compile-time backend URL that must be the dev deployment; a unit test fails if a DEBUG build resolves the production URL or reads the production Keychain service. `RemoteAPIKeyStore`'s env-var precedence is not used for Hum Cloud.
 - **Account deletion** on the account page: cancels the Polar subscription immediately (the page says no refund for the current period), then deletes Convex user, devices and usage and revokes all devices. After the 7-day grace period ends without payment the Account section shows "Pro ended" with "Get Pro", same layout as "Trial over".
+
+### API contract (backend and Mac app build against this)
+
+Base URL: the Convex HTTP actions site URL (`https://<deployment>.convex.site`).
+DEBUG and test builds use the dev deployment only (compile-time constant);
+Release uses prod. Every call except `redeem` sends
+`Authorization: Bearer <deviceToken>`. Errors are JSON `{ "error": "<code>", "message": "<plain English>" }`.
+
+| Method and path | Body | Response |
+|---|---|---|
+| `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash }` | `{ token, expiresAt }` (200) or `invalid_code` (400) |
+| `POST /v1/devices/signout` | none | 204; token revoked |
+| `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`; may return `rotatedToken` to replace the stored token |
+| `POST /v1/transcribe` | exactly what `RemoteTranscriptionClient` sends to OpenRouter today, minus the API key | the OpenRouter response body unchanged; `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `401 invalid_token` |
+| `POST /v1/polish` | exactly what `CleanupProvider` sends to OpenRouter today | OpenRouter response unchanged; same error codes |
+| `POST /v1/checkout` | `{ interval: "month" \| "year" }` | `{ url }` (Polar checkout) |
+| `POST /v1/portal` | none | `{ url }` (Polar customer portal) |
+| `GET /v1/sync` | none | `{ settings: { <key>: { value, updatedAt } }, dictionary: { <word>: { deleted, updatedAt } }, historyEnabled }` |
+| `PUT /v1/sync` | same shape, only changed entries | merged result, same shape; per-entry newest `updatedAt` wins |
+| `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204 |
+
+Sign-in page: `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>`,
+which ends at `speaktype://connected?code=<code>&state=<nonce>`, or
+`speaktype://connected?error=cancelled&state=<nonce>`.
+
+Synced settings allowlist (keys): `hotkey`, `spokenLanguage`, `polishEnabled`,
+`polishStyle`, `removeFillerWords`. Never keys, consent, microphone, model
+choices or downloads.
 
 ### Data shape (Convex)
 
