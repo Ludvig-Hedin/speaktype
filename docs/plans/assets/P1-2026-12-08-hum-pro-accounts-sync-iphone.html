@@ -1,0 +1,2041 @@
+<title>Hum Pro plan</title>
+
+<style>
+/* tokens.css */
+/* Hum plan tokens. Hand-mapped from the SwiftUI palette in
+   speaktype/Constants/ColorSystem.swift and speaktype/Theme/AppControls.swift
+   (the app has no CSS to generate from). Update when those files change. */
+:root {
+  --background: #f5f5f5;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #0070eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #0a0a0a;
+  --muted: #e9e9e9;
+  --muted-foreground: #737373;
+  --accent: #f0f0f0;
+  --accent-foreground: #0a0a0a;
+  --surface-inset: #f5f5f5;
+  --surface-inset-hover: #f0f0f0;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #b91c1c;
+  --border: #e5e5e5;
+  --input: #929292;
+  --control-edge: #eeeeee;
+  --control-icon: #949897;
+  --ring: #0070eb;
+  --sidebar: #f5f5f5;
+  --sidebar-foreground: #0a0a0a;
+  --sidebar-border: #e5e5e5;
+  --status-ok: #16a34a;
+  --status-warn: #b45309;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+.dark {
+  --background: #121212;
+  --foreground: #fdfdfd;
+  --card: #1b1b1b;
+  --card-foreground: #fdfdfd;
+  --popover: #242424;
+  --popover-foreground: #fdfdfd;
+  --primary: #2e8bff;
+  --primary-foreground: #ffffff;
+  --secondary: #262626;
+  --secondary-foreground: #fdfdfd;
+  --muted: #2e2e2e;
+  --muted-foreground: #a3a3a3;
+  --accent: #262626;
+  --accent-foreground: #fdfdfd;
+  --surface-inset: #242424;
+  --surface-inset-hover: #2e2e2e;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #f87171;
+  --border: #2c2c2c;
+  --input: #676767;
+  --control-edge: #2c2c2c;
+  --control-icon: #6e6e6e;
+  --ring: #2e8bff;
+  --sidebar: #121212;
+  --sidebar-foreground: #fdfdfd;
+  --sidebar-border: #242424;
+  --status-ok: #4ade80;
+  --status-warn: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --background: #121212;
+    --foreground: #fdfdfd;
+    --card: #1b1b1b;
+    --card-foreground: #fdfdfd;
+    --popover: #242424;
+    --popover-foreground: #fdfdfd;
+    --primary: #2e8bff;
+    --primary-foreground: #ffffff;
+    --secondary: #262626;
+    --secondary-foreground: #fdfdfd;
+    --muted: #2e2e2e;
+    --muted-foreground: #a3a3a3;
+    --accent: #262626;
+    --accent-foreground: #fdfdfd;
+    --surface-inset: #242424;
+    --surface-inset-hover: #2e2e2e;
+    --destructive-text: #f87171;
+    --border: #2c2c2c;
+    --input: #676767;
+    --control-edge: #2c2c2c;
+    --control-icon: #6e6e6e;
+    --ring: #2e8bff;
+    --sidebar: #121212;
+    --sidebar-foreground: #fdfdfd;
+    --sidebar-border: #242424;
+    --status-ok: #4ade80;
+    --status-warn: #fbbf24;
+  }
+}
+
+</style>
+<style>
+/* /Users/ludvighedin/.claude/skills/plan/wireframe/page.css */
+/* The plan page.
+   Pair with tokens.css (the project's real colours) and kit.css (the frames).
+
+   This page has ONE job: a person juggling ten other threads opens it on a
+   phone and, in about a minute, knows what is being proposed, what it will
+   cost him, and what he is being asked to decide. Everything else on the page
+   is optional reading, and it is laid out so it reads as optional.
+
+   The long version of the plan is the markdown file in the repo. That one is
+   for agents. This one is for him. Do not put the same text in both. */
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-size: 16px;
+  line-height: 1.6;
+  margin: 0;
+  padding: 24px 20px 96px;
+  -webkit-text-size-adjust: 100%;
+}
+
+main {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+/* --- Head --------------------------------------------------------------- */
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  margin: 0 0 12px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, var(--muted));
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.chip--ink {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  color: var(--background);
+}
+
+h1 {
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  margin: 0 0 10px;
+  text-wrap: balance;
+}
+.lede {
+  font-size: 18px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  margin: 0;
+}
+
+/* --- The executive summary ---------------------------------------------- */
+
+/* The only block on the page he is guaranteed to read. Four rows, each one
+   line. If a row needs two sentences, the plan is too big and the scope
+   question was answered wrong. */
+.tldr {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  padding: 4px 18px;
+  margin: 24px 0 8px;
+}
+.tldr dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 0;
+}
+.tldr dt {
+  grid-column: 1;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  padding: 12px 0;
+}
+.tldr dd {
+  grid-column: 2;
+  margin: 0;
+  font-size: 15px;
+  padding: 12px 0;
+}
+.tldr dt + dd + dt,
+.tldr dt + dd + dt + dd {
+  border-block-start: 1px solid var(--border);
+}
+@media (max-width: 520px) {
+  .tldr dl {
+    display: block;
+  }
+  /* `grid-column` survives the display change and forces a second implicit
+     column back, so it has to be released explicitly. */
+  .tldr dt,
+  .tldr dd {
+    grid-column: auto;
+  }
+  .tldr dt {
+    padding: 14px 0 0;
+  }
+  .tldr dd {
+    padding: 2px 0 14px;
+  }
+  .tldr dt + dd + dt,
+  .tldr dt + dd + dt + dd {
+    border-block-start: 0;
+  }
+  .tldr dt ~ dt {
+    border-block-start: 1px solid var(--border);
+  }
+}
+
+/* A three-column change table does not survive a phone. Below the breakpoint
+   each row becomes a small stacked block with its own labels, which is what a
+   person reading in a lift can actually use. */
+@media (max-width: 560px) {
+  .changes thead {
+    display: none;
+  }
+  .changes,
+  .changes tbody,
+  .changes tr,
+  .changes td {
+    display: block;
+    width: 100%;
+  }
+  .changes tr {
+    border-block-end: 1px solid var(--border);
+    padding: 14px 0;
+  }
+  .changes tr:last-child {
+    border-block-end: 0;
+  }
+  .changes td {
+    border: 0;
+    padding: 0;
+  }
+  .changes td:first-child {
+    font-size: 16px;
+  }
+  .changes td:nth-child(2) {
+    margin: 2px 0 6px;
+  }
+  .changes td:nth-child(3) {
+    color: var(--muted-foreground);
+    font-size: 15px;
+  }
+}
+
+/* --- Sections ----------------------------------------------------------- */
+
+h2 {
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  margin: 44px 0 12px;
+  padding-block-start: 24px;
+  border-block-start: 1px solid var(--border);
+}
+h2:first-of-type {
+  border: 0;
+  padding-block-start: 0;
+}
+h3 {
+  font-size: 16px;
+  margin: 28px 0 8px;
+}
+p,
+li {
+  font-size: 16px;
+}
+ul,
+ol {
+  padding-inline-start: 22px;
+}
+li {
+  margin: 4px 0;
+}
+strong,
+b {
+  font-weight: 600;
+}
+a {
+  color: var(--primary);
+  text-underline-offset: 2px;
+}
+
+/* A folded section. Everything he does not have to read sits inside one of
+   these, closed. That is what keeps the page to a minute. */
+details {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  padding: 0 18px;
+  margin: 16px 0;
+}
+details[open] {
+  padding-block-end: 8px;
+}
+summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 14px 0;
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-inline-start: auto;
+  border-inline-end: 1.5px solid var(--muted-foreground);
+  border-block-end: 1.5px solid var(--muted-foreground);
+  transform: rotate(45deg);
+  transition: transform 150ms ease;
+}
+details[open] summary::after {
+  transform: rotate(225deg);
+}
+summary .hint {
+  font-weight: 400;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* --- Assumptions -------------------------------------------------------- */
+
+/* Read to catch a wrong call early, so it is scannable and quiet. */
+.assumptions {
+  background: var(--surface-inset, var(--muted));
+  border-radius: 16px;
+  padding: 14px 20px;
+  margin: 0;
+}
+.assumptions li {
+  font-size: 15px;
+  margin: 6px 0;
+}
+
+/* --- Tables ------------------------------------------------------------- */
+
+.scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+th,
+td {
+  text-align: start;
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  color: var(--muted-foreground);
+  font-weight: 500;
+  font-size: 13px;
+  white-space: nowrap;
+}
+tr:last-child td {
+  border-block-end: 0;
+}
+
+/* The change table: what, where, why. One row per real change. This is the
+   section that answers "what am I actually approving". */
+.changes td:first-child {
+  font-weight: 600;
+}
+.changes code {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  word-break: break-all;
+}
+
+/* --- Risk rows ---------------------------------------------------------- */
+
+.risks {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.risks li {
+  padding: 12px 0;
+  border-block-end: 1px solid var(--border);
+  font-size: 15px;
+}
+.risks li:last-child {
+  border-block-end: 0;
+}
+.risks b {
+  display: block;
+}
+.risks span {
+  color: var(--muted-foreground);
+}
+
+/* --- Code --------------------------------------------------------------- */
+
+pre {
+  background: var(--surface-inset, var(--muted));
+  border-radius: 12px;
+  padding: 12px 16px;
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.5;
+}
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* --- Figures ------------------------------------------------------------ */
+
+figure {
+  margin: 20px 0 0;
+}
+.wf-figure {
+  margin: 24px 0 0;
+}
+.wf-figure + .wf-figure {
+  margin-block-start: 36px;
+}
+.wf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.wf-head .n {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+
+/* --- The decision ------------------------------------------------------- */
+
+/* Neutral, not a coloured ring. The weight comes from the ink and the words. */
+.decision {
+  border: 1px solid var(--foreground);
+  border-radius: 20px;
+  padding: 20px;
+  margin-block-start: 44px;
+  background: var(--card);
+}
+.decision h2 {
+  border: 0;
+  padding: 0;
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+.decision p:last-child {
+  margin-block-end: 0;
+}
+.decision ol {
+  margin-block-end: 0;
+}
+
+@media (max-width: 480px) {
+  summary .hint {
+    display: none;
+  }
+}
+
+/* Print, because a plan does get printed or saved to PDF now and then. The
+   folded sections have to be open on paper. */
+@media print {
+  details {
+    border: 0;
+    padding: 0;
+  }
+  details > *:not(summary) {
+    display: revert !important;
+  }
+  summary::after {
+    display: none;
+  }
+}
+
+</style>
+<style>
+/* /Users/ludvighedin/.claude/skills/plan/wireframe/kit.css */
+/* Wireframe kit - draws plan mockups in the project's REAL tokens.
+   Pair with a generated tokens.css (build-tokens.mjs). Every colour reads a
+   token; nothing is invented, so a mockup cannot drift from the product by
+   being prettier than it.
+
+   Class prefix `wf-` throughout, so a wireframe can sit inside a page that has
+   its own styles without collision.
+
+   GEOMETRY, as the app draws it since 2026-09-09 (Figma frame 44-7055):
+     control heights   28 / 32 / 36        (sm / default / lg)
+     control corners    8 / 10 / 12        rectangles, not pills
+     control insets    10 / 12 / 14
+     card              16px corner, --card fill, --border hairline
+     inset tile        12px corner, --surface-inset
+     popover/menu      16px corner, 8px pad, rows at 10px
+     dialog            24px corner, 24px pad, close 36px at 18/24
+     sheet             20px top corners
+     type ladder       24 / 16 / 14 / 12, floor 12
+
+   COLOUR, as the app draws it:
+     the one solid primary per screen is NEUTRAL INK (--foreground).
+     brand blue survives as an opt-in button fill, on links, on the switch,
+     and on the info badge. Nowhere else. A wireframe that is blue all over is
+     a wireframe that does not look like the product. */
+
+.wf {
+  --wf-r-ctl-sm: 8px;
+  --wf-r-ctl: 10px;
+  --wf-r-ctl-lg: 12px;
+  --wf-r-card: 16px;
+  --wf-r-tile: 12px;
+  --wf-r-overlay: 16px;
+  --wf-r-modal: 24px;
+  --wf-r-sheet: 20px;
+  --wf-h-sm: 28px;
+  --wf-h-md: 32px;
+  --wf-h-lg: 36px;
+  --wf-x-sm: 10px;
+  --wf-x-md: 12px;
+  --wf-x-lg: 14px;
+
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 14px;
+  line-height: 1.5;
+  container-type: inline-size;
+  border-radius: var(--wf-r-card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.wf *,
+.wf *::before,
+.wf *::after {
+  box-sizing: border-box;
+}
+
+/* --- Frames ------------------------------------------------------------- */
+
+.wf-frame {
+  margin: 0 auto;
+  max-width: 100%;
+}
+.wf-frame--phone {
+  width: 390px;
+}
+.wf-frame--tablet {
+  width: 768px;
+}
+/* A desktop mockup draws at a real desktop width and is scaled to fit by
+   `fit.js`. `width: 100%` would instead reflow it into a phone-shaped layout,
+   which shows a screen the product will never render. */
+.wf-frame--desktop {
+  width: 1280px;
+}
+
+/* The backdrop a frame sits on. This is what makes a white app screen read as
+   a SCREEN rather than as more page. No shadow, no glow: a quiet inset pad and
+   the frame's own hairline do the whole job. */
+.wf-stage {
+  background: var(--surface-inset, var(--muted));
+  border-radius: var(--wf-r-modal);
+  padding: 20px;
+}
+@media (max-width: 520px) {
+  .wf-stage {
+    padding: 12px;
+  }
+}
+
+/* --- Fit: every frame fits its column, always --------------------------- */
+
+/* The frame must keep its real width here, or it reflows into a phone-shaped
+   layout before the script can measure and scale it. `max-width: 100%` on
+   `.wf-frame` is right everywhere else and wrong inside a fit box. */
+.wf-fit .wf {
+  max-width: none;
+  flex: none;
+}
+
+.wf-fit {
+  /* Must take its column, not shrink-wrap the frame inside it. A shrink-wrapped
+     box measures as wide as its own content, so the fit maths sees scale 1 and
+     the frame overflows the page. */
+  width: 100%;
+  /* Hidden, not auto. A fitted frame has nothing to scroll to, and `auto` left
+     a 1-2px sub-pixel scroller under every mockup. `fit.js` turns scrolling on
+     only while a frame is opened at full size. */
+  overflow-x: hidden;
+  position: relative;
+  /* Override both on the page when the plan is not in English. */
+  --wf-zoom-in-label: "Open full size";
+  --wf-zoom-out-label: "Fit to screen";
+}
+
+/* The offer sits UNDER the frame, never over it. An overlay badge covered the
+   bottom-right corner of every mockup, which is where a primary action lives. */
+.wf-fit[data-wf-scaled="true"] {
+  cursor: zoom-in;
+  padding-block-end: 22px;
+}
+.wf-fit[data-wf-scaled="true"]::after {
+  content: var(--wf-zoom-in-label);
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.wf-fit[data-wf-zoomed="true"] {
+  cursor: zoom-out;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.wf-fit[data-wf-zoomed="true"]::after {
+  content: var(--wf-zoom-out-label);
+}
+
+/* Two frames side by side, stacking when there is not room for both.
+   `auto-fit` rather than a container query on purpose: `.wf-pair` wraps the
+   frames from OUTSIDE, so it has no `.wf` container context to query and an
+   element cannot query itself. */
+.wf-pair {
+  display: grid;
+  gap: 20px;
+  /* The min is the widest frame a pair holds (a 390px phone inside a 12px
+     stage pad), not a guessed 300px. A track narrower than its frame does not
+     shrink the frame: it lets the frame hang out of the track, where the fit
+     box clips it. Stacking is the correct answer at that width. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 414px), 1fr));
+  align-items: start;
+}
+.wf-pair > * {
+  min-width: 0;
+}
+.wf-pair .wf-stage,
+.wf-compare .wf-stage {
+  padding: 12px;
+}
+
+/* Before and after, labelled. The single most useful frame in a plan is the
+   one that shows today's screen beside the proposed one. */
+.wf-compare {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 414px), 1fr));
+  align-items: start;
+}
+.wf-compare > * {
+  min-width: 0;
+}
+.wf-side__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  margin-block-end: 8px;
+}
+
+/* --- App shell ---------------------------------------------------------- */
+
+.wf-shell {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  min-height: 420px;
+}
+.wf-shell--narrow {
+  grid-template-columns: 1fr;
+}
+.wf-shell--rail {
+  grid-template-columns: 64px 1fr;
+}
+
+.wf-sidebar {
+  background: var(--sidebar, var(--card));
+  border-inline-end: 1px solid var(--sidebar-border, var(--border));
+  padding: 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Nav rows are rows, not pills: 32px at the row corner, the selected one on a
+   --muted plate. An inverted `bg-foreground` row is the wrong affordance. */
+.wf-navrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--wf-h-md);
+  padding: 0 var(--wf-x-md);
+  border-radius: var(--wf-r-ctl);
+  color: var(--sidebar-foreground, var(--foreground));
+  font-size: 14px;
+}
+.wf-navrow[aria-current="page"],
+.wf-navrow.is-active {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* The editor rail: a 32px square at the 12px corner, with a 10px caption under
+   it. The caption is the app's one sub-12px exception and it stays here. */
+.wf-rail {
+  background: var(--sidebar, var(--card));
+  border-inline-end: 1px solid var(--sidebar-border, var(--border));
+  padding: 10px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.wf-railbtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 48px;
+}
+.wf-railbtn__box {
+  width: var(--wf-h-md);
+  height: var(--wf-h-md);
+  border-radius: var(--wf-r-ctl-lg);
+  display: grid;
+  place-items: center;
+  color: var(--control-icon, var(--muted-foreground));
+}
+.wf-railbtn.is-active .wf-railbtn__box {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.wf-railbtn__cap {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+.wf-railbtn.is-active .wf-railbtn__cap {
+  color: var(--foreground);
+}
+
+.wf-main {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Navbars are opaque. Never a translucent fill, never a blur. */
+.wf-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-block-end: 1px solid var(--border);
+  background: var(--background);
+}
+
+/* --- Type ladder (24 / 16 / 14 / 12, floor 12) -------------------------- */
+
+.wf-title {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+.wf-section {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.wf-cardtitle {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.wf-body {
+  font-size: 14px;
+  margin: 0;
+}
+.wf-meta {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin: 0;
+}
+.wf-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  display: block;
+  margin-block-end: 6px;
+}
+
+/* --- Surfaces ----------------------------------------------------------- */
+
+.wf-card {
+  background: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--wf-r-card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* The inset tile INSIDE a card. Own token per theme; alpha over a surface
+   cannot be one value in both. */
+.wf-inset {
+  background: var(--surface-inset, var(--muted));
+  border-radius: var(--wf-r-tile);
+  padding: 12px;
+}
+
+.wf-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.wf-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--wf-r-tile);
+  min-width: 0;
+}
+.wf-row + .wf-row {
+  border-block-start: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.wf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.wf-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wf-spacer {
+  flex: 1;
+}
+.wf-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* --- Controls: three tiers, rectangles, one neutral primary ------------- */
+
+.wf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--wf-h-md);
+  padding: 0 var(--wf-x-md);
+  border-radius: var(--wf-r-ctl);
+  border: 1px solid transparent;
+  /* The one solid action per screen: neutral ink, near-black in light and
+     near-white in dark. NOT the brand blue. */
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.wf-btn--sm {
+  height: var(--wf-h-sm);
+  padding: 0 var(--wf-x-sm);
+  border-radius: var(--wf-r-ctl-sm);
+}
+.wf-btn--lg {
+  height: var(--wf-h-lg);
+  padding: 0 var(--wf-x-lg);
+  border-radius: var(--wf-r-ctl-lg);
+}
+/* Brand blue, opt in. A screen that genuinely wants it asks for it. */
+.wf-btn--accent {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.wf-btn--outline {
+  background: transparent;
+  color: var(--foreground);
+  border-color: var(--control-edge, var(--border));
+}
+/* The filled quiet plate, for a row where an outline would disappear. */
+.wf-btn--secondary {
+  background: var(--control-plate, var(--secondary));
+  color: var(--foreground);
+}
+.wf-btn--ghost {
+  background: transparent;
+  color: var(--foreground);
+}
+/* The "..." trigger beside an object. Always icon-only at the sm tier. */
+.wf-btn--contextual {
+  background: transparent;
+  color: var(--muted-foreground);
+  border-color: var(--control-edge-soft, var(--border));
+}
+.wf-btn--destructive {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
+.wf-btn--link {
+  background: transparent;
+  color: var(--primary);
+  padding: 0;
+  height: auto;
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* Icon-only keeps the square and the corner of its tier. */
+.wf-btn--icon {
+  width: var(--wf-h-md);
+  padding: 0;
+}
+.wf-btn--icon.wf-btn--sm {
+  width: var(--wf-h-sm);
+}
+.wf-btn--icon.wf-btn--lg {
+  width: var(--wf-h-lg);
+}
+/* Prompt-box chrome only. Inside a composer every control is round. */
+.wf-btn--circle {
+  border-radius: 9999px;
+}
+
+/* Fields carry --input, the loudest control edge, because an empty field has
+   no other affordance. Never --control-edge here. */
+.wf-field {
+  display: flex;
+  align-items: center;
+  height: var(--wf-h-md);
+  padding: 0 var(--wf-x-md);
+  border-radius: var(--wf-r-ctl);
+  border: 1px solid var(--input);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  width: 100%;
+  min-width: 0;
+}
+.wf-field--sm {
+  height: var(--wf-h-sm);
+  padding: 0 var(--wf-x-sm);
+  border-radius: var(--wf-r-ctl-sm);
+}
+.wf-field--lg {
+  height: var(--wf-h-lg);
+  padding: 0 var(--wf-x-lg);
+  border-radius: var(--wf-r-ctl-lg);
+}
+/* Typed text is the user's word, so it is normal weight and full contrast. */
+.wf-field--filled {
+  color: var(--foreground);
+}
+/* A trigger's label is the app's word, so it is medium. */
+.wf-field--trigger {
+  font-weight: 500;
+  color: var(--foreground);
+  justify-content: space-between;
+}
+/* Textarea grows, so it pins the base tier's corner instead of its own. */
+.wf-textarea {
+  border-radius: var(--wf-r-ctl);
+  height: auto;
+  min-height: 72px;
+  padding: 8px var(--wf-x-md);
+  align-items: flex-start;
+  display: block;
+}
+
+.wf-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+  position: relative;
+  flex: none;
+}
+.wf-switch::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--primary-foreground);
+}
+/* On is the brand blue. This one IS blue in the product. */
+.wf-switch.is-on {
+  background: var(--primary);
+}
+.wf-switch.is-on::after {
+  inset-inline-start: 18px;
+}
+
+/* Tab strip. Height sits on the container, options run at full height, or the
+   strip pushes past the button beside it. */
+.wf-tabs {
+  display: inline-flex;
+  height: var(--wf-h-md);
+  padding: 2px;
+  /* One step rounder than its options, to fit the 2px gap. */
+  border-radius: var(--wf-r-ctl-lg);
+  border: 1px solid var(--control-edge, var(--border));
+  background: var(--card);
+  gap: 2px;
+  max-width: 100%;
+}
+.wf-tabs--sm {
+  height: var(--wf-h-sm);
+  border-radius: var(--wf-r-ctl);
+}
+.wf-tabs--lg {
+  height: var(--wf-h-lg);
+  border-radius: 14px;
+}
+/* A strip that switches the PAGE draws no track and no border: the only thing
+   drawn is the plate under the active tab. */
+.wf-tabs--bare {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.wf-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--wf-x-md);
+  border-radius: var(--wf-r-ctl);
+  font-size: 14px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.wf-tabs--sm .wf-tab {
+  padding: 0 var(--wf-x-sm);
+  border-radius: var(--wf-r-ctl-sm);
+}
+.wf-tabs--lg .wf-tab {
+  padding: 0 var(--wf-x-lg);
+  border-radius: var(--wf-r-ctl-lg);
+}
+.wf-tab.is-active {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* --- Prompt composer: the app's one deliberately round surface ---------- */
+
+/* Draw it only when the plan is ABOUT it. Its geometry is hand-tuned in the
+   product and the owner treats a regression there as its own task. */
+.wf-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 20px;
+  border: 1px solid var(--chat-input-border, var(--border));
+  background: var(--chat-input-bg, var(--card));
+  padding: 10px 12px;
+}
+.wf-composer__text {
+  font-size: 14px;
+  color: var(--muted-foreground);
+  min-height: 20px;
+}
+.wf-composer__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- Badges: colour never carries meaning alone, so each has a word ----- */
+
+.wf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.wf-badge--ok {
+  background: color-mix(in oklab, var(--status-ok, #16a34a) 14%, transparent);
+  color: var(--status-ok-fg, var(--status-ok, #16a34a));
+}
+.wf-badge--warn {
+  background: color-mix(in oklab, var(--status-warn, #d97706) 14%, transparent);
+  color: var(--status-warn-fg, var(--status-warn, #d97706));
+}
+.wf-badge--info {
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+.wf-badge--danger {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  color: var(--destructive-text, var(--destructive));
+}
+
+/* --- Overlays ----------------------------------------------------------- */
+
+/* Popovers, dropdowns, selects: 16px, 8px padding, hairline border, rows at
+   10px. Never a ring, which sits proud of the corner. */
+.wf-popover {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--wf-r-overlay);
+  padding: 8px;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wf-menuitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--wf-h-md);
+  padding: 0 var(--wf-x-md);
+  border-radius: var(--wf-r-ctl);
+  font-size: 14px;
+}
+.wf-menuitem.is-active {
+  background: var(--accent, var(--muted));
+}
+.wf-menuitem--destructive {
+  color: var(--destructive-text, var(--destructive));
+}
+.wf-menusep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+/* Dialogs: 24px corner, 24px padding. The close is 36px on a --muted plate,
+   centred on the title's FIRST LINE, so 18px from the top. */
+.wf-dialog {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--wf-r-modal);
+  padding: 24px;
+  max-width: 480px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.wf-dialog__close {
+  position: absolute;
+  inset-block-start: 18px;
+  inset-inline-end: 24px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--foreground);
+  display: grid;
+  place-items: center;
+}
+
+/* Docked to the bottom edge, so it spans its frame. A sheet that floats inset
+   reads as a dialog, which is the wrong affordance. */
+.wf-sheet {
+  width: 100%;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  border-start-start-radius: var(--wf-r-sheet);
+  border-start-end-radius: var(--wf-r-sheet);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.wf-sheet__grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border);
+  margin: -6px auto 4px;
+}
+
+/* Scrim, so an overlay reads as an overlay in a still image. */
+.wf-scrim {
+  background: color-mix(in oklab, var(--foreground) 45%, transparent);
+  padding: 24px;
+  display: grid;
+  place-items: center;
+  min-height: 320px;
+}
+.wf-scrim--bottom {
+  align-items: end;
+  padding: 0;
+}
+
+/* --- States: a wireframe without them is a diagram, not a screen -------- */
+
+.wf-empty,
+.wf-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  padding: 32px 24px;
+}
+.wf-error {
+  color: var(--destructive-text, var(--destructive));
+}
+
+.wf-skeleton {
+  background: var(--muted);
+  border-radius: 8px;
+  height: 12px;
+  width: 100%;
+}
+.wf-skeleton--title {
+  height: 16px;
+  width: 40%;
+}
+.wf-skeleton--block {
+  height: 72px;
+  border-radius: var(--wf-r-tile);
+}
+
+/* --- Annotation: the wireframe's own voice, never the product's --------- */
+
+/* All of it is NEUTRAL. A blue rule drawn around a mockup reads as product
+   chrome, and then the owner has to work out which blue is real. */
+.wf-note {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 10px;
+  margin: 8px 0 0;
+}
+/* Numbered callout pinned to a spot, referenced from the caption below. */
+.wf-pin {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+.wf-caption {
+  font-size: 13px;
+  color: var(--muted-foreground);
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+.wf-caption b,
+.wf-caption strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+/* A label chip ABOVE a frame: "Today", "Proposed", "New", "Changed". This is
+   where a change is announced, not inside the product surface. */
+.wf-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, var(--muted));
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.wf-tag--new {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  color: var(--background);
+}
+/* Marks the one region that changed. A hairline in ink, not a dashed blue
+   rope. Use it at most twice per frame, or it stops meaning anything. */
+.wf-new {
+  outline: 1px solid color-mix(in oklab, var(--foreground) 45%, transparent);
+  outline-offset: 3px;
+  border-radius: var(--wf-r-tile);
+}
+
+/* --- Placeholder media -------------------------------------------------- */
+
+.wf-img {
+  background: var(--muted);
+  border-radius: var(--wf-r-tile);
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.wf-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  background: var(--muted);
+  flex: none;
+}
+.wf-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--control-icon, var(--muted-foreground));
+  flex: none;
+}
+
+/* The one element `fit.js` scales. It creates this wrapper itself, so a fit box
+   holding a pair, a stage pad or a labelled before/after scales as one thing
+   rather than leaving everything beside the first frame at full width. */
+.wf-fit__inner {
+  display: block;
+}
+
+/* --- Interactive prototypes (2026-09-20) --------------------------------
+
+   `proto.js` turns a frame into something the owner can press. These rules are
+   the affordances that go with it: a pressable control says so, and a live
+   region says it is live rather than a picture of one.
+   ---------------------------------------------------------------------- */
+
+[data-v],
+[data-toggle] {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-v]:focus-visible,
+[data-toggle]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* A segmented strip that is actually pressable. Same geometry as the product:
+   28px tall, 8px corners, 10px inset, the active plate in --muted. */
+.wf-seg {
+  display: inline-flex;
+  height: 28px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--control-edge, var(--border));
+  max-width: 100%;
+}
+.wf-seg > * {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wf-seg > *:hover {
+  background: var(--control-plate-hover, var(--muted));
+}
+.wf-seg > .is-on {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.wf-seg--bare {
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+/* A row of label plus control, the shape every settings panel draws. The
+   control hugs the end rather than stretching, which is what stops a five
+   option menu from being three times the width of a two option strip. */
+.wf-setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  font-size: 13px;
+}
+.wf-setting > :first-child {
+  margin-inline-end: auto;
+  color: var(--foreground);
+}
+.wf-setting .wf-field,
+.wf-setting .wf-seg {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+/* A disclosure whose body is hidden until `data-toggle` flips. */
+.wf-disclose {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  padding-block: 6px;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+}
+.wf-disclose svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 140ms ease;
+}
+.wf-disclose.is-on svg {
+  transform: rotate(90deg);
+}
+
+/* Says, once, that this frame is not a picture. Put it beside the figure
+   heading, never inside the product surface. */
+.wf-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+}
+.wf-live::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--status-ok, currentColor);
+}
+
+/* `proto.js` hides a conditional region with the `hidden` attribute, and the
+   UA rule for it is only `display: none` at the lowest specificity. Any class
+   that sets `display` beats it, which silently leaves every conditional row on
+   screen. This is the one `!important` in the kit and it earns its keep. */
+[hidden] {
+  display: none !important;
+}
+
+/* --- Usage meter: fills with the primary colour (app-proto rule) -------- */
+.wf-meter {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.wf-meter > span {
+  display: block;
+  height: 100%;
+  width: var(--wf-meter, 40%);
+  background: var(--primary);
+  border-radius: inherit;
+}
+
+/* --- Phone keyboard: system-keyboard geometry for keyboard extensions --- */
+.wf-keyboard {
+  background: var(--muted);
+  padding: 8px 4px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wf-keyrow {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+}
+.wf-key {
+  flex: 1;
+  max-width: 34px;
+  height: 42px;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+}
+.wf-key--wide { max-width: none; flex: 2; font-size: 14px; }
+.wf-key--space { max-width: none; flex: 5; font-size: 14px; }
+.wf-key--mic {
+  max-width: none;
+  flex: 2;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 14px;
+}
+.wf-keybar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  min-height: 36px;
+}
+
+</style>
+
+<main>
+
+  <p class="eyebrow">
+    <span class="chip chip--ink">P1</span>
+    <span class="chip">About a week</span>
+    <span class="chip">About 150 kr/year fixed</span>
+    <span>8 December 2026</span>
+  </p>
+
+  <h1>Hum stays free. Pro means no API key.</h1>
+  <p class="lede">Anyone can keep using Hum with a model on their Mac or their own
+    key. People who pay sign in and dictate, with nothing to set up.</p>
+
+  <div class="tldr">
+    <dl>
+      <dt>What</dt>
+      <dd>An optional Hum account. Pro adds Hum Cloud: cloud dictation with no key. Mac only in this version.</dd>
+      <dt>Why now</dt>
+      <dd>Getting an API key is where normal people give up. Wispr Flow charges $12 to $15 a month for exactly this.</dd>
+      <dt>Effort</dt>
+      <dd>About a week of agent work, including the site. Then your one-time setup below before the first payment.</dd>
+      <dt>The ask</dt>
+      <dd>Price, domain, what goes in version one, and the new site wording.</dd>
+    </dl>
+  </div>
+
+  <h2>Before anyone can pay</h2>
+  <p>Only you can do these, once:</p>
+  <ul class="assumptions">
+    <li><b>Polar approval:</b> your identity, bank details and a support email.</li>
+    <li><b>A sole trader or company</b> for the income. Polar handles VAT, not income tax.</li>
+    <li><b>A domain</b>, about 150 kr a year. Real sign-in needs one.</li>
+    <li><b>The overdue Vercel bill</b> blocks the site, and the sign-in page lives there.</li>
+  </ul>
+
+  <h2>What I assumed</h2>
+  <ul class="assumptions">
+    <li><b>With Hum Cloud, audio leaves the Mac.</b> It goes to OpenAI to be transcribed, and OpenAI may keep it up to 30 days for safety checks. Hum keeps nothing. The site and the app will say this plainly. Free modes keep today's promise.</li>
+    <li>Your own key and local models become free forever. No lifetime price, because hosting costs money every month.</li>
+    <li>No account for free use. Nothing asks you to sign in; it starts when you pick Hum Cloud or press Sign in.</li>
+    <li>Pro includes 15 hours a month. When it runs out, Hum says so once and uses your Mac's model until the next billing date.</li>
+    <li>Trial: 14 days or 90 minutes, whichever comes first. No card. One per account and per Mac.</li>
+    <li>Cancelling keeps Pro until the paid period ends. A failed payment gets 7 days to fix.</li>
+    <li>Sign in with Apple, Google or an email code. No passwords.</li>
+  </ul>
+
+  <h2>What changes</h2>
+  <div class="scroll">
+    <table class="changes">
+      <thead>
+        <tr><th>What</th><th>Where</th><th>Why</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Account section</td><td>Settings</td><td>Sign in, plan, hours used, manage, sign out.</td></tr>
+        <tr><td>Hum Cloud</td><td>AI Models, Cloud list</td><td>First choice in the list. No key field.</td></tr>
+        <tr><td>Upgrade sheet</td><td>When picking Hum Cloud</td><td>The only place Hum asks for money.</td></tr>
+        <tr><td>"No key?" path</td><td>Onboarding</td><td>New users can start a trial instead of finding a key.</td></tr>
+        <tr><td>Sign-in and billing page</td><td>The website</td><td>Sign in, manage subscription, delete account.</td></tr>
+        <tr><td>Honest wording</td><td>The website</td><td>"Every feature is free" and "stays on your Mac" get the Hum Cloud exception.</td></tr>
+        <tr><td>Old license screens</td><td>Removed</td><td>Replaced by the account.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>What it looks like</h2>
+
+  <div class="wf-figure">
+    <p class="wf-head"><span class="n">1</span> Settings, Account, Pro active</p>
+    <div class="wf-fit">
+      <div class="wf-stage">
+        <figure class="wf wf-frame wf-frame--desktop">
+          <div class="wf-shell">
+            <div class="wf-sidebar">
+              <span class="wf-navrow">Dashboard</span>
+              <span class="wf-navrow">Transcribe Audio</span>
+              <span class="wf-navrow">History</span>
+              <span class="wf-navrow">Statistics</span>
+              <span class="wf-navrow">AI Models</span>
+              <span class="wf-navrow is-active">Settings</span>
+            </div>
+            <div class="wf-main">
+              <h1 class="wf-title">Settings</h1>
+              <div class="wf-new">
+                <span class="wf-label">ACCOUNT</span>
+                <div class="wf-card">
+                  <div class="wf-row">
+                    <span class="wf-avatar"></span>
+                    <div class="wf-stack">
+                      <p class="wf-cardtitle">ludvig@ludvighedin.com</p>
+                      <p class="wf-meta">Signed in with Apple</p>
+                    </div>
+                    <span class="wf-spacer"></span>
+                    <span class="wf-badge wf-badge--info">Pro</span>
+                  </div>
+                  <div class="wf-row">
+                    <div class="wf-stack">
+                      <p class="wf-body">Hum Cloud this period</p>
+                      <div class="wf-meter" style="--wf-meter: 41%"><span></span></div>
+                      <p class="wf-meta">6 h 12 min of 15 h. Resets 3 January.</p>
+                    </div>
+                  </div>
+                  <div class="wf-row">
+                    <p class="wf-body">$8 a month. Renews 3 January.</p>
+                    <span class="wf-spacer"></span>
+                    <button class="wf-btn wf-btn--secondary wf-btn--sm">Manage</button>
+                    <button class="wf-btn wf-btn--ghost wf-btn--sm">Sign out</button>
+                  </div>
+                </div>
+              </div>
+              <span class="wf-label">SHORTCUTS</span>
+              <div class="wf-card">
+                <div class="wf-row"><p class="wf-body">Dictate</p><span class="wf-spacer"></span><span class="wf-meta">fn</span></div>
+              </div>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </div>
+    <p class="wf-caption"><b>One new section</b> at the top of Settings. Manage
+      opens the billing page in the browser. Everything below is today's Settings.</p>
+  </div>
+
+  <div class="wf-figure">
+    <p class="wf-head"><span class="n">2</span> The same section, signed out and on trial</p>
+    <div class="wf-fit">
+      <div class="wf-pair">
+        <div class="wf-stage">
+          <figure class="wf wf-frame wf-frame--phone">
+            <div class="wf-main">
+              <span class="wf-label">ACCOUNT</span>
+              <div class="wf-card">
+                <p class="wf-cardtitle">Use Hum without an API key</p>
+                <p class="wf-meta">Sign in to try Hum Cloud free. Hum keeps working without an account.</p>
+                <div class="wf-inline">
+                  <button class="wf-btn wf-btn--sm">Sign in</button>
+                </div>
+              </div>
+            </div>
+          </figure>
+        </div>
+        <div class="wf-stage">
+          <figure class="wf wf-frame wf-frame--phone">
+            <div class="wf-main">
+              <span class="wf-label">ACCOUNT</span>
+              <div class="wf-card">
+                <div class="wf-row">
+                  <div class="wf-stack">
+                    <p class="wf-cardtitle">ludvig@ludvighedin.com</p>
+                    <p class="wf-meta">Pro trial, 9 days left</p>
+                  </div>
+                  <span class="wf-spacer"></span>
+                  <span class="wf-badge">Trial</span>
+                </div>
+                <div class="wf-row">
+                  <div class="wf-stack">
+                    <div class="wf-meter" style="--wf-meter: 53%"><span></span></div>
+                    <p class="wf-meta">48 of 90 trial minutes used</p>
+                  </div>
+                </div>
+                <div class="wf-inline">
+                  <button class="wf-btn wf-btn--sm">Get Pro</button>
+                  <button class="wf-btn wf-btn--ghost wf-btn--sm">Sign out</button>
+                </div>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </div>
+    </div>
+    <p class="wf-caption">If sign-in is closed or fails, the section stays as on
+      the left and a line under the button says what happened.</p>
+  </div>
+
+  <div class="wf-figure">
+    <p class="wf-head"><span class="n">3</span> AI Models, Speech to text, Cloud</p>
+    <div class="wf-fit">
+      <div class="wf-stage">
+        <figure class="wf wf-frame wf-frame--tablet">
+          <div class="wf-main">
+            <h1 class="wf-title">AI Models</h1>
+            <div class="wf-row">
+              <div class="wf-stack">
+                <p class="wf-cardtitle">Speech to text</p>
+                <p class="wf-meta">Sent to the cloud model you pick.</p>
+              </div>
+              <span class="wf-spacer"></span>
+              <div class="wf-tabs wf-tabs--sm">
+                <span class="wf-tab">On this Mac</span>
+                <span class="wf-tab">Automatic</span>
+                <span class="wf-tab is-active">Cloud</span>
+              </div>
+            </div>
+            <div class="wf-card">
+              <div class="wf-row wf-new">
+                <div class="wf-stack">
+                  <p class="wf-cardtitle">Hum Cloud</p>
+                  <p class="wf-meta">No key needed. Audio goes to OpenAI to be transcribed. Hum keeps nothing.</p>
+                </div>
+                <span class="wf-spacer"></span>
+                <span class="wf-badge wf-badge--info">Pro</span>
+              </div>
+              <div class="wf-row"><p class="wf-cardtitle">OpenAI</p><span class="wf-spacer"></span><button class="wf-btn wf-btn--secondary wf-btn--sm">Add key</button></div>
+              <div class="wf-row"><p class="wf-cardtitle">Gemini</p><span class="wf-spacer"></span><button class="wf-btn wf-btn--secondary wf-btn--sm">Add key</button></div>
+              <div class="wf-row"><p class="wf-cardtitle">OpenRouter</p><span class="wf-spacer"></span><span class="wf-meta">Key added</span></div>
+              <div class="wf-row"><p class="wf-cardtitle">Groq</p><span class="wf-spacer"></span><button class="wf-btn wf-btn--secondary wf-btn--sm">Add key</button></div>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </div>
+    <p class="wf-caption"><b>Hum Cloud is the only new row.</b> The modes and the
+      four key providers are today's. Automatic uses Hum Cloud when your Mac is
+      busy, like it does with a key.</p>
+  </div>
+
+  <div class="wf-figure">
+    <p class="wf-head"><span class="n">4</span> Upgrade sheet</p>
+    <div class="wf-fit">
+      <div class="wf-stage">
+        <figure class="wf wf-frame wf-frame--tablet">
+          <div class="wf-scrim">
+            <div class="wf-dialog">
+              <span class="wf-dialog__close">x</span>
+              <h1 class="wf-section">Dictate without an API key</h1>
+              <div class="wf-stack">
+                <p class="wf-body">Hum Cloud works the moment you sign in</p>
+                <p class="wf-body">15 hours a month, more than most people talk</p>
+              </div>
+              <div class="wf-tabs wf-tabs--sm">
+                <span class="wf-tab">$8 a month</span>
+                <span class="wf-tab is-active">$72 a year</span>
+              </div>
+              <button class="wf-btn">Try free for 14 days</button>
+              <p class="wf-meta">No card for the trial. Cancel anytime.</p>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </div>
+    <p class="wf-caption">Appears each time a free user picks Hum Cloud, never by
+      itself. Closing it leaves the previous choice selected.</p>
+  </div>
+
+  <div class="wf-figure">
+    <p class="wf-head"><span class="n">5</span> When something is wrong</p>
+    <div class="wf-fit">
+      <div class="wf-pair">
+        <div class="wf-stage">
+          <figure class="wf wf-frame wf-frame--phone">
+            <div class="wf-main">
+              <span class="wf-label">ACCOUNT</span>
+              <div class="wf-card">
+                <div class="wf-row">
+                  <p class="wf-cardtitle">15 hours used</p>
+                  <span class="wf-spacer"></span>
+                  <span class="wf-badge wf-badge--warn">Using this Mac</span>
+                </div>
+                <p class="wf-meta">Hum Cloud is back on 3 January. Until then Hum uses your Mac's model.</p>
+              </div>
+              <div class="wf-card">
+                <div class="wf-row">
+                  <p class="wf-cardtitle">Trial over</p>
+                  <span class="wf-spacer"></span>
+                  <button class="wf-btn wf-btn--sm">Get Pro</button>
+                </div>
+                <p class="wf-meta">Hum now uses your Mac's model. Your history is untouched.</p>
+              </div>
+            </div>
+          </figure>
+        </div>
+        <div class="wf-stage">
+          <figure class="wf wf-frame wf-frame--phone">
+            <div class="wf-main">
+              <span class="wf-label">ACCOUNT</span>
+              <div class="wf-card">
+                <div class="wf-row">
+                  <p class="wf-cardtitle">Payment didn't go through</p>
+                  <span class="wf-spacer"></span>
+                  <button class="wf-btn wf-btn--sm">Fix payment</button>
+                </div>
+                <p class="wf-meta">Pro keeps working until 10 January.</p>
+              </div>
+              <div class="wf-card">
+                <div class="wf-row">
+                  <p class="wf-cardtitle">Can't reach Hum Cloud</p>
+                  <span class="wf-spacer"></span>
+                  <button class="wf-btn wf-btn--secondary wf-btn--sm">Try again</button>
+                </div>
+                <p class="wf-meta">Your last dictation used your Mac's model instead. Nothing was lost.</p>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </div>
+    </div>
+    <p class="wf-caption">Each problem shows once in the recorder and stays in
+      Account until it is solved. If a payment stays unpaid, "Pro ended" looks
+      like "Trial over". Dictation never stops.</p>
+  </div>
+
+  <h2>What it costs</h2>
+  <ul class="risks">
+    <li><b>AI per Pro user:</b> <span>about $0.32 an hour of talking. Typical user $1.60 a month, at the 15 hour cap $4.80.</span></li>
+    <li><b>Polar fee:</b> <span>about $0.90 on each $8 payment.</span></li>
+    <li><b>Left over:</b> <span>about $5.50 a month from a typical user, $2.30 from someone at the cap.</span></li>
+    <li><b>Fixed:</b> <span>a domain, about 150 kr a year. Sign-in and database are free at our size.</span></li>
+    <li><b>Upfront:</b> <span>about $20 of AI credit, topped up automatically with a ceiling.</span></li>
+  </ul>
+
+  <h2>What could go wrong</h2>
+  <ul class="risks">
+    <li><b>People feel misled about privacy.</b> <span>The new wording ships the same day as Hum Cloud.</span></li>
+    <li><b>Hum Cloud feels slower than a key.</b> <span>Measured before release. Target under 0.3 seconds extra.</span></li>
+    <li><b>Hum Cloud is down.</b> <span>Hum uses the Mac's model and keeps the recording, like today.</span></li>
+    <li><b>Free trials get abused.</b> <span>Limited per account and per Mac, with a monthly trial budget.</span></li>
+  </ul>
+
+  <details>
+    <summary>How it is built <span class="hint">the detail is in the markdown plan</span></summary>
+    <ol>
+      <li>Backend in the EU with sign-in, payments and a relay that holds our AI key, so no key sits on anyone's Mac.</li>
+      <li>Mac: Account section, Hum Cloud in the Cloud list, upgrade sheet, fallback.</li>
+      <li>Website: sign-in page, billing, new wording and prices.</li>
+      <li>Normal signed release, installed on both Macs.</li>
+    </ol>
+  </details>
+
+  <h2>Later, as separate plans</h2>
+  <ul>
+    <li><b>Sync between Macs</b> (a few days): dictionary and settings, never keys. History only if you turn it on.</li>
+    <li><b>iPhone keyboard:</b> Apple doesn't let keyboards use the mic, and the workaround needs a one-day test on a real iPhone first. Apple also requires selling Pro inside the iPhone app and takes 15%.</li>
+  </ul>
+
+  <div class="decision">
+    <h2>The decision</h2>
+    <p>Four quick choices in the chat: price, domain, version one scope, site
+      wording. Then I build it and come back with it working on your Mac.</p>
+  </div>
+
+</main>
+
+<script>
+/* /Users/ludvighedin/.claude/skills/plan/wireframe/fit.js */
+// Fit every wireframe into its column, and let a tap open one at full size.
+//
+// A 1280px desktop mockup inside a 390px screen is either a horizontal scroller
+// you have to pan blind, or a shrunk image you cannot read. This gives both:
+// scaled to fit by default, tap to switch to 1:1 with a scroller, tap again to
+// go back.
+//
+// Paste inline, at the end of the page. Artifacts allow inline scripts; the CSP
+// only blocks external hosts, so this needs no network and no library.
+//
+// Markup:  <div class="wf-fit"><figure class="wf wf-frame--desktop">...</figure></div>
+//          <div class="wf-fit"><div class="wf-stage"><figure class="wf">...</figure></div></div>
+//          <div class="wf-fit"><div class="wf-pair"><figure class="wf">..</figure> x2</div></div>
+//
+// Three things it depends on, each of which broke a build of this kit:
+//
+//   `zoom`, not `transform: scale()`. Zoom reflows the layout box, so the
+//   wrapper's height follows. A transform leaves the original height behind and
+//   every wireframe gets a gap under it.
+//
+//   ONE wrapper is scaled, never the frame itself. A fit box may hold a pair, a
+//   stage pad, or a labelled before/after. Scaling only the first `.wf` left
+//   everything beside it at full width, and that frame ran off the page.
+//
+//   The measurement is taken at `width: max-content`. A block child is already
+//   clamped to the box, so measuring it reports "fits" for content that is in
+//   fact clipped.
+
+(function () {
+  var INNER = "wf-fit__inner";
+
+  // One wrapper per fit box, created once, so zoom has a single target.
+  function inner(box) {
+    var el = box.firstElementChild;
+    if (el && el.classList.contains(INNER)) return el;
+    el = document.createElement("div");
+    el.className = INNER;
+    while (box.firstChild) el.appendChild(box.firstChild);
+    box.appendChild(el);
+    return el;
+  }
+
+  // The widest point of the box's content, measured from the frames themselves.
+  // `scrollWidth` alone under-reports a grid whose item hangs out of its track,
+  // which is exactly the case a fit box exists to catch.
+  function naturalWidth(el) {
+    var widest = el.scrollWidth;
+    var left = el.getBoundingClientRect().left;
+    var zoom = parseFloat(el.style.zoom) || 1;
+    el.querySelectorAll(".wf").forEach(function (frame) {
+      var r = frame.getBoundingClientRect();
+      var right = (r.right - left) / zoom;
+      // A frame may sit inside a padded stage, so give the pad back.
+      var stage = frame.parentElement;
+      if (stage && stage.classList.contains("wf-stage")) {
+        right += parseFloat(getComputedStyle(stage).paddingRight) || 0;
+      }
+      if (right > widest) widest = right;
+    });
+    return Math.ceil(widest);
+  }
+
+  function fit(box) {
+    var el = inner(box);
+    if (!el) return;
+
+    if (box.dataset.wfZoomed === "true") {
+      el.style.zoom = "";
+      el.style.width = "";
+      return;
+    }
+
+    el.style.zoom = "";
+    el.style.width = "";
+    var available = box.clientWidth;
+    var natural = naturalWidth(el);
+    if (!natural || !available) return;
+
+    if (natural <= available) {
+      box.dataset.wfScaled = "false";
+      return;
+    }
+
+    // One pixel of slack, then rounded DOWN. Browsers compute a zoomed layout
+    // box with sub-pixel rounding, and a scale that is mathematically exact
+    // still left a 1-2px scroller under every single mockup.
+    var scale = Math.floor(((available - 1) / natural) * 1000) / 1000;
+    el.style.width = natural + "px";
+    el.style.zoom = scale;
+
+    // Offer the tap only where it buys something. A phone frame on a phone
+    // lands around 0.85 and is already readable, so a badge there is noise on
+    // every mockup.
+    box.dataset.wfScaled = scale < 0.7 ? "true" : "false";
+  }
+
+  function all() {
+    document.querySelectorAll(".wf-fit").forEach(fit);
+  }
+
+  document.addEventListener("click", function (event) {
+    var box = event.target.closest && event.target.closest(".wf-fit");
+    // Only offer the toggle where it does something: a frame that already fits
+    // has nothing to zoom into.
+    if (!box || box.dataset.wfScaled !== "true") return;
+    box.dataset.wfZoomed = box.dataset.wfZoomed === "true" ? "false" : "true";
+    fit(box);
+  });
+
+  // Fonts land after first paint and change the natural width, so measure again.
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(all);
+  addEventListener("resize", all);
+  addEventListener("DOMContentLoaded", all);
+  all();
+})();
+
+</script>
