@@ -17,7 +17,7 @@ nonisolated enum HumBackend {
 
     /// The sign-in page on the Hum site (`/account/connect`).
     static let productionAccountSite = URL(string: "https://hum.invalid")!
-    static let developmentAccountSite = URL(string: "https://dev.hum.invalid")!
+    static let developmentAccountSite = URL(string: "http://localhost:8767")!
 
     /// Debug builds may point at another dev deployment without a rebuild
     /// (`defaults write com.ludvighedin.speaktype.dev humDevAPIBase https://…`), never at prod.
