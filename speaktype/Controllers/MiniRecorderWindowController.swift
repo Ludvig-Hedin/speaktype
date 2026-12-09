@@ -26,7 +26,7 @@ class MiniRecorderWindowController: NSObject {
         if meeting.active { meeting.stop(transcribe: true); return }
         guard !AudioRecordingService.shared.isMicBusy else { return }
         if panel?.isVisible == true {
-            NotificationCenter.default.post(name: .meetingReplaceMessage, object: nil)
+            NotificationCenter.default.post(name: .meetingReplaceMessage, object: details)
             guard meeting.active else { return }
         } else {
             meeting.start(details: details)

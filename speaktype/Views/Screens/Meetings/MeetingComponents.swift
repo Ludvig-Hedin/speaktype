@@ -5,12 +5,19 @@ import SwiftUI
 // MARK: - Actions
 
 enum MeetingActions {
-    /// Opens the call link (if any) and starts recording through the meeting pill, the same
-    /// route as the meeting shortcut.
-    static func joinAndRecord(_ meeting: UpcomingMeeting) {
-        if let link = meeting.link { NSWorkspace.shared.open(link) }
-        guard !MeetingRecorder.shared.active else { return }
+    /// Starts recording through the meeting pill (the same route as the meeting shortcut), then
+    /// opens the call link. Returns a short notice instead when recording can't start; the
+    /// link is then not opened, so the call never starts unrecorded by surprise.
+    @discardableResult
+    static func joinAndRecord(_ meeting: UpcomingMeeting) -> String? {
+        let recorder = MeetingRecorder.shared
+        if recorder.active { return "A meeting is already recording." }
+        if AudioRecordingService.shared.isMicBusy { return "Stop dictation to record this meeting." }
+        // Delivered synchronously: the recorder is active right after if it started.
         NotificationCenter.default.post(name: .meetingToggleRequested, object: meeting.details)
+        guard recorder.active else { return "Hum is still finishing a dictation. Try again in a moment." }
+        if let link = meeting.link { NSWorkspace.shared.open(link) }
+        return nil
     }
 
     static func copy(_ text: String) {
@@ -28,11 +35,10 @@ enum MeetingActions {
 // MARK: - Formatting
 
 enum MeetingFormat {
-    static func time(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
-    }
+    /// The one time format on Meetings: History's (the Mac's own 12 or 24 hour setting).
+    static func time(_ date: Date) -> String { MeetingStore.timeLabel(date) }
 
-    /// "Today", "Tomorrow", "Yesterday", or "Monday 7 December".
+    /// "Today", "Tomorrow", "Yesterday", or the date in the Mac's long format.
     static func dayLabel(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return "Today" }
         if let next = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: next) {
@@ -42,7 +48,13 @@ enum MeetingFormat {
            calendar.isDate(date, inSameDayAs: previous) {
             return "Yesterday"
         }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return MeetingStore.dateLabel(date)
+    }
+
+    /// Names when there are one or two people, otherwise "N people". Same on every row.
+    static func people(_ attendees: [String]?) -> String? {
+        guard let attendees, !attendees.isEmpty else { return nil }
+        return attendees.count <= 2 ? attendees.joined(separator: ", ") : "\(attendees.count) people"
     }
 
     /// "in 25 min", "in 2 h", "now". Nil when it starts tomorrow or later.
@@ -53,10 +65,6 @@ enum MeetingFormat {
         guard Calendar.current.isDate(meeting.start, inSameDayAs: now) else { return nil }
         let hours = minutes / 60
         return "in \(hours) h"
-    }
-
-    static func people(_ count: Int) -> String {
-        count == 1 ? "1 person" : "\(count) people"
     }
 
     /// Groups items by calendar day: one group per day (unique ids), in first-seen order.
@@ -185,8 +193,10 @@ extension MeetingsNotice where Actions == EmptyView {
 
 // MARK: - Rows
 
-/// Start and end time stacked, like History's date column.
+/// Start and end time stacked, as wide as History's date column so titles line up with
+/// History's text. 12-hour times ("11:30 AM") shrink to fit.
 private struct TimeColumn: View {
+    static let width: CGFloat = 40
     let start: String
     let end: String?
 
@@ -203,7 +213,9 @@ private struct TimeColumn: View {
                     .foregroundStyle(Color.textMuted)
             }
         }
-        .frame(width: 52, alignment: .leading)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .frame(width: Self.width, alignment: .leading)
     }
 }
 
@@ -213,11 +225,13 @@ struct UpcomingMeetingRow: View {
     var isNext = false
     var now: Date = .now
     @ObservedObject private var recorder = MeetingRecorder.shared
+    @State private var notice: String?
+    @State private var noticeClear: Task<Void, Never>?
 
     private var meta: String {
         var parts: [String] = []
         if let app = meeting.app { parts.append(app.name) }
-        if !meeting.attendees.isEmpty { parts.append(MeetingFormat.people(meeting.attendees.count + 1)) }
+        if let people = MeetingFormat.people(meeting.attendees) { parts.append(people) }
         if let startsIn = MeetingFormat.startsIn(meeting, now: now) { parts.append(startsIn) }
         return parts.joined(separator: "  ·  ")
     }
@@ -230,7 +244,13 @@ struct UpcomingMeetingRow: View {
                     .font(Typography.bodyMedium)
                     .foregroundStyle(Color.textPrimary)
                     .lineLimit(1)
-                if !meta.isEmpty {
+                if let notice {
+                    // Why recording did not start, in place of the details for a moment.
+                    Text(notice)
+                        .font(Typography.caption)
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                } else if !meta.isEmpty {
                     Text(meta)
                         .font(Typography.cardMeta)
                         .monospacedDigit()
@@ -255,15 +275,26 @@ struct UpcomingMeetingRow: View {
         }
         // Hum's button styles don't dim themselves, so a disabled one is dimmed here.
         if isNext {
-            Button { MeetingActions.joinAndRecord(meeting) } label: { label }
+            Button(action: join) { label }
                 .buttonStyle(.stAction)
                 .disabled(recorder.active)
                 .opacity(recorder.active ? 0.4 : 1)
         } else {
-            Button { MeetingActions.joinAndRecord(meeting) } label: { label }
+            Button(action: join) { label }
                 .buttonStyle(.stSecondary)
                 .disabled(recorder.active)
                 .opacity(recorder.active ? 0.4 : 1)
+        }
+    }
+
+    private func join() {
+        guard let message = MeetingActions.joinAndRecord(meeting) else { return }
+        notice = message
+        noticeClear?.cancel()
+        noticeClear = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            notice = nil
         }
     }
 }
@@ -284,7 +315,7 @@ struct RecordingNowRow: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Circle().fill(Color.accentError).frame(width: 6, height: 6)
-                        Text(recorder.started == nil ? "Starting…" : "Recording now  ·  \(elapsed(at: context.date))")
+                        Text(recorder.started == nil ? "Starting…" : "Recording  ·  \(elapsed(at: context.date))")
                             .font(Typography.cardMeta)
                             .monospacedDigit()
                             .foregroundStyle(Color.textMuted)
@@ -324,9 +355,7 @@ struct PastMeetingRow: View {
 
     private var meta: String {
         var parts = [item.duration > 0 ? MeetingStore.durationLabel(item.duration) : "Saving"]
-        if let people = item.attendees, !people.isEmpty {
-            parts.append(people.count <= 2 ? people.joined(separator: ", ") : MeetingFormat.people(people.count + 1))
-        }
+        if let people = MeetingFormat.people(item.attendees) { parts.append(people) }
         if let folder = item.folder, !folder.isEmpty { parts.append(folder) }
         return parts.joined(separator: "  ·  ")
     }
@@ -367,7 +396,7 @@ struct PastMeetingRow: View {
     }
 }
 
-/// "Transcribing…", "Waiting to retry", "Transcript failed" or "Partial transcript".
+/// "Transcribing…", "Waiting to retry", "Transcription failed" or "Partial transcript".
 struct MeetingStatusLabel: View {
     let item: HistoryItem
     let isProcessing: Bool
@@ -387,7 +416,7 @@ struct MeetingStatusLabel: View {
         } else if item.isFailed {
             HStack(spacing: 5) {
                 Circle().fill(Color.accentError).frame(width: 5, height: 5)
-                Text("Transcript failed")
+                Text("Transcription failed")
             }
             .font(Typography.labelSmall)
             .foregroundStyle(Color.accentError)

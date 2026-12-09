@@ -227,12 +227,13 @@ struct MiniRecorderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .recordingEscapeRequested)) { _ in
             handleEscape()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .meetingReplaceMessage)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .meetingReplaceMessage)) { event in
             guard isShowingMessage, !awaitingPasteResult || showsPasted else { return }
             contentGeneration += 1
             frozenState = nil
             clearMessage()
-            meeting.start()
+            // Meetings page "Join and record" sends the calendar event's details along.
+            meeting.start(details: event.object as? MeetingDetails)
         }
         .onReceive(NotificationCenter.default.publisher(for: .meetingFinished)) { event in
             if let message = event.object as? String { showStartError(message) } else { onCancel?() }
