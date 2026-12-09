@@ -1,5 +1,5 @@
 ---
-stage: brainstorm
+stage: accepted
 priority: P1
 owner:
 created: 2026-12-09
@@ -25,6 +25,8 @@ keeps everything Wispr does not have.
 - 2026-12-09: A notetaker on the Mac and in the cloud. The cloud notetaker (a bot
   that joins calls) is part of Hum Pro.
 - 2026-12-09: The meetings app's engine may be folded in, without its branding.
+- 2026-12-10: One cloud bot hour uses two of Pro's 15 hours (up to 7.5 bot hours a month).
+- 2026-12-10: Cloud recordings are kept 90 days; transcripts and summaries until the user deletes them.
 
 ## 1. Summary
 
@@ -33,7 +35,7 @@ keeps everything Wispr does not have.
 | What | A Meetings page for the meetings Hum already records, Dictionary and Snippets pages, a writing style per app with undo, better History and Statistics, and a cloud bot for Hum Pro. |
 | Why now | Hum dictation is stable (v1.0.50). Hum already records meetings, but they sit as plain rows in History with no calendar, notes or summary. Dictionary, snippets and per-app style are Wispr's most visible pages, and Hum has only a 30-word box. |
 | Effort | Phase 1 (Mac, 6 slices): about 2 weeks of agent work, one release per slice. Phase 2 (cloud bot): about 2 weeks after Hum Pro accounts ship, plus outside waits: Google calendar approval (days to weeks) and a data agreement with Recall. |
-| The ask | How cloud meeting hours count against Pro, and how long cloud recordings are kept. |
+| The ask | Answered 2026-12-10: a bot hour uses two Pro hours; recordings kept 90 days. |
 
 ## 2. Keep (Hum has, Wispr does not)
 
@@ -46,11 +48,9 @@ dashboard, AI Models page, no account needed.
 ## 3. What I assumed (riskiest first)
 
 1. **Cloud meeting hours are expensive.** A bot hour costs $0.65 to $0.76; a Hum
-   Cloud dictation hour $0.32. Proposal: one bot hour uses two of Pro's 15 hours.
-   See section 6; this is the first question.
-2. **Cloud recordings are kept 7 days, transcripts and summaries until deleted.**
-   Recall storage is free for 7 days, then $0.05 per hour per month, which would
-   eat the margin within months. Second question.
+   Cloud dictation hour $0.32. Decided: one bot hour uses two of Pro's 15 hours.
+2. **Cloud recordings are kept 90 days (decided), transcripts and summaries until
+   deleted.** Recall storage is free for 7 days, then $0.05 per hour per month.
 3. **The Mac notetaker stays free** and uses the same engine as dictation. On Hum
    Cloud, one meeting hour uses one Pro hour (the mixed track, transcribed once).
 4. **Mac transcripts have no speaker names in phase 1.** The mic picks up the
@@ -123,8 +123,7 @@ Phase 1: **nothing new**. Mac meetings on Hum Cloud count one for one against
 Pro's 15 hours ($0.32 an hour); summaries cost under a cent each.
 
 Phase 2, per Pro user per month. Bot hour: Recall $0.50 recording plus $0.15
-transcription, or $0.26 if Swedish needs Deepgram, so $0.65 to $0.76. Recordings
-deleted after 7 days cost nothing to store. Polar fee $0.90 on monthly ($8),
+transcription, or $0.26 if Swedish needs Deepgram, so $0.65 to $0.76. Storage is free for 7 days, then $0.05 per hour per month. Polar fee $0.90 on monthly ($8),
 about $0.34 on yearly ($6 a month).
 
 | Rule | Max bot hours | Bot cost | Left, monthly | Left, yearly |
@@ -134,8 +133,10 @@ about $0.34 on yearly ($6 a month).
 | 1 bot hour = 3 Pro hours | 5 | $3.25 to $3.80 | $3.30 to $3.85 | $1.86 to $2.41 |
 
 Worst case means a user who fills every hour with meetings; most will not.
-Keeping recordings 180 days like the meetings app adds up to about $2.25 a month
-for a heavy user.
+Decided rule: two Pro hours per bot hour. Decided retention: 90 days. At 7.5 bot
+hours a month that keeps about 21 hours stored past the free week, about $1.04 a
+month, so the worst case is $0.36 to $1.18 left on monthly and $0.26 to $1.08
+lost on yearly. Watch real usage after launch.
 
 Fixed: Recall account for Hum (pay as you go), Hum's own Google OAuth app (free,
 needs the Hum domain already approved, a privacy policy and a demo video for
@@ -249,7 +250,7 @@ the main actor.
 - Usage: `botSeconds` on the usage record, counted from join to leave, rounded up
   to the minute, at the rate the owner picks. When hours run out, scheduled bots
   are cancelled and the user is told once.
-- Recordings deleted at Recall after 7 days (or the owner's choice); transcript
+- Recordings deleted at Recall after 90 days (owner, 2026-12-10); transcript
   and summary kept until the user deletes them. Account deletion removes
   meetings, recordings and calendar tokens.
 - Mac app: Record switch per upcoming meeting, recording player beside the named
@@ -272,10 +273,4 @@ the main actor.
 
 ## 10. Open questions
 
-1. How should cloud meeting hours count against Pro's 15 hours?
-   - **Two Pro hours per bot hour (recommended).** Up to 7.5 bot hours; break-even
-     at worst on yearly plans.
-   - Three Pro hours per bot hour: up to 5 bot hours, always profitable.
-2. How long are cloud recordings kept?
-   - **7 days, then transcript and summary only (recommended).** Free storage.
-   - 180 days like the meetings app: about $2.25 a month extra per heavy user.
+None. Both answered 2026-12-10 (see Owner decisions).
