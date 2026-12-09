@@ -3,7 +3,8 @@ import { accountConfig, isLocalAccount } from "./config.js";
 const clerkScript = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6.50.1/dist/clerk.browser.js";
 const clerkIntegrity = "sha384-FOH7cdZIV6ebgeOsyb95clnUv/7kx8Ty2jumQt6nsaavVQsCE3IAt23czf/27Ota";
 // Clerk ships its sign-in UI separately. Keep both versions from the same Clerk release.
-const clerkUiScript = "https://cdn.jsdelivr.net/npm/@clerk/ui@1.47.2/dist/ui.browser.js";
+const clerkUiVersion = "1.47.2";
+const clerkUiScript = `https://cdn.jsdelivr.net/npm/@clerk/ui@${clerkUiVersion}/dist/ui.browser.js`;
 const clerkUiIntegrity = "sha384-cF3mpw0n1T6AccVcjKsHZSPtXmfItGBA/MRLzdHha2hPSh8aOWR/T9plDm5uSFi3";
 
 export const byId = (id) => document.getElementById(id);
@@ -34,7 +35,9 @@ export async function connectClerk() {
   ]);
   const clerk = window.Clerk;
   const ClerkUI = window.__internal_ClerkUICtor;
-  if (!clerk || !ClerkUI) throw new Error("Hum sign-in could not load.");
+  if (!clerk || typeof ClerkUI !== "function" || ClerkUI.version !== clerkUiVersion) {
+    throw new Error("Hum sign-in could not load.");
+  }
   const styles = getComputedStyle(document.documentElement);
   const theme = (name) => styles.getPropertyValue(name).trim();
   await clerk.load({ ui: { ClerkUI }, appearance: {

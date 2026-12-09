@@ -185,9 +185,11 @@ describe("relay, trial and usage", () => {
     const audio = { text: "Hello Hum.", usage: { seconds: 1.234, cost: 0.0006 } };
     const text = { choices: [{ message: { content: "Hello, Hum." } }], usage: { prompt_tokens: 17, completion_tokens: 8, cost: 0.0003 } };
     const forwarded: { name: string; size: number; type: string }[] = [];
+    const forwardedJson: unknown[] = [];
     const upstream = vi.fn(async (url: string, init: RequestInit) => {
       expect(new Headers(init.headers).get("Authorization")).toBe("Bearer fixture-openrouter");
       if (url === "https://openrouter.ai/api/v1/audio/transcriptions") {
+        if (init.body instanceof Blob) forwardedJson.push(JSON.parse(await init.body.text()));
         if (init.body instanceof FormData) {
           const file = init.body.get("file");
           expect(file).toBeInstanceOf(Blob);
@@ -205,6 +207,16 @@ describe("relay, trial and usage", () => {
       provider: { options: { openai: { languages: ["sv", "en"] } } },
     }, token));
     expect(await transcribe.json()).toEqual(audio);
+    expect(forwardedJson).toEqual([{
+      model: "openai/gpt-transcribe", input_audio: { data: wav.toString("base64"), format: "wav" },
+      provider: { options: { openai: { languages: ["sv", "en"] } } },
+    }]);
+    await error(await t.fetch("/v1/transcribe", request("POST", {
+      model: "openai/gpt-transcribe", input_audio: { format: "wav", data: "not\"base64" },
+    }, token)), 400, "invalid_request");
+    await error(await t.fetch("/v1/transcribe", request("POST", {
+      model: "openai/gpt-transcribe", input_audio: { format: "wav", data: "A".repeat(12_000_000) },
+    }, token)), 413, "too_large");
     const form = new FormData();
     form.set("model", "openai/gpt-transcribe");
     form.set("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "voice.wav");

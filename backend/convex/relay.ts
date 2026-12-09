@@ -41,38 +41,61 @@ async function duration(bytes: Uint8Array, extension: string) {
   throw new HttpError("invalid_request");
 }
 
+// Convex actions get 64 MB. Measured live: a 12 MB body fits on both routes with headroom,
+// while 17.5 MB ran out of memory. The Mac app compresses audio, so 12 MB is about 50 minutes.
+export const maxTranscriptionBytes = 12_000_000;
+
+// Decode Base64 in slices into one buffer, so the audio never also exists as a binary string.
+function decodeBase64(data: string) {
+  const clean = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new HttpError("invalid_request");
+  const out = new Uint8Array(data.length / 4 * 3 - clean);
+  const slice = 1 << 20;
+  let offset = 0;
+  for (let start = 0; start < data.length; start += slice) {
+    const binary = atob(data.slice(start, start + slice));
+    for (let i = 0; i < binary.length; i++) out[offset++] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+async function jsonTranscription(text: string) {
+  const input = parseObject(text);
+  const audio = record(input.input_audio);
+  if (input.model !== transcriptionModel || typeof audio.data !== "string" || typeof audio.format !== "string") {
+    throw new HttpError("invalid_request");
+  }
+  const format = audio.format;
+  const options = input.provider === undefined ? {} : record(record(record(input.provider).options).openai);
+  const languages = safeHints(options.languages, 4, 20);
+  const keywords = safeHints(options.keywords, 30, 200);
+  const audioSeconds = await duration(decodeBase64(audio.data), format);
+  // Assemble the forwarded JSON around the validated Base64 (no quotes or escapes in it)
+  // instead of serializing the audio a second time.
+  const provider = languages || keywords ? `,"provider":${JSON.stringify({ options: { openai: { languages, keywords } } })}` : "";
+  return {
+    body: new Blob([
+      `{"model":${JSON.stringify(transcriptionModel)},"input_audio":{"data":"`, audio.data,
+      `","format":${JSON.stringify(format)}}${provider}}`,
+    ]),
+    headers: { "Content-Type": "application/json" } as Record<string, string>,
+    audioSeconds,
+  };
+}
+
 async function transcription(request: Request) {
   const type = request.headers.get("Content-Type") ?? "";
-  const bytes = await readBody(request, 18_000_000);
+  let bytes: Awaited<ReturnType<typeof readBody>> | undefined = await readBody(request, maxTranscriptionBytes);
   if (type.split(";")[0] === "application/json") {
-    const input = parseObject(new TextDecoder().decode(bytes));
-    const audio = record(input.input_audio);
-    if (input.model !== transcriptionModel || typeof audio.data !== "string" || typeof audio.format !== "string") {
-      throw new HttpError("invalid_request");
-    }
-    let decoded;
-    try {
-      decoded = Uint8Array.from(atob(audio.data), (byte) => byte.charCodeAt(0));
-    } catch {
-      throw new HttpError("invalid_request");
-    }
-    const options = input.provider === undefined ? {} : record(record(record(input.provider).options).openai);
-    const languages = safeHints(options.languages, 4, 20);
-    const keywords = safeHints(options.keywords, 30, 200);
-    return {
-      body: JSON.stringify({
-        model: transcriptionModel,
-        input_audio: { data: audio.data, format: audio.format },
-        ...(languages || keywords ? { provider: { options: { openai: { languages, keywords } } } } : {}),
-      }),
-      headers: { "Content-Type": "application/json" } as Record<string, string>,
-      audioSeconds: await duration(decoded, audio.format),
-    };
+    const text = new TextDecoder().decode(bytes);
+    bytes = undefined;
+    return jsonTranscription(text);
   }
   if (!type.startsWith("multipart/form-data;")) throw new HttpError("invalid_request");
   let form;
   try {
     form = await new Response(bytes, { headers: { "Content-Type": type } }).formData();
+    bytes = undefined;
   } catch {
     throw new HttpError("invalid_request");
   }
