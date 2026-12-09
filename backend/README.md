@@ -18,7 +18,7 @@ Install with `bun install --frozen-lockfile` from `backend/` and run `bun run ty
    }
    ```
 
-4. Serve `site/` on localhost port 8765 and provide this public config at `site/account/dev-config.json`. Git ignores the file.
+4. Serve `site/` on localhost port 8767 (Agent Mail holds 8765) and provide this public config at `site/account/dev-config.json`. Git ignores the file.
 
    ```json
    {

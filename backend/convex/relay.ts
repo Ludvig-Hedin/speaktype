@@ -173,12 +173,15 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
           "Content-Type": upstream.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store",
         } });
     } else {
-      console.warn("relay upstream", kind, upstream.status, (await upstream.text().catch(() => "")).slice(0, 300));
+      // Never log the body: provider errors can echo the user's dictation.
+      const detail = await upstream.json().catch(() => null) as { error?: { code?: unknown } } | null;
+      const code = detail?.error?.code;
+      console.warn("relay upstream", kind, upstream.status, typeof code === "number" || typeof code === "string" ? String(code).slice(0, 40) : "");
       result = { audioSeconds: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 };
       response = failure("upstream");
     }
   } catch (issue) {
-    console.warn("relay failed", kind, issue instanceof Error ? issue.message.slice(0, 300) : "unknown");
+    console.warn("relay failed", kind, issue instanceof Error ? issue.name : "unknown");
     response = failure("upstream");
   }
   await ctx.runMutation(internal.metering.settle, { id, result });

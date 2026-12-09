@@ -9,7 +9,7 @@ import { digest } from "../convex/lib/crypto";
 import { accountConfig, devConfig } from "../../site/account/config.js";
 
 const modules = import.meta.glob("../convex/**/*.ts");
-const origin = "http://localhost:8765";
+const origin = "http://localhost:8767";
 const issuer = "https://example-test.clerk.accounts.dev";
 const verifier = "x".repeat(43);
 const config = {
