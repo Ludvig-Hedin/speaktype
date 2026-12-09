@@ -52,6 +52,8 @@ struct DashboardView: View {
                 weeklyData: metrics.weeklyData
             )
 
+            NextMeetingSection(openMeetings: { selection = .meetings })
+
             VStack(alignment: .leading, spacing: 12) {
                 SectionLabel("Recent transcriptions") {
                     if !historyService.items.isEmpty {
@@ -108,6 +110,8 @@ struct DashboardView: View {
                 print("File selection error: \(error.localizedDescription)")
             }
         }
+        // Reads the calendar only when already allowed (never prompts) for "Next meeting".
+        .onAppear { CalendarService.shared.refresh() }
         // No model load on appear: opening the window must not pull ~1 GB into memory. The
         // model loads on demand when a transcription actually runs locally.
         .task(id: historyService.statsRevision) {
@@ -224,6 +228,44 @@ struct DashboardView: View {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         return CMTimeGetSeconds(duration)
+    }
+}
+
+// MARK: - Next meeting
+
+/// The next calendar meeting within 12 hours. Hidden without calendar access or a meeting.
+private struct NextMeetingSection: View {
+    let openMeetings: () -> Void
+    @ObservedObject private var calendar = CalendarService.shared
+
+    // The check sits outside the timeline: a hidden section must add no stack gap.
+    var body: some View {
+        if calendar.nextMeeting(within: 12 * 3_600) != nil {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if let next = calendar.nextMeeting(within: 12 * 3_600, now: context.date) {
+                    section(next, now: context.date)
+                }
+            }
+        }
+    }
+
+    private func section(_ next: UpcomingMeeting, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel("Next meeting") {
+                Button(action: openMeetings) {
+                    HStack(spacing: 4) {
+                        Text("Meetings")
+                        Image(systemName: "chevron.right")
+                            .font(.app(size: 9, weight: .semibold))
+                    }
+                    .font(Typography.labelMedium)
+                    .foregroundStyle(Color.textSecondary)
+                }
+                .buttonStyle(.stPlain)
+            }
+            UpcomingMeetingRow(meeting: next, isNext: true, now: now)
+                .themedCard(padding: 0)
+        }
     }
 }
 

@@ -533,6 +533,7 @@ private struct InputDeviceSection: View {
 
 private struct PermissionsSection: View {
     @ObservedObject private var permissions = PermissionService.shared
+    @ObservedObject private var calendar = CalendarService.shared
 
     var body: some View {
         SettingsSection(title: "Permissions") {
@@ -551,9 +552,19 @@ private struct PermissionsSection: View {
                     isGranted: permissions.isAccessibilityGranted,
                     action: { permissions.requestAccessibilityPermission() }
                 )
+                RowDivider()
+                SettingsPermissionItem(
+                    icon: "calendar", color: Color.textSecondary,
+                    title: "Calendar", desc: "Show upcoming meetings",
+                    isGranted: calendar.access == .allowed,
+                    action: { calendar.requestAccess() }
+                )
             }
         }
-        .onAppear { permissions.startObserving() }
+        .onAppear {
+            permissions.startObserving()
+            calendar.refresh()
+        }
         .onDisappear { permissions.stopObserving() }
     }
 }

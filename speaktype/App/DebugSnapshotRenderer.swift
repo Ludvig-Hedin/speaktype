@@ -113,8 +113,65 @@
                         dark: dark, out: out)
                 }
                 defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+
+                // 5. Meetings page, meeting page and the Dashboard's next meeting (fake data,
+                // shown in memory only; nothing is saved).
+                meetingScreens(suffix: suffix, dark: dark, out: out)
             }
             return true
+        }
+
+        // MARK: - Meetings
+
+        private static func meetingScreens(suffix: String, dark: Bool, out: URL) {
+            let fake = MeetingPreviewData(now: .now)
+            let history = HistoryService.shared
+            let calendar = CalendarService.shared
+            let store = MeetingStore.shared
+            defer {
+                MeetingsView.preview = nil
+                history.showPreviewItems([])
+                calendar.showPreview(access: .notDetermined, upcoming: [])
+                store.showPreview(folders: [], notes: [:], summaries: [:])
+                MeetingRecorder.shared.showPreviewRecording(details: nil, started: nil)
+            }
+            store.showPreview(folders: fake.folders, notes: fake.notes, summaries: fake.summaries)
+            history.showPreviewItems(fake.past, processing: [fake.processingID])
+
+            func meetings(_ name: String, _ preview: MeetingsView.Preview) {
+                MeetingsView.preview = preview
+                page(.meetings, "meetings-\(name)-\(suffix)", dark: dark, out: out)
+            }
+
+            // Calendar not allowed yet.
+            meetings("calendar-not-allowed", .init(tab: .upcoming))
+
+            // Calendar allowed.
+            calendar.showPreview(access: .allowed, upcoming: fake.upcoming)
+            meetings("upcoming", .init(tab: .upcoming))
+            page(.dashboard, "dashboard-next-meeting-\(suffix)", dark: dark, out: out)
+            MeetingRecorder.shared.showPreviewRecording(
+                details: fake.upcoming.first?.details, started: Date().addingTimeInterval(-754))
+            meetings("recording-now", .init(tab: .upcoming))
+            MeetingRecorder.shared.showPreviewRecording(details: nil, started: nil)
+            meetings("past", .init(tab: .past))
+            meetings("folders", .init(tab: .folders))
+            meetings("folder-open", .init(tab: .folders, openFolder: "Hum"))
+
+            // The meeting page, every tab and state.
+            meetings("meeting-summary", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .summary))
+            meetings("meeting-transcript", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .transcript))
+            meetings("meeting-notes", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .notes))
+            meetings("meeting-no-summary", .init(tab: .past, openMeetingID: fake.kickoffID, detailTab: .summary))
+            meetings("meeting-processing", .init(tab: .past, openMeetingID: fake.processingID, detailTab: .transcript))
+            meetings("meeting-failed", .init(tab: .past, openMeetingID: fake.failedID, detailTab: .transcript))
+
+            // Nothing on the calendar and nothing recorded yet.
+            calendar.showPreview(access: .allowed, upcoming: [])
+            history.showPreviewItems([])
+            meetings("no-upcoming", .init(tab: .upcoming))
+            meetings("no-past", .init(tab: .past))
+            page(.dashboard, "dashboard-no-meeting-\(suffix)", dark: dark, out: out)
         }
 
         private static var keyStates: some View {

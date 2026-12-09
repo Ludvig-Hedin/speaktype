@@ -188,6 +188,7 @@ private struct SidebarPromoCard: View {
 
 enum SidebarItem: String, CaseIterable, Identifiable {
     case dashboard = "Dashboard"
+    case meetings = "Meetings"
     case transcribeAudio = "Transcribe Audio"
     case history = "History"
     case statistics = "Statistics"
@@ -199,6 +200,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .dashboard: return "square.grid.2x2"
+        case .meetings: return "person.2"
         case .transcribeAudio: return "waveform"
         case .history: return "doc.text"
         case .statistics: return "chart.bar"
