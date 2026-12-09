@@ -106,7 +106,8 @@ def main():
             expect(page.get_by_role("link", name="Cancel")).to_have_attribute(
                 "href", "speaktype://connected?error=cancelled&state=state-fixture-123456")
             page.screenshot(path=output / f"connect-{width}-{theme}.png")
-            page.goto(start)
+            # The custom-protocol handoff can interrupt the document's load event.
+            page.goto(start, wait_until="commit")
             expect(page.get_by_role("link", name="Open Hum")).to_have_attribute(
                 "href", "speaktype://connected?code=" + "b" * 43 + "&state=state-fixture-123456")
             page.goto(host + "/account/connect/")
