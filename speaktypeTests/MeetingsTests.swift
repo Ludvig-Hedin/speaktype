@@ -116,6 +116,8 @@ final class MeetingsTests: XCTestCase {
         await history.waitForStartup()
         let id = UUID()
         let audio = folder.appendingPathComponent("Meeting-\(id.uuidString)/meeting.wav")
+        // A recording always has its folder; note files never create one.
+        try FileManager.default.createDirectory(at: audio.deletingLastPathComponent(), withIntermediateDirectories: true)
         _ = try await history.beginDictation(audioURL: audio, duration: 0, language: "en", processing: false,
                                              meetingID: id, meeting: details)
         history.revealStoppedMeeting(id: id)
@@ -168,7 +170,7 @@ final class MeetingsTests: XCTestCase {
 
     func testNotesAndSummaryAreFilesInTheMeetingFolder() async throws {
         let (store, id, _) = try await makeStoreWithMeeting(details: nil)
-        let loadedNotes = await store.loadNotes(id: id)
+        let loadedNotes = try await store.loadNotes(id: id)
         let loadedSummary = await store.loadSummary(id: id)
         XCTAssertEqual(loadedNotes, "")
         XCTAssertNil(loadedSummary)
@@ -179,7 +181,7 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(store.notesURL(id: id), meetingFolder.appendingPathComponent("notes.md"))
         XCTAssertEqual(try String(contentsOf: meetingFolder.appendingPathComponent("notes.md"), encoding: .utf8),
                        "Ask about pricing\nSend the deck")
-        let notesAgain = await store.loadNotes(id: id)
+        let notesAgain = try await store.loadNotes(id: id)
         let summaryAgain = await store.loadSummary(id: id)
         XCTAssertEqual(notesAgain, "Ask about pricing\nSend the deck")
         XCTAssertEqual(summaryAgain, "**Overview**\nShort.")
@@ -187,6 +189,52 @@ final class MeetingsTests: XCTestCase {
         let pieces = try FileManager.default.contentsOfDirectory(atPath: meetingFolder.path)
             .filter { $0.range(of: #"^(mic|system)(-[0-9]+)?\.caf$"#, options: .regularExpression) != nil }
         XCTAssertTrue(pieces.isEmpty)
+    }
+
+    func testLatestNotesLandLastAndDeleteRemovesTheFolderForGood() async throws {
+        let (store, id, _) = try await makeStoreWithMeeting(details: nil)
+        let meetingFolder = folder.appendingPathComponent("Meeting-\(id.uuidString)")
+        // Queued in call order on one serial queue: the last text wins.
+        store.saveNotesInBackground("first", id: id)
+        store.saveNotesInBackground("second", id: id)
+        try await store.saveNotes("third", id: id)
+        let latest = try await store.loadNotes(id: id)
+        XCTAssertEqual(latest, "third")
+
+        // A save queued before the delete lands first; the delete then removes the folder.
+        store.saveNotesInBackground("before delete", id: id)
+        await store.delete(id: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: meetingFolder.path))
+
+        // After the delete nothing can write, and nothing brings the folder back.
+        do {
+            try await store.saveNotes("too late", id: id)
+            XCTFail("Writing notes for a deleted meeting must fail")
+        } catch let error as MeetingStore.FileError {
+            XCTAssertEqual(error, .meetingGone)
+        }
+        store.saveNotesInBackground("too late", id: id)
+        store.saveNotesNow("too late", id: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: meetingFolder.path))
+    }
+
+    func testWritesNeverRecreateAMissingFolder() throws {
+        let gone = folder.appendingPathComponent("Meeting-\(UUID().uuidString)/notes.md")
+        XCTAssertThrowsError(try MeetingStore.writeText("x", to: gone))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.deletingLastPathComponent().path))
+    }
+
+    func testUnreadableNotesThrowInsteadOfReadingAsEmpty() async throws {
+        let (store, id, _) = try await makeStoreWithMeeting(details: nil)
+        let notes = store.notesURL(id: id)
+        try Data([0xFF, 0xFE, 0xFD, 0x00, 0xC3]).write(to: notes)
+        do {
+            _ = try await store.loadNotes(id: id)
+            XCTFail("Bytes that are not text must not load as empty notes")
+        } catch {}
+        XCTAssertNil(try MeetingStore.readTextFile(at: folder.appendingPathComponent("missing.md")))
+        // The file is untouched.
+        XCTAssertEqual(try Data(contentsOf: notes), Data([0xFF, 0xFE, 0xFD, 0x00, 0xC3]))
     }
 
     func testSearchMatchesTitlesPeopleAndTranscriptIgnoringAccents() {
@@ -270,9 +318,47 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(CalendarService.next(in: [ended, later, ongoing], within: 12 * 3_600, now: now)?.id, "ongoing")
         XCTAssertNil(CalendarService.next(in: [ended, later], within: 12 * 3_600, now: now))
         XCTAssertEqual(CalendarService.next(in: [ended, later], within: 14 * 3_600, now: now)?.id, "later")
+        // The meeting being recorded is not "next": the one after it is.
+        XCTAssertEqual(CalendarService.next(in: [ongoing, later], within: 14 * 3_600, now: now,
+                                            excludingEventID: "ongoing")?.id, "later")
+    }
+
+    func testPeopleReadTheSameOnEveryRow() {
+        XCTAssertNil(MeetingFormat.people(nil))
+        XCTAssertNil(MeetingFormat.people([]))
+        XCTAssertEqual(MeetingFormat.people(["Anna Sjöberg"]), "Anna Sjöberg")
+        XCTAssertEqual(MeetingFormat.people(["Anna", "Sara"]), "Anna, Sara")
+        XCTAssertEqual(MeetingFormat.people(["Anna", "Sara", "Erik"]), "3 people")
     }
 
     // MARK: - Summary with Ollama
+
+    func testOllamaContextIsSizedToTheTranscriptAndCapped() {
+        XCTAssertEqual(OllamaSummary.contextSize(for: "Short meeting."), OllamaSummary.minContext)
+        let hour = String(repeating: "word ", count: 9_000)  // about an hour of speech
+        let size = OllamaSummary.contextSize(for: hour)
+        XCTAssertGreaterThan(size, OllamaSummary.estimatedTokens(hour))
+        XCTAssertEqual(size % 1_024, 0)
+        XCTAssertLessThanOrEqual(size, OllamaSummary.maxContext)
+        let huge = String(repeating: "word ", count: 100_000)
+        XCTAssertEqual(OllamaSummary.contextSize(for: huge), OllamaSummary.maxContext)
+    }
+
+    func testLongTranscriptsAreSplitIntoPartsThatFitAndKeepEveryWord() {
+        XCTAssertEqual(OllamaSummary.parts("One line.\nTwo lines."), ["One line.\nTwo lines."])
+        let lines = (1...50).map { "Line \($0) säger något om mötet." }
+        let text = lines.joined(separator: "\n")
+        let parts = OllamaSummary.parts(text, maxBytes: 200)
+        XCTAssertGreaterThan(parts.count, 1)
+        XCTAssertTrue(parts.allSatisfy { $0.utf8.count <= 200 })
+        XCTAssertEqual(parts.joined(separator: "\n"), text)
+        // One long line without breaks still splits, on spaces or inside a long word.
+        let long = String(repeating: "ord ", count: 100) + String(repeating: "x", count: 500)
+        let split = OllamaSummary.parts(long, maxBytes: 120)
+        XCTAssertTrue(split.allSatisfy { $0.utf8.count <= 120 })
+        XCTAssertEqual(split.joined(separator: " ").replacingOccurrences(of: " ", with: ""),
+                       long.replacingOccurrences(of: " ", with: ""))
+    }
 
     func testOllamaCleanupSummarizesWithOllamaInsteadOfMissingKey() async {
         // Port 9 refuses at once: proves the request went to Ollama without a network call.

@@ -254,7 +254,7 @@ private struct NextMeetingSection: View {
             SectionLabel("Next meeting") {
                 Button(action: openMeetings) {
                     HStack(spacing: 4) {
-                        Text("Meetings")
+                        Text("View all")
                         Image(systemName: "chevron.right")
                             .font(.app(size: 9, weight: .semibold))
                     }

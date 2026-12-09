@@ -42,6 +42,16 @@
             }
             if UserDefaults.standard.bool(forKey: "uiSnapshotPillsOnly") { return true }
 
+            // Let History finish loading first, so light and dark show the same items and
+            // preview items can never be merged into saved history. The Debug app's own data
+            // only: bundle com.ludvighedin.speaktype.dev, folder SpeakType-Development.
+            let history = HistoryService.shared
+            let loadDeadline = Date().addingTimeInterval(15)
+            while !history.hasLoaded, Date() < loadDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            print("snapshot: history loaded=\(history.hasLoaded) items=\(history.items.count)")
+
             for dark in [false, true] {
                 let suffix = dark ? "dark" : "light"
 
@@ -128,9 +138,13 @@
             let history = HistoryService.shared
             let calendar = CalendarService.shared
             let store = MeetingStore.shared
+            // Put back exactly what History showed, so the next pass (dark after light) draws
+            // the other screens with the same data. Only memory changes; nothing is saved.
+            let savedItems = history.items
+            let savedProcessing = history.retryingItemIDs
             defer {
                 MeetingsView.preview = nil
-                history.showPreviewItems([])
+                history.showPreviewItems(savedItems, processing: savedProcessing)
                 calendar.showPreview(access: .notDetermined, upcoming: [])
                 store.showPreview(folders: [], notes: [:], summaries: [:])
                 MeetingRecorder.shared.showPreviewRecording(details: nil, started: nil)

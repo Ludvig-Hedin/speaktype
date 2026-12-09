@@ -43,49 +43,86 @@ struct MeetingsView: View {
                 MeetingDetailView(id: id, initialTab: detailTab) { openMeetingID = nil }
             } else {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    list(now: context.date)
+                    page(now: context.date)
                 }
             }
         }
         .onAppear { calendar.refresh() }
     }
 
-    // MARK: - List page
+    // MARK: - Page
 
-    private func list(now: Date) -> some View {
-        PageScaffold(title: "Meetings", subtitle: nextLine(now: now), spacing: 24) {
-            HStack(spacing: 12) {
-                MeetingTabs(tabs: Tab.allCases, selection: $tab) { $0.rawValue }
-                Spacer(minLength: 0)
-                MeetingsSearchField(text: $query)
-            }
+    private var folderOpen: String? { tab == .folders ? openFolder : nil }
 
-            if recorder.active, tab != .folders {
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionLabel("Now")
-                    RecordingNowRow().themedCard(padding: 0)
+    /// Same frame as PageScaffold, plus a back link above the title inside a folder.
+    private func page(now: Date) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 16) {
+                    if folderOpen != nil {
+                        BackRow(title: "Folders") { openFolder = nil }
+                    }
+                    PageHeader(title: folderOpen ?? "Meetings", subtitle: subtitle(now: now)) { EmptyView() }
+                }
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(spacing: 12) {
+                        MeetingTabs(tabs: Tab.allCases, selection: $tab) { $0.rawValue }
+                        Spacer(minLength: 0)
+                        MeetingsSearchField(text: $query)
+                    }
+
+                    if recorder.active, tab != .folders {
+                        VStack(alignment: .leading, spacing: 12) {
+                            SectionLabel("Now")
+                            RecordingNowRow().themedCard(padding: 0)
+                        }
+                    }
+
+                    switch tab {
+                    case .upcoming: upcoming(now: now)
+                    case .past: past
+                    case .folders: folders
+                    }
                 }
             }
-
-            switch tab {
-            case .upcoming: upcoming(now: now)
-            case .past: past
-            case .folders: folders
-            }
+            .frame(maxWidth: Constants.UI.contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Constants.UI.pageHorizontalPadding)
+            .padding(.top, Constants.UI.pageTopPadding)
+            .padding(.bottom, Constants.UI.pageTopPadding)
         }
     }
 
-    private func nextLine(now: Date) -> String? {
-        guard let next = calendar.nextMeeting(within: 12 * 3_600, now: now),
-              let startsIn = MeetingFormat.startsIn(next, now: now) else { return nil }
-        return "Next: \(next.title) \(startsIn)"
+    /// Always one line, so the tabs and search never move between states.
+    private func subtitle(now: Date) -> String {
+        if let folder = folderOpen {
+            let count = MeetingStore.count(in: folder, meetings: store.meetings)
+            return count == 1 ? "1 meeting" : "\(count) meetings"
+        }
+        switch calendar.access {
+        case .restricted: return "Calendar is turned off on this Mac"
+        case .notDetermined, .denied: return "Your calendar isn't connected"
+        case .allowed: break
+        }
+        guard let next = calendar.nextMeeting(within: CalendarService.lookahead, now: now) else {
+            return "No meetings in the next 7 days"
+        }
+        if let startsIn = MeetingFormat.startsIn(next, now: now) {
+            return "Next: \(next.title) \(startsIn)"
+        }
+        return "Next: \(next.title) · \(MeetingFormat.dayLabel(next.start, now: now)) \(MeetingFormat.time(next.start))"
     }
 
     // MARK: Upcoming
 
     @ViewBuilder
     private func upcoming(now: Date) -> some View {
-        if calendar.access != .allowed {
+        switch calendar.access {
+        case .restricted:
+            MeetingsNotice(
+                title: "Calendar is turned off",
+                message: "This Mac's settings don't let apps read the calendar.")
+        case .notDetermined, .denied:
             MeetingsNotice(
                 title: "See your upcoming meetings",
                 message: "Hum reads the calendars on this Mac to show meetings you can join and record."
@@ -94,9 +131,9 @@ struct MeetingsView: View {
                     .buttonStyle(.stAction)
                     .disabled(calendar.isRequesting)
             }
-        } else {
-            let meetings = filteredUpcoming
-            let next = CalendarService.next(in: calendar.upcoming, within: CalendarService.lookahead, now: now)
+        case .allowed:
+            let meetings = upcomingMeetings(now: now)
+            let next = calendar.nextMeeting(within: CalendarService.lookahead, now: now)
             if meetings.isEmpty {
                 if query.isEmpty {
                     MeetingsNotice(
@@ -117,10 +154,12 @@ struct MeetingsView: View {
         }
     }
 
-    private var filteredUpcoming: [UpcomingMeeting] {
+    /// Not yet ended, not the one being recorded (it shows under Now), matching the search.
+    private func upcomingMeetings(now: Date) -> [UpcomingMeeting] {
+        let recording = CalendarService.recordingEventID
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return calendar.upcoming }
         return calendar.upcoming.filter { meeting in
+            guard meeting.end > now, meeting.eventID != recording else { return false }
             let text = ([meeting.title] + meeting.attendees).joined(separator: " ")
             return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         }
@@ -181,7 +220,8 @@ struct MeetingsView: View {
             query.isEmpty || $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
         return VStack(alignment: .leading, spacing: 12) {
-            SectionLabel("Folders") {
+            HStack {
+                Spacer(minLength: 0)
                 Button {
                     newFolderName = ""
                     newFolderFocused = true
@@ -248,20 +288,18 @@ struct MeetingsView: View {
         newFolderName = nil
     }
 
+    @ViewBuilder
     private func folderContents(_ folder: String) -> some View {
         let inFolder = store.meetings.filter { $0.folder?.caseInsensitiveCompare(folder) == .orderedSame }
         let meetings = MeetingStore.search(inFolder, query: query)
-        return VStack(alignment: .leading, spacing: 16) {
-            BackRow(title: "Folders") { openFolder = nil }
-            if inFolder.isEmpty {
-                MeetingsNotice(
-                    title: "No meetings in \(folder)",
-                    message: "Open a meeting and use Move to folder in its menu.")
-            } else if meetings.isEmpty {
-                noMatches
-            } else {
-                pastGroups(meetings)
-            }
+        if inFolder.isEmpty {
+            MeetingsNotice(
+                title: "No meetings in this folder",
+                message: "Open a meeting and use Move to folder in its menu.")
+        } else if meetings.isEmpty {
+            noMatches
+        } else {
+            pastGroups(meetings)
         }
     }
 
