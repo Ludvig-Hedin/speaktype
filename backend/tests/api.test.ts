@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 const create = () => convexTest(schema, modules);
-type Harness = ReturnType<typeof create>;
+type Harness = ReturnType<ReturnType<typeof create>["withRequestMetadata"]>;
 
 function browser(t: Harness, subject = "clerk-fixture", email = subject + "@example.com") {
   return t.withIdentity({ subject, email, issuer, emailVerified: true, sign_in_method: "google" });
@@ -50,7 +50,7 @@ function request(method = "GET", data?: object, token?: string, headers?: Header
   return { method, headers: requestHeaders, body: data ? JSON.stringify(data) : undefined };
 }
 
-async function link(t = create(), subject?: string, email?: string) {
+async function link(t: Harness = create(), subject?: string, email?: string) {
   const web = browser(t, subject, email);
   const challenge = await digest(verifier);
   const result = await web.fetch("/web/devices/link", request("POST", { challenge }, undefined, { Origin: origin }));
@@ -63,7 +63,7 @@ function redeemBody(code: string, macHash = "a".repeat(64), proof = verifier) {
   return { code, verifier: proof, deviceName: "Test Mac", macHash };
 }
 
-async function account(t = create(), subject?: string, macHash?: string, email?: string) {
+async function account(t: Harness = create(), subject?: string, macHash?: string, email?: string) {
   const { web, code } = await link(t, subject, email);
   const result = await t.fetch("/v1/devices/redeem", request("POST", redeemBody(code, macHash)));
   expect(result.status).toBe(200);
@@ -234,7 +234,7 @@ describe("relay, trial and usage", () => {
     const periodStart = Date.now() - day;
     await paid(a, periodStart);
     await a.t.run((ctx) => ctx.db.insert("usage", {
-      userId: a.userId, periodStart, audioSeconds: 53_999, pendingAudioSeconds: 0, costUsd: 0,
+      userId: a.userId, periodStart, audioSeconds: 53_999.8, pendingAudioSeconds: 0, costUsd: 0,
       polishTokensIn: 0, polishTokensOut: 0,
     }));
     const wave = fixtureWav();
@@ -244,6 +244,47 @@ describe("relay, trial and usage", () => {
     await error(await a.t.fetch("/v1/transcribe", request("POST", payload, a.token)), 402, "quota_reached");
     expect(noNetwork).not.toHaveBeenCalled();
   });
+
+  it("meters all 15 hours of 32 kbps AAC and typical polish within the Pro budget", async () => {
+    const a = await account();
+    await paid(a);
+    // ADTS fixture at the Mac encoder's 16 kHz, mono, 32 kbps settings.
+    // Each 256-byte frame represents 1,024 samples (64 ms). Audio content is
+    // synthetic because Convex only parses the frames and OpenRouter is stubbed.
+    const clipSeconds = 600;
+    const audio = Buffer.alloc(clipSeconds * 4_000);
+    const header = [0xff, 0xf1, 0x60, 0x40, 0x10, 0x1f, 0xfc];
+    for (let offset = 0; offset < audio.length; offset += 256) audio.set(header, offset);
+    const audioBody = { model: "openai/gpt-transcribe", input_audio: { format: "aac", data: audio.toString("base64") } };
+    const transcription = request("POST", audioBody, a.token);
+    const typicalPolish = request("POST", { ...polish, max_tokens: 4_096, messages: [
+      polish.messages[0], { role: "user", content: "A typical dictation. ".repeat(600) },
+    ] }, a.token);
+    let transcriptions = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/audio/transcriptions")) {
+        transcriptions++;
+        return Response.json(transcriptions % 2
+          ? { text: "Approved fixture.", usage: { seconds: clipSeconds, cost: 0.045 } }
+          : { text: "Approved fixture." });
+      }
+      if (url.endsWith("/chat/completions")) return Response.json({
+        choices: [{ message: { content: "Polished fixture." } }],
+        usage: { prompt_tokens: 3_000, completion_tokens: 2_500 },
+      });
+      throw new Error("Unmocked OpenRouter route");
+    });
+    for (let i = 0; i < 90; i++) {
+      expect((await a.t.fetch("/v1/polish", typicalPolish)).status).toBe(200);
+      expect((await a.t.fetch("/v1/transcribe", transcription)).status).toBe(200);
+    }
+    const usage = await a.t.run((ctx) => ctx.db.query("usage").first());
+    expect(usage?.audioSeconds).toBeCloseTo(54_000, 1);
+    expect(usage?.costUsd).toBeCloseTo(90 * (0.045 + 0.00155), 6);
+    expect(usage?.costUsd).toBeLessThan(6);
+    await error(await a.t.fetch("/v1/transcribe", transcription), 402, "quota_reached");
+    expect(transcriptions).toBe(90);
+  }, 90_000);
 
   it("rejects polish after paid spending, in-flight reservations, or trial ledger spending reach the cap", async () => {
     const a = await account();
@@ -257,7 +298,7 @@ describe("relay, trial and usage", () => {
       polishTokensIn: 0, polishTokensOut: 0,
     }));
     await a.t.run((ctx) => ctx.db.insert("relayReservations", {
-      userId: a.userId, usageId, audioSeconds: 0, reservedUsd: 0.099,
+      userId: a.userId, usageId, audioSeconds: 0, reservedUsd: 0.09999,
     }));
     await error(await a.t.fetch("/v1/polish", request("POST", polish, a.token)), 402, "quota_reached");
     await a.t.run((ctx) => ctx.db.patch(usageId, { costUsd: 6 }));
@@ -266,7 +307,7 @@ describe("relay, trial and usage", () => {
   });
 
   it("blocks Gmail aliases, Apple relay bursts and a sixth trial from one address in a day", async () => {
-    const a = await account(create(), "gmail", "1".repeat(64), "a.b+first@gmail.com");
+    const a = await account(create().withRequestMetadata({ ip: "192.0.2.1" }), "gmail", "1".repeat(64), "a.b+first@gmail.com");
     const alias = await account(a.t, "alias", "2".repeat(64), "ab+second@googlemail.com");
     await error(await a.t.fetch("/v1/polish", request("POST", polish, alias.token)), 403, "no_entitlement");
     await account(a.t, "apple1", "3".repeat(64), "one@privaterelay.appleid.com");
@@ -276,6 +317,13 @@ describe("relay, trial and usage", () => {
     const next = await account(a.t, "normal8", "8".repeat(64));
     await error(await a.t.fetch("/v1/polish", request("POST", polish, next.token)), 503, "trial_paused");
     expect(await a.t.run((ctx) => ctx.db.query("trialLedger").collect())).toHaveLength(5);
+  });
+
+  it("does not pool unrelated trials in a shared counter when Convex has no IP", async () => {
+    const t = create().withRequestMetadata({ ip: null });
+    for (let index = 0; index < 6; index++) await account(t, "unknown-ip-" + index, String(index).repeat(64));
+    expect(await t.run((ctx) => ctx.db.query("trialLedger").collect())).toHaveLength(6);
+    expect(await t.run((ctx) => ctx.db.query("trialRate").collect())).toHaveLength(0);
   });
 
   it("blocks unauthenticated, unentitled, disposable, reused Mac and reused account trials", async () => {
@@ -401,7 +449,7 @@ const org = "fixture-org";
 const webHeaders = { Origin: origin };
 
 describe("sandbox billing", () => {
-  it("blocks a remotely active subscription before checkout and keeps one open checkout", async () => {
+  it("blocks a remotely active subscription and reuses an open checkout for its owner", async () => {
     const a = await account();
     let active: object[] = [{ id: "active-without-webhook" }];
     const remote = vi.fn(async (url: string) => {
@@ -411,7 +459,7 @@ describe("sandbox billing", () => {
       });
       if (url.endsWith("/checkouts/")) return Response.json({
         id: "checkout", organization_id: org, expires_at: new Date(Date.now() + day).toISOString(),
-        url: polarFront + "/checkout/1",
+        url: polarFront + "/checkout/" + Date.now(),
       });
       throw new Error("Unmocked Polar route");
     });
@@ -421,10 +469,41 @@ describe("sandbox billing", () => {
     expect(remote.mock.calls.some(([url]) => url.endsWith("/checkouts/"))).toBe(false);
     active = [];
     vi.setSystemTime(Date.now() + 61_000);
-    expect((await checkout()).status).toBe(200);
+    const first = await checkout();
+    expect(first.status).toBe(200);
+    const { url } = await first.json();
     vi.setSystemTime(Date.now() + 61_000);
-    await error(await checkout(), 409, "conflict");
+    const reopened = await checkout();
+    expect(reopened.status).toBe(200);
+    expect(await reopened.json()).toEqual({ url });
     expect(remote.mock.calls.filter(([url]) => url.endsWith("/checkouts/"))).toHaveLength(1);
+    vi.setSystemTime(Date.now() + day);
+    const replacement = await checkout();
+    expect(replacement.status).toBe(200);
+    expect((await replacement.json()).url).not.toBe(url);
+  });
+
+  it("recovers a legacy open checkout only for its matched account", async () => {
+    const a = await account();
+    const b = await account(a.t, "other-account", "b".repeat(64));
+    const expiration = Date.now() + day;
+    await a.t.run(async (ctx) => {
+      for (const userId of [a.userId, b.userId]) {
+        await ctx.db.patch(userId, { checkoutId: "legacy", checkoutUntil: expiration });
+      }
+    });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/state")) return new Response(null, { status: 404 });
+      if (url.endsWith("/checkouts/legacy")) return Response.json({
+        organization_id: org, status: "open", metadata: { hum_account: a.userId },
+        expires_at: new Date(expiration).toISOString(), url: polarFront + "/checkout/legacy",
+      });
+      throw new Error("Unmocked Polar route");
+    });
+    await error(await a.t.fetch("/v1/checkout", request("POST", { interval: "month" }, b.token)), 409, "conflict");
+    const checkout = await a.t.fetch("/v1/checkout", request("POST", { interval: "month" }, a.token));
+    expect(await checkout.json()).toEqual({ url: polarFront + "/checkout/legacy" });
+    expect(await a.t.run((ctx) => ctx.db.get(a.userId))).toMatchObject({ checkoutUrl: polarFront + "/checkout/legacy" });
   });
 
   it.each(["profile", "cron"])("recovers a missed renewal through %s", async (path) => {
@@ -512,7 +591,7 @@ describe("sandbox billing", () => {
       if (url.includes("/refunds/?")) return Response.json({ items: [] });
       if (url === polarApi + "/refunds/" && init.method === "POST") {
         expect(JSON.parse(String(init.body))).toMatchObject({ order_id: "late-order", amount: 800 });
-        return Response.json({ status: "succeeded" });
+        return Response.json({ id: "refund-one", status: "pending" });
       }
       throw new Error("Unmocked Polar route");
     });
@@ -524,6 +603,19 @@ describe("sandbox billing", () => {
     for (const id of ["late-paid", "retry-paid"]) expect((await a.t.fetch("/polar/webhook", await signed(body, id))).status).toBe(204);
     expect(vendor.mock.calls.filter(([url]) => url.endsWith("/refunds/"))).toHaveLength(1);
     expect(vendor.mock.calls.filter(([url]) => url.endsWith("/subscriptions/late-subscription"))).toHaveLength(1);
+    expect(await a.t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
+      refunded: true, refundStatus: "pending", refundId: "refund-one",
+    });
+    const refundUpdate = (id: string, status: string) => JSON.stringify({ type: "refund.updated", data: {
+      id, order_id: "late-order", organization_id: org, status, metadata: { hum_closed_account: true },
+    } });
+    expect((await a.t.fetch("/polar/webhook", await signed(refundUpdate("different-refund", "failed"), "other-refund"))).status).toBe(204);
+    expect(await a.t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({ refundStatus: "pending" });
+    const terminal = kind === "deleted" ? "succeeded" : "failed";
+    expect((await a.t.fetch("/polar/webhook", await signed(refundUpdate("refund-one", terminal), "refund-update"))).status).toBe(204);
+    expect(await a.t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
+      refunded: terminal === "succeeded", refundStatus: terminal,
+    });
   });
 
   it("verifies signatures, deduplicates events, and reconciles cancel, grace, reactivation and refund from current Polar state", async () => {

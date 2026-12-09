@@ -15,8 +15,11 @@ export const reserve = internalMutation({
     if (!access.window) return { error: account.user.trialCandidate && args.trialCap > 0 ? "trial_paused" : "no_entitlement" } as const;
 
     const { audioSeconds = 0, pendingAudioSeconds = 0 } = access.usageRow ?? {};
-    if (audioSeconds + pendingAudioSeconds >= access.snapshot.usage.limitSeconds ||
-      audioSeconds + pendingAudioSeconds + args.audioSeconds > access.snapshot.usage.limitSeconds) {
+    const remaining = access.snapshot.usage.limitSeconds - audioSeconds - pendingAudioSeconds;
+    // The byte estimate includes container headers. Allow a small final-clip
+    // difference when no other audio is in flight, then settle reported usage.
+    const containerAllowance = pendingAudioSeconds === 0 ? Math.min(1, remaining * 0.05) : 0;
+    if (remaining <= 0 || args.audioSeconds > remaining + containerAllowance) {
       return { error: access.snapshot.plan === "trial" ? "trial_over" : "quota_reached" } as const;
     }
     const inFlight = await ctx.db.query("relayReservations").withIndex("by_user", (q) => q.eq("userId", userId)).take(2);

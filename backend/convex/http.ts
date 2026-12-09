@@ -92,13 +92,13 @@ route("POST", "/v1/devices/redeem", async (ctx, request) => {
   const link = await ctx.runQuery(internal.devices.accountForLink, { codeHash });
   if (!link) return failure("invalid_code");
   const pepper = setting(process.env, "TRIAL_ACCOUNT_PEPPER");
-  const ip = pepper ? (await ctx.meta.getRequestMetadata()).ip : null;
+  const ip = pepper ? (await ctx.meta.getRequestMetadata()).ip?.trim() : undefined;
   const normalizedMac = macHash.length === 64 ? macHash.toLowerCase() : macHash;
   const candidate = pepper ? {
     macHash: normalizedMac,
     accountHash: await keyedHash(pepper, canonicalTrialEmail(link.email)),
     legacyHash: await keyedHash(pepper, link.email),
-    ipHash: await keyedHash(pepper, "trial-ip:" + (ip ?? "unknown")),
+    ipHash: ip ? await keyedHash(pepper, "trial-ip:" + ip) : undefined,
     apple: link.email.endsWith("@privaterelay.appleid.com"),
   } : undefined;
   const token = randomToken();

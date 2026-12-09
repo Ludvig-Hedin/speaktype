@@ -7,7 +7,7 @@ import { day, deviceAccount, loadAccess, touchDevice } from "./lib/access";
 const throwaway = new Set(disposableDomains);
 
 const trialCandidate = v.object({
-  macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.string(), apple: v.boolean(),
+  macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.optional(v.string()), apple: v.boolean(),
 });
 
 async function grantTrial(ctx: MutationCtx, user: Doc<"users">, candidate: Doc<"users">["trialCandidate"], cap: number, now: number) {
@@ -30,8 +30,12 @@ async function grantTrial(ctx: MutationCtx, user: Doc<"users">, candidate: Doc<"
   const month = today.slice(0, 7);
   const budget = await ctx.db.query("trialMonths").withIndex("by_month", (q) => q.eq("month", month)).unique();
   if ((budget?.spentUsd ?? 0) + (budget?.reservedUsd ?? 0) + 0.003 > cap) return;
-  const limits = [{ key: "ip:" + ipHash, max: 5 }];
-  if (apple) limits.push({ key: "apple:" + ipHash, max: 1 }, { key: "apple", max: 25 });
+  const limits = [];
+  if (ipHash) {
+    limits.push({ key: "ip:" + ipHash, max: 5 });
+    if (apple) limits.push({ key: "apple:" + ipHash, max: 1 });
+  }
+  if (apple) limits.push({ key: "apple", max: 25 });
   const counters = await Promise.all(limits.map(async ({ key, max }) => ({
     key, max, row: await ctx.db.query("trialRate").withIndex("by_day_key", (q) => q.eq("day", today).eq("key", key)).unique(),
   })));

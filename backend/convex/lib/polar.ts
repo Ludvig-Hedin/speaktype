@@ -49,13 +49,28 @@ function returnURL() {
 export async function createCheckout(ctx: ActionCtx, user: Doc<"users">, interval: "month" | "year") {
   const { org, products } = config();
   const back = returnURL();
+  const existing = await customerState(user._id);
+  if (existing && list(existing.active_subscriptions).length) throw new HttpError("conflict");
+  const attempt = await ctx.runMutation(internal.billing.beginCheckout, { userId: user._id });
+  if (!attempt) throw new HttpError("conflict");
+  if (attempt.kind === "existing") {
+    if (attempt.url) return { url: polarURL(attempt.url) };
+    // Older checkouts were stored with their ID and expiration only.
+    const prior = await callPolar("/checkouts/" + encodeURIComponent(attempt.id));
+    if (prior?.organization_id !== org || prior.status !== "open" ||
+      (metadataAccount(prior) ?? prior.external_customer_id) !== user._id) throw new HttpError("conflict");
+    const expiresAt = time(prior.expires_at);
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new HttpError("conflict");
+    const url = polarURL(prior.url);
+    if (!await ctx.runMutation(internal.billing.finishCheckout, {
+      userId: user._id, id: attempt.id, url, expiresAt, expectedUntil: attempt.expiresAt,
+    })) throw new HttpError("conflict");
+    return { url };
+  }
   const product = await callPolar("/products/" + encodeURIComponent(products[interval]));
   if (product?.organization_id !== org || product.recurring_interval !== interval || product.is_archived) {
     throw new HttpError("offline");
   }
-  if (!await ctx.runMutation(internal.billing.beginCheckout, { userId: user._id })) throw new HttpError("conflict");
-  const existing = await customerState(user._id);
-  if (existing && list(existing.active_subscriptions).length) throw new HttpError("conflict");
   const checkout = await callPolar("/checkouts/", "POST", {
     products: [products[interval]], external_customer_id: user._id, customer_email: user.email,
     success_url: back, return_url: back, metadata: { hum_account: user._id },
@@ -64,7 +79,9 @@ export async function createCheckout(ctx: ActionCtx, user: Doc<"users">, interva
   if (checkout?.organization_id !== org || typeof checkout.id !== "string" ||
     !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new HttpError("upstream");
   const url = polarURL(checkout.url);
-  if (!await ctx.runMutation(internal.billing.finishCheckout, { userId: user._id, id: checkout.id, expiresAt })) {
+  if (!await ctx.runMutation(internal.billing.finishCheckout, {
+    userId: user._id, id: checkout.id, url, expiresAt, expectedUntil: attempt.lease,
+  })) {
     throw new HttpError("conflict");
   }
   return { url };
@@ -200,8 +217,10 @@ async function rejectOrder(ctx: ActionCtx, orderId: string, accountId: string, d
   const refund = prior ?? await callPolar("/refunds/", "POST", {
       order_id: orderId, amount, reason: "service_disruption", metadata: { hum_closed_account: true },
   });
-  if (refund?.status !== "succeeded") throw new HttpError("upstream");
-  await ctx.runMutation(internal.billing.markRefund, { orderId, refunded: true });
+  if (typeof refund?.id !== "string" || (refund.status !== "pending" && refund.status !== "succeeded")) {
+    throw new HttpError("upstream");
+  }
+  await ctx.runMutation(internal.billing.markRefund, { orderId, refundId: refund.id, status: refund.status });
 }
 
 export async function webhook(ctx: ActionCtx, request: Request) {
@@ -212,6 +231,16 @@ export async function webhook(ctx: ActionCtx, request: Request) {
   if (!eventId) return failure("invalid_token");
   const { type, data, timestamp } = parseObject(new TextDecoder().decode(raw));
   if (typeof type !== "string") throw new HttpError("invalid_request");
+  if (type === "refund.updated") {
+    const refund = record(data);
+    const { organization_id, id, order_id, status, metadata } = refund;
+    if (organization_id === config().org && typeof id === "string" && typeof order_id === "string" &&
+      metadata && record(metadata).hum_closed_account === true &&
+      (status === "succeeded" || status === "failed" || status === "canceled")) {
+      await ctx.runMutation(internal.billing.markRefund, { orderId: order_id, refundId: id, status, fromWebhook: true });
+    }
+    return new Response(null, { status: 204 });
+  }
   if (!(type.startsWith("subscription.") || type === "customer.state_changed" ||
     type === "order.paid" || type === "order.refunded")) return new Response(null, { status: 204 });
   const row = record(data);

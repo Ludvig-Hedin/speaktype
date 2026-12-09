@@ -16,10 +16,10 @@ export default defineSchema({
     deletionStartedAt: v.optional(v.number()),
     billingRevision: v.optional(v.number()),
     appliedBillingRevision: v.optional(v.number()),
-    checkoutUntil: v.optional(v.number()), checkoutId: v.optional(v.string()),
+    checkoutUntil: v.optional(v.number()), checkoutId: v.optional(v.string()), checkoutUrl: v.optional(v.string()),
     billingCheckedAt: v.optional(v.number()),
     trialCandidate: v.optional(v.object({
-      macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.string(), apple: v.boolean(),
+      macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.optional(v.string()), apple: v.boolean(),
     })),
   }).index("by_clerk", ["clerkUserId"]),
   devices: defineTable({
@@ -59,7 +59,10 @@ export default defineSchema({
   }).index("by_user", ["userId"]),
   deletedBillingAccounts: defineTable({ externalId: v.string(), deletedAt: v.number() })
     .index("by_external", ["externalId"]).index("by_deleted_at", ["deletedAt"]),
-  rejectedOrders: defineTable({ orderId: v.string(), leaseUntil: v.number(), refunded: v.boolean() }).index("by_order", ["orderId"]),
+  rejectedOrders: defineTable({
+    orderId: v.string(), leaseUntil: v.number(), refunded: v.boolean(), refundId: v.optional(v.string()),
+    refundStatus: v.optional(v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed"), v.literal("canceled"))),
+  }).index("by_order", ["orderId"]),
   webhookEvents: defineTable({
     provider: v.literal("polar"), eventId: v.string(), receivedAt: v.number(),
   }).index("by_provider_event", ["provider", "eventId"]),

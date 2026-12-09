@@ -6,6 +6,9 @@ import { deviceHash, failure, HttpError, parseObject, readBody, record } from ".
 
 const transcriptionModel = "openai/gpt-transcribe";
 const polishModel = "anthropic/claude-haiku-5.5";
+const transcriptionUsdPerSecond = 0.0045 / 60;
+const polishInputUsdPerToken = 0.10 / 1_000_000;
+const polishOutputUsdPerToken = 0.50 / 1_000_000;
 const audioMime: Record<string, string> = {
   wav: "audio/wav", m4a: "audio/mp4", mp3: "audio/mpeg", flac: "audio/flac",
   ogg: "audio/ogg", webm: "audio/webm", aac: "audio/aac",
@@ -19,8 +22,12 @@ function safeHints(value: unknown, maxCount: number, maxLength: number) {
 }
 
 const minBytesPerSecond: Record<string, number> = {
-  wav: 8_000, m4a: 1_000, mp3: 1_000, flac: 128, ogg: 750, webm: 750, aac: 1_000,
+  wav: 32_000, m4a: 4_000, mp3: 1_000, flac: 128, ogg: 750, webm: 750, aac: 4_000,
 };
+
+function polishCost(tokensIn: number, tokensOut: number) {
+  return tokensIn * polishInputUsdPerToken + tokensOut * polishOutputUsdPerToken;
+}
 
 async function duration(bytes: Uint8Array, extension: string) {
   if (!Object.hasOwn(audioMime, extension) || bytes.byteLength === 0) throw new HttpError("invalid_request");
@@ -111,7 +118,8 @@ async function polish(request: Request) {
     }),
     headers: { "Content-Type": "application/json" },
     audioSeconds: 0,
-    upperUsd: (inputBytes + 2_000) * 0.000002 + outputLimit * 0.00001 + 0.001,
+    // UTF-8 bytes bound text token counts. Leave room for chat framing.
+    upperUsd: polishCost(inputBytes + 128, outputLimit),
   };
 }
 
@@ -128,7 +136,7 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
   const input = kind === "transcribe"
     ? { ...await transcription(request), upperUsd: 0 }
     : await polish(request);
-  const upperUsd = kind === "transcribe" ? input.audioSeconds * 0.0002 + 0.002 : input.upperUsd;
+  const upperUsd = kind === "transcribe" ? input.audioSeconds * transcriptionUsdPerSecond : input.upperUsd;
   const reservation = await ctx.runMutation(internal.metering.reserve, {
     tokenHash, upperUsd, audioSeconds: input.audioSeconds, trialCap: trialCap(process.env),
   });
@@ -152,8 +160,10 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
       const tokensIn = kind === "polish" ? quantity(usage.prompt_tokens, true) : 0;
       const tokensOut = kind === "polish" ? quantity(usage.completion_tokens, true) : 0;
       const audioSeconds = kind === "transcribe"
-        ? quantity(usage.seconds ?? usage.audio_seconds) ?? input.audioSeconds : 0;
-      result = { audioSeconds, tokensIn: tokensIn ?? 0, tokensOut: tokensOut ?? 0, costUsd: quantity(usage.cost) ?? upperUsd };
+        ? quantity(usage.seconds) ?? quantity(usage.audio_seconds) ?? input.audioSeconds : 0;
+      const estimatedCost = kind === "transcribe" ? audioSeconds * transcriptionUsdPerSecond
+        : tokensIn !== undefined && tokensOut !== undefined ? polishCost(tokensIn, tokensOut) : upperUsd;
+      result = { audioSeconds, tokensIn: tokensIn ?? 0, tokensOut: tokensOut ?? 0, costUsd: quantity(usage.cost) ?? estimatedCost };
       response = tokensIn === undefined || tokensOut === undefined
         ? failure("upstream")
         : new Response(bytes, { status: upstream.status, headers: {

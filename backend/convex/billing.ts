@@ -65,7 +65,9 @@ export const applyReconciliation = internalMutation({
     }
     await ctx.db.patch(userId, {
       appliedBillingRevision: revision,
-      ...(plan?.status === "active" ? { checkoutUntil: undefined, checkoutId: undefined, trialCandidate: undefined } : {}),
+      ...(plan?.status === "active" ? {
+        checkoutUntil: undefined, checkoutId: undefined, checkoutUrl: undefined, trialCandidate: undefined,
+      } : {}),
     });
   },
 });
@@ -75,19 +77,24 @@ export const beginCheckout = internalMutation({
   handler: async (ctx, { userId }) => {
     const now = Date.now();
     const user = await ctx.db.get(userId);
-    if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined) return false;
-    if ((user.checkoutUntil ?? 0) > now || (await loadAccess(ctx, user, now)).snapshot.syncEnabled) return false;
-    await ctx.db.patch(userId, { checkoutUntil: now + 60_000 });
-    return true;
+    if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined ||
+      (await loadAccess(ctx, user, now)).snapshot.syncEnabled) return null;
+    if ((user.checkoutUntil ?? 0) > now) {
+      if (!user.checkoutId) return null;
+      return { kind: "existing", id: user.checkoutId, url: user.checkoutUrl, expiresAt: user.checkoutUntil! } as const;
+    }
+    const lease = now + 120_000;
+    await ctx.db.patch(userId, { checkoutUntil: lease, checkoutId: undefined, checkoutUrl: undefined });
+    return { kind: "new", lease } as const;
   },
 });
 
 export const finishCheckout = internalMutation({
-  args: { userId: v.id("users"), id: v.string(), expiresAt: v.number() },
-  handler: async (ctx, { userId, id, expiresAt }) => {
+  args: { userId: v.id("users"), id: v.string(), url: v.string(), expiresAt: v.number(), expectedUntil: v.number() },
+  handler: async (ctx, { userId, id, url, expiresAt, expectedUntil }) => {
     const user = await ctx.db.get(userId);
-    if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined) return false;
-    await ctx.db.patch(userId, { checkoutId: id, checkoutUntil: expiresAt });
+    if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined || user.checkoutUntil !== expectedUntil) return false;
+    await ctx.db.patch(userId, { checkoutId: id, checkoutUrl: url, checkoutUntil: expiresAt });
     return true;
   },
 });
@@ -118,10 +125,18 @@ export const leaseRefund = internalMutation({
 });
 
 export const markRefund = internalMutation({
-  args: { orderId: v.string(), refunded: v.boolean() },
-  handler: async (ctx, { orderId, refunded }) => {
+  args: {
+    orderId: v.string(), refundId: v.string(), fromWebhook: v.optional(v.boolean()),
+    status: v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed"), v.literal("canceled")),
+  },
+  handler: async (ctx, { orderId, refundId, fromWebhook, status }) => {
     const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
-    if (row) await ctx.db.patch(row._id, { refunded, leaseUntil: 0 });
+    if (!row || (fromWebhook && row.refundId && row.refundId !== refundId)) return;
+    if (row.refundId === refundId &&
+      (row.refundStatus === "succeeded" || (row.refundStatus && row.refundStatus !== "pending" && status === "pending"))) return;
+    await ctx.db.patch(row._id, {
+      refundId, refundStatus: status, refunded: status === "pending" || status === "succeeded", leaseUntil: 0,
+    });
   },
 });
 

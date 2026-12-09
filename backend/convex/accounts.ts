@@ -59,7 +59,9 @@ export const beginDeletion = internalMutation({
     if (!user || user.deletedAt !== null) return null;
     if (user.deletionStartedAt === undefined) {
       const deletedAt = Date.now();
-      await ctx.db.patch(user._id, { deletionStartedAt: deletedAt, checkoutUntil: undefined, checkoutId: undefined, trialCandidate: undefined });
+      await ctx.db.patch(user._id, {
+        deletionStartedAt: deletedAt, checkoutUntil: undefined, checkoutId: undefined, checkoutUrl: undefined, trialCandidate: undefined,
+      });
       await ctx.db.insert("deletedBillingAccounts", { externalId: user._id, deletedAt });
       await ctx.scheduler.runAfter(60_000, internal.accounts.finishDeletion, { userId: user._id, attempt: 1 });
     }
