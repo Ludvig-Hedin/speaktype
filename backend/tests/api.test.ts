@@ -184,9 +184,17 @@ describe("relay, trial and usage", () => {
     const { t, token } = await account();
     const audio = { text: "Hello Hum.", usage: { seconds: 1.234, cost: 0.0006 } };
     const text = { choices: [{ message: { content: "Hello, Hum." } }], usage: { prompt_tokens: 17, completion_tokens: 8, cost: 0.0003 } };
+    const forwarded: { name: string; size: number; type: string }[] = [];
     const upstream = vi.fn(async (url: string, init: RequestInit) => {
       expect(new Headers(init.headers).get("Authorization")).toBe("Bearer fixture-openrouter");
-      if (url === "https://openrouter.ai/api/v1/audio/transcriptions") return Response.json(audio);
+      if (url === "https://openrouter.ai/api/v1/audio/transcriptions") {
+        if (init.body instanceof FormData) {
+          const file = init.body.get("file");
+          expect(file).toBeInstanceOf(Blob);
+          forwarded.push({ name: (file as File).name, size: (file as Blob).size, type: (file as Blob).type });
+        }
+        return Response.json(audio);
+      }
       if (url === "https://openrouter.ai/api/v1/chat/completions") return Response.json(text);
       throw new Error("Unexpected URL");
     });
@@ -202,6 +210,8 @@ describe("relay, trial and usage", () => {
     form.set("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "voice.wav");
     const multipart = await t.fetch("/v1/transcribe", { method: "POST", headers: { Authorization: "Bearer " + token }, body: form });
     expect(await multipart.json()).toEqual(audio);
+    // Regression: the live Convex runtime dropped a re-used parsed File, so the relay must forward fresh audio bytes.
+    expect(forwarded).toEqual([{ name: "audio.wav", size: wav.length, type: "audio/wav" }]);
     const polished = await t.fetch("/v1/polish", request("POST", polish, token));
     expect(await polished.json()).toEqual(text);
     expect(upstream).toHaveBeenCalledTimes(3);

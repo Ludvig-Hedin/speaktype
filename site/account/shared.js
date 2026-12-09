@@ -2,6 +2,9 @@ import { accountConfig, isLocalAccount } from "./config.js";
 
 const clerkScript = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6.50.1/dist/clerk.browser.js";
 const clerkIntegrity = "sha384-FOH7cdZIV6ebgeOsyb95clnUv/7kx8Ty2jumQt6nsaavVQsCE3IAt23czf/27Ota";
+// Clerk ships its sign-in UI separately. Keep both versions from the same Clerk release.
+const clerkUiScript = "https://cdn.jsdelivr.net/npm/@clerk/ui@1.47.2/dist/ui.browser.js";
+const clerkUiIntegrity = "sha384-cF3mpw0n1T6AccVcjKsHZSPtXmfItGBA/MRLzdHha2hPSh8aOWR/T9plDm5uSFi3";
 
 export const byId = (id) => document.getElementById(id);
 
@@ -15,21 +18,26 @@ export async function connectClerk() {
   const response = await fetch("/account/" + file, { cache: "no-store", redirect: "error" });
   if (!response.ok) throw new Error("Hum sign-in is unavailable.");
   const { backendUrl, clerkPublishableKey, polarOrigin } = accountConfig(location.origin, await response.json());
-  await new Promise((resolve, reject) => {
+  const load = (src, integrity, data = {}) => new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = clerkScript;
-    script.integrity = clerkIntegrity;
+    script.src = src;
+    script.integrity = integrity;
     script.crossOrigin = "anonymous";
-    script.dataset.clerkPublishableKey = clerkPublishableKey;
+    Object.assign(script.dataset, data);
     script.onload = resolve;
     script.onerror = () => reject(new Error("Hum sign-in could not load."));
     document.head.append(script);
   });
+  await Promise.all([
+    load(clerkUiScript, clerkUiIntegrity),
+    load(clerkScript, clerkIntegrity, { clerkPublishableKey }),
+  ]);
   const clerk = window.Clerk;
-  if (!clerk) throw new Error("Hum sign-in could not load.");
+  const ClerkUI = window.__internal_ClerkUICtor;
+  if (!clerk || !ClerkUI) throw new Error("Hum sign-in could not load.");
   const styles = getComputedStyle(document.documentElement);
   const theme = (name) => styles.getPropertyValue(name).trim();
-  await clerk.load({ appearance: {
+  await clerk.load({ ui: { ClerkUI }, appearance: {
     variables: {
       colorPrimary: theme("--primary"),
       colorPrimaryForeground: theme("--on-primary"),

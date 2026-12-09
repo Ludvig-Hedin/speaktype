@@ -80,17 +80,20 @@ async function transcription(request: Request) {
   if (!(file instanceof File) || form.get("model") !== transcriptionModel ||
     (form.has("response_format") && form.get("response_format") !== "json")) throw new HttpError("invalid_request");
   const extension = file.name.split(".").at(-1)?.toLowerCase() ?? "";
+  if (!Object.hasOwn(audioMime, extension)) throw new HttpError("invalid_request");
+  // Copy the audio into a fresh Blob. The Convex runtime drops a parsed File when it re-encodes the form.
+  const audio = new Uint8Array(await file.arrayBuffer());
   const body = new FormData();
   body.set("model", transcriptionModel);
   body.set("response_format", "json");
-  body.set("file", file);
+  body.set("file", new Blob([audio], { type: audioMime[extension] }), "audio." + extension);
   for (const key of ["language", "prompt"]) {
     const value = form.get(key);
     if (value === null) continue;
     if (typeof value !== "string" || value.length > (key === "language" ? 20 : 6_000)) throw new HttpError("invalid_request");
     body.set(key, value);
   }
-  return { body, headers: {} as Record<string, string>, audioSeconds: await duration(new Uint8Array(await file.arrayBuffer()), extension) };
+  return { body, headers: {} as Record<string, string>, audioSeconds: await duration(audio, extension) };
 }
 
 async function polish(request: Request) {
@@ -170,10 +173,12 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
           "Content-Type": upstream.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store",
         } });
     } else {
+      console.warn("relay upstream", kind, upstream.status, (await upstream.text().catch(() => "")).slice(0, 300));
       result = { audioSeconds: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 };
       response = failure("upstream");
     }
-  } catch {
+  } catch (issue) {
+    console.warn("relay failed", kind, issue instanceof Error ? issue.message.slice(0, 300) : "unknown");
     response = failure("upstream");
   }
   await ctx.runMutation(internal.metering.settle, { id, result });
