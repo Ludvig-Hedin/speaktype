@@ -20,15 +20,24 @@ enum TranscriptionCoordinator {
 
         var lastError: Error?
         var retryableCloudError: RemoteTranscriptionClient.ClientError?
+        var humCloudFailure: HumAccount.CloudResult?
         for kind in chain {
             guard let provider = makeProvider(kind) else { continue }
             do {
-                return try await provider.transcribeDetailed(audioFile: audioFile, language: language)
+                let outcome = try await provider.transcribeDetailed(audioFile: audioFile, language: language)
+                if kind == .humCloud {
+                    HumAccount.reportCloudResult(.success)
+                } else if let humCloudFailure {
+                    // Hum Cloud said no or was unreachable; the Mac's model saved the dictation.
+                    HumAccount.reportCloudResult(humCloudFailure)
+                }
+                return outcome
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
                 print("Transcription via \(kind.rawValue) failed, trying fallback: \(error.localizedDescription)")
+                if kind == .humCloud { humCloudFailure = humCloudResult(for: error) }
                 if let cloud = error as? RemoteTranscriptionClient.ClientError, cloud.allowsBackgroundRetry {
                     retryableCloudError = cloud
                 }
@@ -36,8 +45,20 @@ enum TranscriptionCoordinator {
                 continue
             }
         }
+        // Refusals (hours used, trial over) matter even when no local model could take over.
+        if case .refused? = humCloudFailure { HumAccount.reportCloudResult(humCloudFailure!) }
         if let retryableCloudError { throw retryableCloudError }
         throw lastError ?? CoordinatorError.noProviderAvailable
+    }
+
+    static func humCloudResult(for error: Error) -> HumAccount.CloudResult? {
+        guard let client = error as? RemoteTranscriptionClient.ClientError else { return nil }
+        switch client {
+        case .humCloud(let api): return api.isEntitlementRefusal || api == .invalidToken ? .refused(api) : nil
+        case .network: return .unreachable
+        case .httpStatus(let code) where (500...599).contains(code): return .unreachable
+        default: return nil
+        }
     }
 
     /// Whether the next transcription will go to the cloud — drives the recorder privacy hint.
@@ -63,7 +84,8 @@ enum TranscriptionCoordinator {
             networkAvailable: NetworkReachability.shared.isOnline,
             availableRAMGB: SystemMemory.availableMemoryGB(),
             localFootprintGB: localVariant.isEmpty ? 0 : ModelMemoryPolicy.estimatedFootprintGB(variant: localVariant),
-            cpuLoadPerCore: SystemMemory.loadAveragePerCore()
+            cpuLoadPerCore: SystemMemory.loadAveragePerCore(),
+            remoteFallsBackToLocal: TranscriptionModeUserDefaults.selectedRemoteProvider == .humCloud
         )
         return TranscriptionRouter.resolveChain(inputs)
     }
@@ -72,7 +94,7 @@ enum TranscriptionCoordinator {
         switch kind {
         case .localWhisper:
             return WhisperService.shared
-        case .openRouter, .openAI, .groq, .gemini:
+        case .openRouter, .openAI, .groq, .gemini, .humCloud:
             guard let provider = TranscriptionModeUserDefaults.selectedRemoteProvider,
                   provider.providerKind == kind,
                   let model = TranscriptionModeUserDefaults.selectedRemoteModel else {

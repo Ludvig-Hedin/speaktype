@@ -1,9 +1,8 @@
 import Foundation
 import Security
 
-/// Secure storage for remote provider API keys, kept **separate** from the license keychain
-/// item so it can never disturb licensing. Mirrors the proven generic-password pattern in
-/// `KeychainHelper`, but keyed per provider account.
+/// Secure storage for remote provider API keys: one generic-password item per provider
+/// account. The Hum account's device token lives elsewhere (`HumDeviceTokenStore`).
 ///
 /// Security notes:
 /// - Keys live ONLY in the Keychain — never UserDefaults, plist, logs, or `TranscriptionOutcome`.

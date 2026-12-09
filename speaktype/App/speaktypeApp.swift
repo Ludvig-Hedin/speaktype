@@ -12,12 +12,6 @@ struct speaktypeApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
-    // License Manager
-    @StateObject private var licenseManager = LicenseManager.shared
-
-    // Trial Manager
-    @StateObject private var trialManager = TrialManager.shared
-
     init() {
         AppFonts.register()
         // For UI testing: bypass onboarding automatically
@@ -39,7 +33,7 @@ struct speaktypeApp: App {
         // No separate title bar: the sidebar runs to the top edge and the traffic lights sit
         // on it, so the frame and the app are one colour (owner, 2026-12-07).
         .windowStyle(.hiddenTitleBar)
-        .handlesExternalEvents(matching: ["main-dashboard", "open"])
+        .handlesExternalEvents(matching: ["main-dashboard", "open", "connected"])
         .commands {
             SidebarCommands()
         }
@@ -78,8 +72,10 @@ struct speaktypeApp: App {
                 }
             }
         }
-        .environmentObject(licenseManager)
-        .environmentObject(trialManager)
+        // Sign-in callback when the browser hands it to the app instead of the sign-in window.
+        .onOpenURL { url in
+            Task { await HumAccount.shared.handleCallback(url) }
+        }
         .preferredColorScheme(appTheme.colorScheme)
         // Tint native controls in the app's control blue, never the user's system accent.
         .tint(Color.controlTint)

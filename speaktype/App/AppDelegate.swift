@@ -99,6 +99,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         _ = NetworkReachability.shared
         // Validate cleanup model IDs against the live OpenRouter list; log + repair stale slugs.
         Task(priority: .utility) { await ModelValidationService.validateOnStartup() }
+        // Hum account: refresh the plan now, on wake and every 10 minutes; sync for Pro.
+        HumAccount.shared.start()
+        HumSync.shared.start()
 
         // Register defaults so hotkeyEnabled is true when first launched
         UserDefaults.standard.register(defaults: ["hotkeyEnabled": true])

@@ -1,0 +1,455 @@
+import AppKit
+import Combine
+import Foundation
+
+// MARK: - Engine (pure, testable)
+
+/// Sync rules (plan section 11): an allowlist of settings plus the personal dictionary, each
+/// entry with its own timestamp so the newest change to that entry wins. Removed words keep a
+/// deletion marker so they stay removed. Never keys, consent, microphone or model choices.
+nonisolated enum HumSyncEngine {
+    enum Kind { case string, bool }
+
+    struct Field {
+        let remoteKey: String
+        let localKey: String
+        let kind: Kind
+    }
+
+    static let allowlist: [Field] = [
+        Field(remoteKey: "hotkey", localKey: "selectedHotkey", kind: .string),
+        Field(remoteKey: "spokenLanguage", localKey: DictationHints.languageKey, kind: .string),
+        Field(remoteKey: "polishEnabled", localKey: WritingPolishUserDefaults.enabledKey, kind: .bool),
+        Field(remoteKey: "polishStyle", localKey: WritingPolishUserDefaults.presetKey, kind: .string),
+        Field(remoteKey: "removeFillerWords", localKey: WritingPolishUserDefaults.removeFillersKey, kind: .bool),
+    ]
+
+    static var localKeys: Set<String> { Set(allowlist.map(\.localKey) + [DictationHints.dictionaryKey]) }
+
+    /// Current values of the allowlisted settings. Unset settings are left out.
+    static func readValues(_ defaults: UserDefaults) -> [String: HumSyncValue] {
+        var values: [String: HumSyncValue] = [:]
+        for field in allowlist {
+            guard let raw = defaults.object(forKey: field.localKey) else { continue }
+            switch field.kind {
+            case .string:
+                if let s = raw as? String { values[field.remoteKey] = .string(s) }
+            case .bool:
+                if let b = raw as? Bool { values[field.remoteKey] = .bool(b) }
+            }
+        }
+        return values
+    }
+
+    static func writeValue(_ value: HumSyncValue, remoteKey: String, to defaults: UserDefaults) {
+        guard let field = allowlist.first(where: { $0.remoteKey == remoteKey }) else { return }
+        switch (field.kind, value) {
+        case (.string, .string(let s)): defaults.set(s, forKey: field.localKey)
+        case (.bool, .bool(let b)): defaults.set(b, forKey: field.localKey)
+        default: break  // A value of the wrong type from another version is ignored.
+        }
+    }
+
+    /// Dictionary words in the order the user typed them, without blanks or repeats.
+    static func words(in text: String) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for line in text.components(separatedBy: .newlines) {
+            let word = line.trimmingCharacters(in: .whitespaces)
+            guard !word.isEmpty, seen.insert(word.lowercased()).inserted else { continue }
+            out.append(word)
+        }
+        return out
+    }
+
+    /// Stamps every local edit since `known` with `now`. Returns the updated document and
+    /// whether anything changed.
+    static func stampLocalChanges(
+        known: HumSyncDocument, values: [String: HumSyncValue], dictionaryText: String, now: Date
+    ) -> (HumSyncDocument, Bool) {
+        var doc = known
+        var changed = false
+        for (key, value) in values where doc.settings[key]?.value != value {
+            doc.settings[key] = HumSyncSetting(value: value, updatedAt: now)
+            changed = true
+        }
+        let current = words(in: dictionaryText)
+        let currentSet = Set(current.map { $0.lowercased() })
+        for word in current {
+            let existing = doc.dictionary.first { $0.key.lowercased() == word.lowercased() }
+            if existing == nil || existing?.value.deleted == true {
+                if let existing, existing.key != word { doc.dictionary.removeValue(forKey: existing.key) }
+                doc.dictionary[word] = HumSyncWord(deleted: false, updatedAt: now)
+                changed = true
+            }
+        }
+        for (word, entry) in doc.dictionary where !entry.deleted && !currentSet.contains(word.lowercased()) {
+            doc.dictionary[word] = HumSyncWord(deleted: true, updatedAt: now)
+            changed = true
+        }
+        return (doc, changed)
+    }
+
+    /// Per entry, the newest `updatedAt` wins. On a tie the account's copy wins, so every Mac
+    /// ends up with the same answer.
+    static func merge(local: HumSyncDocument, remote: HumSyncDocument) -> HumSyncDocument {
+        var out = HumSyncDocument()
+        for key in Set(local.settings.keys).union(remote.settings.keys) {
+            switch (local.settings[key], remote.settings[key]) {
+            case let (l?, r?): out.settings[key] = l.updatedAt > r.updatedAt ? l : r
+            case let (l?, nil): out.settings[key] = l
+            case let (nil, r?): out.settings[key] = r
+            default: break
+            }
+        }
+        for word in Set(local.dictionary.keys).union(remote.dictionary.keys) {
+            switch (local.dictionary[word], remote.dictionary[word]) {
+            case let (l?, r?): out.dictionary[word] = l.updatedAt > r.updatedAt ? l : r
+            case let (l?, nil): out.dictionary[word] = l
+            case let (nil, r?): out.dictionary[word] = r
+            default: break
+            }
+        }
+        out.historyEnabled = remote.historyEnabled ?? local.historyEnabled
+        return out
+    }
+
+    /// Entries the account doesn't have yet, or has an older copy of.
+    static func outgoing(local: HumSyncDocument, remote: HumSyncDocument) -> HumSyncDocument {
+        var out = HumSyncDocument()
+        for (key, entry) in local.settings where (remote.settings[key]?.updatedAt ?? .distantPast) < entry.updatedAt {
+            out.settings[key] = entry
+        }
+        for (word, entry) in local.dictionary where (remote.dictionary[word]?.updatedAt ?? .distantPast) < entry.updatedAt {
+            out.dictionary[word] = entry
+        }
+        return out
+    }
+
+    /// The dictionary text after a merge: words the user already had keep their order, words
+    /// from other Macs are added at the end, deleted words are removed.
+    static func dictionaryText(current: String, merged: HumSyncDocument) -> String {
+        let alive = merged.dictionary.filter { !$0.value.deleted }
+        let aliveLower = Set(alive.keys.map { $0.lowercased() })
+        var result = words(in: current).filter { aliveLower.contains($0.lowercased()) }
+        let present = Set(result.map { $0.lowercased() })
+        let added = alive.keys
+            .filter { !present.contains($0.lowercased()) }
+            .sorted { (alive[$0]!.updatedAt, $0) < (alive[$1]!.updatedAt, $1) }
+        result += added
+        return result.joined(separator: "\n")
+    }
+
+    /// "Keep this Mac's": every local entry becomes the newest, and words only the account
+    /// has are marked deleted.
+    static func keepThisMac(local: HumSyncDocument, remote: HumSyncDocument, now: Date) -> HumSyncDocument {
+        var doc = local
+        for key in doc.settings.keys { doc.settings[key]?.updatedAt = now }
+        for word in doc.dictionary.keys { doc.dictionary[word]?.updatedAt = now }
+        for (word, entry) in remote.dictionary where !entry.deleted && doc.dictionary[word] == nil {
+            doc.dictionary[word] = HumSyncWord(deleted: true, updatedAt: now)
+        }
+        return doc
+    }
+}
+
+// MARK: - Service
+
+/// Keeps the allowlisted settings and the dictionary in step across a Pro user's Macs.
+/// Pull on launch, on wake and every 5 minutes; push 2 seconds after a local change.
+@MainActor
+final class HumSync: ObservableObject {
+    static let shared = HumSync()
+
+    enum Status: Equatable {
+        case off
+        case idle
+        case syncing
+        /// First sync on this Mac and the account already has settings: ask once.
+        case needsFirstChoice
+        case synced(Date)
+        case failed
+    }
+
+    @Published private(set) var status: Status = .off
+    @Published private(set) var historyEnabled: Bool
+    @Published private(set) var isDeletingHistory = false
+
+    var makeAPI: () -> HumAPI
+    let tokenStore: HumDeviceTokenStore
+    /// Where the synced settings live (the app's own preferences).
+    let settings: UserDefaults
+    /// Sync bookkeeping: timestamps, first-sync choice, uploaded history ids.
+    let meta: UserDefaults
+    var isEligible: @MainActor () -> Bool
+    var historyItems: @MainActor () -> [HumHistoryUpload]
+    var now: () -> Date
+
+    static let documentKey = "humSyncDocument"
+    static let firstChoiceKey = "humSyncFirstChoiceDone"
+    static let historyEnabledKey = "humSyncHistoryEnabled"
+    static let uploadedHistoryKey = "humSyncUploadedHistoryIDs"
+
+    private var pushTask: Task<Void, Never>?
+    private var cycleTask: Task<Void, Never>?
+    private var pullTimer: Timer?
+    private var observer: NSObjectProtocol?
+    private var isApplying = false
+    private var started = false
+
+    init(
+        makeAPI: @escaping () -> HumAPI = { .live },
+        tokenStore: HumDeviceTokenStore = .live,
+        settings: UserDefaults = .standard,
+        meta: UserDefaults = AppStorageIsolation.accountDefaults,
+        isEligible: @escaping @MainActor () -> Bool = { HumAccount.shared.isSignedIn && HumAccount.shared.profile?.hasPro == true },
+        historyItems: @escaping @MainActor () -> [HumHistoryUpload] = { HumSync.completedHistory() },
+        now: @escaping () -> Date = { .now }
+    ) {
+        self.makeAPI = makeAPI
+        self.tokenStore = tokenStore
+        self.settings = settings
+        self.meta = meta
+        self.isEligible = isEligible
+        self.historyItems = historyItems
+        self.now = now
+        historyEnabled = meta.bool(forKey: Self.historyEnabledKey)
+    }
+
+    var localDocument: HumSyncDocument {
+        get {
+            meta.data(forKey: Self.documentKey).flatMap { try? JSONDecoder().decode(HumSyncDocument.self, from: $0) }
+                ?? HumSyncDocument()
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) { meta.set(data, forKey: Self.documentKey) }
+        }
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+        observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: settings, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.localSettingsChanged() }
+        }
+        pullTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleCycle() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleCycle() }
+        }
+        scheduleCycle()
+    }
+
+    /// Signed in, signed out or the plan changed.
+    func accountChanged() {
+        if !isEligible() {
+            status = .off
+            pushTask?.cancel()
+            return
+        }
+        scheduleCycle()
+    }
+
+    private func localSettingsChanged() {
+        guard !isApplying, isEligible(), status != .needsFirstChoice else { return }
+        let (doc, changed) = stampedLocal()
+        guard changed else { return }
+        localDocument = doc
+        pushTask?.cancel()
+        pushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await self?.syncNow()
+        }
+    }
+
+    private func stampedLocal() -> (HumSyncDocument, Bool) {
+        HumSyncEngine.stampLocalChanges(
+            known: localDocument,
+            values: HumSyncEngine.readValues(settings),
+            dictionaryText: settings.string(forKey: DictationHints.dictionaryKey) ?? "",
+            now: now())
+    }
+
+    private func scheduleCycle() {
+        guard cycleTask == nil else { return }
+        cycleTask = Task { [weak self] in
+            await self?.syncNow()
+            self?.cycleTask = nil
+        }
+    }
+
+    // MARK: Sync
+
+    func syncNow() async {
+        guard isEligible() else { status = .off; return }
+        guard status != .needsFirstChoice else { return }
+        let (stamped, _) = stampedLocal()
+        localDocument = stamped
+        status = .syncing
+        let api = makeAPI()
+        let store = tokenStore
+        do {
+            guard let token = await readToken(store) else { status = .off; return }
+            let remote = try await Task.detached { try await api.getSync(token: token) }.value
+
+            if !meta.bool(forKey: Self.firstChoiceKey) {
+                if remote.isEmpty {
+                    meta.set(true, forKey: Self.firstChoiceKey)
+                } else {
+                    status = .needsFirstChoice
+                    return
+                }
+            }
+            try await exchange(local: stamped, remote: remote, api: api, token: token)
+        } catch {
+            status = .failed
+        }
+    }
+
+    private func exchange(local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, token: String) async throws {
+        var merged = HumSyncEngine.merge(local: local, remote: remote)
+        let outgoing = HumSyncEngine.outgoing(local: local, remote: remote)
+        apply(merged)
+        if !outgoing.isEmpty {
+            let echoed = try await Task.detached { try await api.putSync(token: token, changes: outgoing) }.value
+            merged = HumSyncEngine.merge(local: merged, remote: echoed)
+            apply(merged)
+        }
+        // Another Mac pressed "Delete synced history": stop uploading here too.
+        if remote.historyEnabled == false, historyEnabled {
+            setHistoryLocally(false)
+            meta.removeObject(forKey: Self.uploadedHistoryKey)
+        }
+        if historyEnabled { try await uploadHistory(api: api, token: token) }
+        status = .synced(now())
+    }
+
+    /// Writes the merged values into the app's settings without treating them as local edits.
+    private func apply(_ merged: HumSyncDocument) {
+        isApplying = true
+        defer { isApplying = false }
+        let current = HumSyncEngine.readValues(settings)
+        for (key, entry) in merged.settings where current[key] != entry.value {
+            HumSyncEngine.writeValue(entry.value, remoteKey: key, to: settings)
+        }
+        let text = settings.string(forKey: DictationHints.dictionaryKey) ?? ""
+        let next = HumSyncEngine.dictionaryText(current: text, merged: merged)
+        if HumSyncEngine.words(in: text) != HumSyncEngine.words(in: next) {
+            settings.set(next, forKey: DictationHints.dictionaryKey)
+        }
+        var stored = merged
+        stored.historyEnabled = nil
+        localDocument = stored
+    }
+
+    /// The first-sync question: keep this Mac's settings, or use the account's.
+    func chooseFirstSync(keepThisMac: Bool) async {
+        guard isEligible() else { return }
+        let api = makeAPI()
+        let store = tokenStore
+        status = .syncing
+        do {
+            guard let token = await readToken(store) else { status = .off; return }
+            let remote = try await Task.detached { try await api.getSync(token: token) }.value
+            let (stamped, _) = stampedLocal()
+            meta.set(true, forKey: Self.firstChoiceKey)
+            if keepThisMac {
+                let local = HumSyncEngine.keepThisMac(local: stamped, remote: remote, now: now())
+                localDocument = local
+                try await exchange(local: local, remote: remote, api: api, token: token)
+            } else {
+                var adopted = remote
+                adopted.historyEnabled = nil
+                localDocument = adopted
+                try await exchange(local: adopted, remote: remote, api: api, token: token)
+            }
+        } catch {
+            status = .failed
+        }
+    }
+
+    // MARK: History (opt-in, text only)
+
+    func setHistoryEnabled(_ enabled: Bool) async {
+        guard isEligible() else { return }
+        setHistoryLocally(enabled)
+        let api = makeAPI()
+        let store = tokenStore
+        guard let token = await readToken(store) else { return }
+        do {
+            var change = HumSyncDocument()
+            change.historyEnabled = enabled
+            _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
+            if enabled { try await uploadHistory(api: api, token: token) }
+        } catch {
+            status = .failed
+        }
+    }
+
+    /// Deletes the account's copy and turns history sync off on every Mac.
+    func deleteSyncedHistory() async {
+        guard isEligible(), !isDeletingHistory else { return }
+        isDeletingHistory = true
+        defer { isDeletingHistory = false }
+        let api = makeAPI()
+        let store = tokenStore
+        guard let token = await readToken(store) else { return }
+        do {
+            try await Task.detached { try await api.deleteHistory(token: token) }.value
+            var change = HumSyncDocument()
+            change.historyEnabled = false
+            _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
+            setHistoryLocally(false)
+            meta.removeObject(forKey: Self.uploadedHistoryKey)
+        } catch {
+            status = .failed
+        }
+    }
+
+    private func setHistoryLocally(_ enabled: Bool) {
+        historyEnabled = enabled
+        meta.set(enabled, forKey: Self.historyEnabledKey)
+    }
+
+    private func uploadHistory(api: HumAPI, token: String) async throws {
+        var uploaded = Set(meta.stringArray(forKey: Self.uploadedHistoryKey) ?? [])
+        let pending = historyItems().filter { !uploaded.contains($0.clientId) }
+        for start in stride(from: 0, to: pending.count, by: 50) {
+            let batch = Array(pending[start..<min(start + 50, pending.count)])
+            try await Task.detached { try await api.uploadHistory(token: token, items: batch) }.value
+            uploaded.formUnion(batch.map(\.clientId))
+            meta.set(Array(uploaded), forKey: Self.uploadedHistoryKey)
+        }
+    }
+
+    static func completedHistory() -> [HumHistoryUpload] {
+        HistoryService.shared.items
+            .filter { !$0.isFailed && !$0.transcript.isEmpty }
+            .map {
+                HumHistoryUpload(
+                    clientId: $0.id.uuidString, text: $0.transcript,
+                    createdAt: ($0.date.timeIntervalSince1970 * 1000).rounded(), appName: nil, wordCount: $0.wordCount)
+            }
+    }
+
+    private func readToken(_ store: HumDeviceTokenStore) async -> String? {
+        await Task.detached(priority: .utility) { store.read()?.token }.value
+    }
+
+    // MARK: Previews
+
+    #if DEBUG
+    func setPreviewStatus(_ status: Status, history: Bool) {
+        self.status = status
+        historyEnabled = history
+    }
+    #endif
+}

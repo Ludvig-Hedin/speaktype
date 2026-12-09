@@ -4,11 +4,6 @@ import Cocoa
 class ClipboardService {
     static let shared = ClipboardService()
 
-    // Dependency injection for license checking
-    private var licenseManager: LicenseManager {
-        return LicenseManager.shared
-    }
-
     private let pasteboard: NSPasteboard
     /// The user's own clipboard while an auto-paste waits to put it back, with the change
     /// count of our temporary write.

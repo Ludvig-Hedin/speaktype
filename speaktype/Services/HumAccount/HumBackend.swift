@@ -1,0 +1,116 @@
+import Foundation
+import Security
+
+/// Where the Hum Pro backend lives, and where this build keeps its device token.
+///
+/// Isolation rule (owner): Debug and test builds talk to the **dev** deployment only and keep
+/// their token under a separate Keychain service, so they can never touch a real account.
+/// Both URLs are compile-time constants. The production ones are placeholders until the
+/// prod deployment and domain exist; `.invalid` is a reserved top-level domain, so a
+/// placeholder can never reach anyone.
+nonisolated enum HumBackend {
+    /// Convex HTTP actions site of the production deployment (`https://<prod>.convex.site`).
+    static let productionAPIBase = URL(string: "https://prod-deployment.hum.invalid")!
+    /// Convex HTTP actions site of the dev deployment (personal Convex account, EU).
+    /// Debug and test builds only.
+    static let developmentAPIBase = URL(string: "https://graceful-pony-469.eu-west-1.convex.site")!
+
+    /// The sign-in page on the Hum site (`/account/connect`).
+    static let productionAccountSite = URL(string: "https://hum.invalid")!
+    static let developmentAccountSite = URL(string: "https://dev.hum.invalid")!
+
+    /// Debug builds may point at another dev deployment without a rebuild
+    /// (`defaults write com.ludvighedin.speaktype.dev humDevAPIBase https://…`), never at prod.
+    static let devOverrideKey = "humDevAPIBase"
+
+    /// True when this process must stay on the dev deployment.
+    static var usesDevelopment: Bool {
+        #if DEBUG
+        return true
+        #else
+        return AppStorageIsolation.isRunningTests
+        #endif
+    }
+
+    static var apiBase: URL {
+        resolveAPIBase(development: usesDevelopment, override: UserDefaults.standard.string(forKey: devOverrideKey))
+    }
+
+    static var accountSite: URL { usesDevelopment ? developmentAccountSite : productionAccountSite }
+
+    /// Pure so a test can prove a dev build never resolves the production URL, override or not.
+    static func resolveAPIBase(development: Bool, override: String?) -> URL {
+        guard development else { return productionAPIBase }
+        if let override, let url = URL(string: override), url.scheme == "https",
+           url.host != productionAPIBase.host {
+            return url
+        }
+        return developmentAPIBase
+    }
+
+    static func endpoint(_ path: String) -> URL {
+        apiBase.appendingPathComponent(path.hasPrefix("/") ? String(path.dropFirst()) : path)
+    }
+
+    /// The Keychain service for the device token. Release: `com.hum.account`.
+    /// Debug: `com.hum.account.SpeakType-Development`. Tests: `com.hum.account.SpeakType-Tests`.
+    static let productionKeychainService = "com.hum.account"
+    static var keychainService: String { productionKeychainService + AppStorageIsolation.keychainSuffix }
+
+    /// The URL scheme the sign-in page returns to (`speaktype://connected?...`).
+    static let callbackScheme = "speaktype"
+    static let callbackHost = "connected"
+}
+
+/// The device token and when it expires, kept only in the Keychain.
+nonisolated struct HumDeviceCredential: Codable, Equatable {
+    var token: String
+    var expiresAt: Date?
+}
+
+/// Keychain storage for the device token. A separate service per build (see `HumBackend`).
+nonisolated struct HumDeviceTokenStore {
+    let service: String
+    private let account = "device_token"
+
+    static var live: HumDeviceTokenStore { HumDeviceTokenStore(service: HumBackend.keychainService) }
+
+    func read() -> HumDeviceCredential? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(HumDeviceCredential.self, from: data)
+    }
+
+    @discardableResult
+    func save(_ credential: HumDeviceCredential) -> Bool {
+        guard let data = try? JSONEncoder().encode(credential) else { return false }
+        delete()
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecValueData: data,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    func delete() -> Bool {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+}

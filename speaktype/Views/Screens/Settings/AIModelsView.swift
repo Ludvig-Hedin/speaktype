@@ -7,6 +7,8 @@ import SwiftUI
 struct AIModelsView: View {
     @StateObject private var downloadService = ModelDownloadService.shared
     @StateObject private var keys = ProviderKeyState()
+    /// Dev snapshots pass a preview account.
+    @ObservedObject var account: HumAccount = .shared
 
     var body: some View {
         PageScaffold(
@@ -14,10 +16,10 @@ struct AIModelsView: View {
             subtitle: "How Hum hears you, and how it cleans up your words.",
             spacing: 32
         ) {
-            PipelineSummary(keys: keys)
+            PipelineSummary(keys: keys, account: account)
             APIKeysSection()
-            SpeechToTextSection(keys: keys)
-            WritingPolishSection(keys: keys)
+            SpeechToTextSection(keys: keys, account: account)
+            WritingPolishSection(keys: keys, account: account)
         }
         .onAppear {
             keys.refresh()
@@ -97,6 +99,7 @@ extension AISectionHeader where Trailing == EmptyView {
 /// your voice → speech to text → polish → typed where your cursor is.
 private struct PipelineSummary: View {
     @ObservedObject var keys: ProviderKeyState
+    @ObservedObject var account: HumAccount
 
     @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
     @AppStorage(TranscriptionModeUserDefaults.remoteProviderKey) private var providerRaw = ""
@@ -150,13 +153,23 @@ private struct PipelineSummary: View {
                 stop(icon: .symbol("laptopcomputer"), title: "On this Mac", subtitle: "Download a model below", warning: true)
             }
         case .remoteOnly, .auto:
-            if let model = remoteModel {
-                let ready = keys.has(model.provider.aiProvider)
+            if let model = remoteModel, model.provider == .humCloud {
+                let ready = account.canUseCloud
                 stop(
                     icon: .asset(model.logoAsset),
                     title: model.name,
-                    subtitle: !ready ? "Add your \(model.provider.aiProvider.shortName) key"
-                        : (mode == .auto ? "Cloud or this Mac" : "via \(model.provider.aiProvider.shortName)"),
+                    subtitle: !account.isSignedIn ? "Sign in to Hum"
+                        : !ready ? "Using this Mac for now"
+                        : (mode == .auto ? "Cloud or this Mac" : "via Hum Cloud"),
+                    warning: !ready
+                )
+            } else if let model = remoteModel, let company = model.provider.aiProvider {
+                let ready = keys.has(company)
+                stop(
+                    icon: .asset(model.logoAsset),
+                    title: model.name,
+                    subtitle: !ready ? "Add your \(company.shortName) key"
+                        : (mode == .auto ? "Cloud or this Mac" : "via \(company.shortName)"),
                     warning: !ready
                 )
             } else {
@@ -170,6 +183,12 @@ private struct PipelineSummary: View {
             stop(icon: .symbol("text.badge.xmark"), title: "No polish", subtitle: "Raw transcript")
         } else if cleanupProviderRaw == CleanupProvider.ollama.rawValue {
             stop(icon: .asset("LogoOllama"), title: ollamaModel, subtitle: "Polish on this Mac")
+        } else if cleanupProviderRaw == CleanupProvider.humCloud.rawValue {
+            let ready = account.canUseCloud
+            stop(
+                icon: .asset("AppLogo"), title: "Hum Cloud",
+                subtitle: !account.isSignedIn ? "Sign in to Hum" : (ready ? "Polish via Hum Cloud" : "Raw text for now"),
+                warning: !ready)
         } else if let model = CleanupModel.model(id: cleanupModelID), let company = model.provider.aiProvider {
             let ready = keys.has(company)
             stop(
@@ -234,6 +253,8 @@ private struct PipelineSummary: View {
 
 private struct SpeechToTextSection: View {
     @ObservedObject var keys: ProviderKeyState
+    @ObservedObject var account: HumAccount
+    @State private var showUpgrade = false
 
     @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
     @AppStorage(TranscriptionModeUserDefaults.remoteProviderKey) private var providerRaw = ""
@@ -257,7 +278,7 @@ private struct SpeechToTextSection: View {
         return RemoteTranscriptionModel.defaultModel(for: provider)
     }
 
-    private static let cloudOrder: [RemoteProvider] = [.openAI, .gemini, .openRouter, .groq]
+    private static let cloudOrder: [RemoteProvider] = [.humCloud, .openAI, .gemini, .openRouter, .groq]
 
     private var shortExplanation: String {
         switch mode {
@@ -292,6 +313,25 @@ private struct SpeechToTextSection: View {
         .onChange(of: mode) { _, mode in
             ModelStorage.startMigrationIfNeeded(for: mode)
         }
+        .sheet(isPresented: $showUpgrade) {
+            UpgradeSheet(account: account) { activated in
+                showUpgrade = false
+                if activated { selectHumCloud() }
+            }
+        }
+    }
+
+    /// A free user gets the upgrade sheet each time; closing it keeps the previous choice.
+    private func pickHumCloud() {
+        if account.needsUpgradeForCloud {
+            showUpgrade = true
+        } else {
+            selectHumCloud()
+        }
+    }
+
+    private func selectHumCloud() {
+        HumCloudSelection.select { keys.has($0) }
     }
 
     // MARK: Cloud
@@ -299,9 +339,22 @@ private struct SpeechToTextSection: View {
     private var cloudList: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Self.cloudOrder) { remote in
-                let company = remote.aiProvider
-                let hasKey = keys.has(company)
                 if remote != Self.cloudOrder.first { RowDivider() }
+                if let company = remote.aiProvider {
+                    providerGroup(remote, company: company)
+                } else {
+                    HumCloudChoiceRow(isSelected: provider == .humCloud, action: pickHumCloud)
+                        .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(.bottom, 6)
+        .themedCard(padding: 0)
+    }
+
+    @ViewBuilder
+    private func providerGroup(_ remote: RemoteProvider, company: AIProvider) -> some View {
+                let hasKey = keys.has(company)
                 let models = RemoteTranscriptionModel.models(for: remote)
                 let open = hasKey || expandedGroups.contains(company) || addingKeyFor == company
                     || models.contains(where: { $0 == selectedCloudModel })
@@ -345,10 +398,6 @@ private struct SpeechToTextSection: View {
                         }
                     }
                 } }
-            }
-        }
-        .padding(.bottom, 6)
-        .themedCard(padding: 0)
     }
 
     private func toggle(_ company: AIProvider) {
@@ -363,15 +412,18 @@ private struct SpeechToTextSection: View {
     }
 
     @ViewBuilder private var cloudExtras: some View {
+        let isHumCloud = selectedCloudModel?.provider == .humCloud
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Send my audio to \(selectedCloudModel?.provider.aiProvider.shortName ?? "the cloud") to transcribe it")
+                    Text("Send my audio to \(selectedCloudModel?.provider.displayName ?? "the cloud") to transcribe it")
                         .font(Typography.bodyMedium)
                         .foregroundStyle(Color.textPrimary)
-                    Text("Audio only leaves your Mac when this is on. Keys stay in your Keychain.")
+                    Text(isHumCloud ? SpeechToTextConsent.humCloud
+                         : "Audio only leaves your Mac when this is on. Keys stay in your Keychain.")
                         .font(Typography.caption)
                         .foregroundStyle(Color.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Toggle("Send audio to the cloud", isOn: $consent)
@@ -384,7 +436,7 @@ private struct SpeechToTextSection: View {
         }
         .themedCard(padding: 0)
 
-        if selectedCloudModel?.supportsDictationHints == true || selectedCloudModel?.provider == .gemini {
+        if selectedCloudModel?.supportsDictationHints == true || selectedCloudModel?.provider == .gemini || isHumCloud {
             dictionaryField
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -467,6 +519,8 @@ private struct SpeechToTextSection: View {
 
 private struct WritingPolishSection: View {
     @ObservedObject var keys: ProviderKeyState
+    @ObservedObject var account: HumAccount
+    @State private var showUpgrade = false
 
     @AppStorage(WritingPolishUserDefaults.enabledKey) private var enabled = true
     @AppStorage(WritingPolishUserDefaults.presetKey) private var presetRaw = WritingPolishPreset.clean.rawValue
@@ -509,6 +563,12 @@ private struct WritingPolishSection: View {
                 styleCard
                 modelList
                 if provider == .ollama { ollamaDetails }
+            }
+        }
+        .sheet(isPresented: $showUpgrade) {
+            UpgradeSheet(account: account) { activated in
+                showUpgrade = false
+                if activated { providerRaw = CleanupProvider.humCloud.rawValue }
             }
         }
     }
@@ -569,11 +629,20 @@ private struct WritingPolishSection: View {
     // MARK: Models
 
     private func isSelected(_ model: CleanupModel) -> Bool {
-        provider != .ollama && modelID == model.id
+        provider == model.provider && modelID == model.id
     }
 
     private var modelList: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HumCloudChoiceRow(isSelected: provider == .humCloud, note: "No key needed. Included with Pro. Hum keeps nothing.") {
+                if account.needsUpgradeForCloud {
+                    showUpgrade = true
+                } else {
+                    providerRaw = CleanupProvider.humCloud.rawValue
+                }
+            }
+            .padding(.vertical, 2)
+            RowDivider()
             ForEach(Self.order) { cloud in
                 if let company = cloud.aiProvider {
                     let hasKey = keys.has(company)

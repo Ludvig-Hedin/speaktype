@@ -45,7 +45,7 @@ struct OnboardingView: View {
         case .permissions:
             OnboardingPermissionsStep(canContinue: $canContinue)
         case .voice:
-            OnboardingVoiceStep(canContinue: $canContinue, preview: preview)
+            OnboardingVoiceStep(canContinue: $canContinue, preview: preview, account: preview?.account ?? .shared)
         case .test:
             OnboardingTestStep(goToPermissions: { go(to: .permissions) }, preview: preview)
         }
@@ -101,6 +101,7 @@ struct OnboardingView: View {
 /// Dev-only knobs so offscreen snapshots can show each state.
 struct OnboardingPreview {
     var heard: String? = nil
+    var account: HumAccount? = nil
 }
 
 // MARK: - Shared pieces
@@ -293,8 +294,10 @@ private struct PermissionStepRow: View {
 private struct OnboardingVoiceStep: View {
     @Binding var canContinue: Bool
     let preview: OnboardingPreview?
+    @ObservedObject var account: HumAccount
 
     @ObservedObject private var downloadService = ModelDownloadService.shared
+    @State private var showUpgrade = false
     @AppStorage(TranscriptionModeUserDefaults.modeKey) private var modeRaw = TranscriptionMode.localOnly.rawValue
     @AppStorage(TranscriptionModeUserDefaults.remoteProviderKey) private var providerRaw = ""
     @AppStorage(TranscriptionModeUserDefaults.remoteModelKey) private var remoteModelId = ""
@@ -320,8 +323,12 @@ private struct OnboardingVoiceStep: View {
         Self.cloudProviders.first { keys.has($0) }
     }
 
-    /// Picking Cloud and adding a key is the consent; the line under the keys says where audio goes.
-    private var cloudReady: Bool { connectedCloud != nil }
+    /// Hum Cloud is chosen and the account can use it.
+    private var humCloudReady: Bool { providerRaw == RemoteProvider.humCloud.rawValue && account.canUseCloud }
+
+    /// Picking Cloud and adding a key (or choosing Hum Cloud) is the consent; the line under
+    /// the choices says where audio goes.
+    private var cloudReady: Bool { connectedCloud != nil || humCloudReady }
 
     var body: some View {
         StepLayout(
@@ -347,6 +354,14 @@ private struct OnboardingVoiceStep: View {
             // Picked Cloud but left without a working key: stay on this Mac.
             if usesCloud && !cloudReady { modeRaw = TranscriptionMode.localOnly.rawValue }
             if !usesCloud && grantedConsent { consent = false }
+            // Hum Cloud falls back to this Mac's model when it can't help, so make sure one exists.
+            if usesCloud && humCloudReady { ensureLocalFallback() }
+        }
+        .sheet(isPresented: $showUpgrade) {
+            UpgradeSheet(account: account) { activated in
+                showUpgrade = false
+                if activated { useHumCloud() }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: RemoteAPIKeyStore.didChangeNotification)) { _ in
             keys.refresh()
@@ -445,6 +460,8 @@ private struct OnboardingVoiceStep: View {
 
     private var cloudSetup: some View {
         VStack(alignment: .leading, spacing: 12) {
+            humCloudOption
+
             VStack(spacing: 0) {
                 ForEach(Self.cloudProviders) { provider in
                     if provider != Self.cloudProviders.first { RowDivider().padding(.leading, 56) }
@@ -453,7 +470,14 @@ private struct OnboardingVoiceStep: View {
             }
             .themedCard(padding: 0)
 
-            if let connectedCloud {
+            if humCloudReady {
+                Text(SpeechToTextConsent.humCloud)
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
+                    .transition(.opacity)
+            } else if let connectedCloud {
                 Text(Self.notice(for: connectedCloud))
                     .font(Typography.caption)
                     .foregroundStyle(Color.textMuted)
@@ -469,12 +493,73 @@ private struct OnboardingVoiceStep: View {
         }
     }
 
+    /// "No key? Try Hum Cloud free": the upgrade sheet for a free user, straight on for Pro.
+    private var humCloudOption: some View {
+        HStack(spacing: 12) {
+            Image("AppLogo")
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 24, height: 24)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("No key? Try Hum Cloud free")
+                        .font(Typography.titleMedium)
+                        .foregroundStyle(Color.textPrimary)
+                    HumBadge(text: "Pro", style: .info)
+                }
+                Text("No key needed. Audio goes to OpenAI to be transcribed. Hum keeps nothing.")
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if humCloudReady {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentSuccess)
+                    Text("Ready").font(Typography.labelMedium).foregroundStyle(Color.textSecondary)
+                }
+            } else {
+                Button(account.needsUpgradeForCloud ? "Try free" : "Use Hum Cloud") {
+                    if account.needsUpgradeForCloud { showUpgrade = true } else { useHumCloud() }
+                }
+                .buttonStyle(.stAction)
+            }
+        }
+        .padding(16)
+        .themedCard(padding: 0)
+    }
+
+    private func useHumCloud() {
+        modeRaw = TranscriptionMode.remoteOnly.rawValue
+        if !consent { consent = true; grantedConsent = true }
+        HumCloudSelection.select { keys.has($0) }
+        ensureLocalFallback()
+    }
+
+    private func ensureLocalFallback() {
+        #if DEBUG
+        if DebugSnapshotRenderer.isActive { return }
+        #endif
+        let variant = recommended.variant
+        guard !localReady, downloadService.isDownloading[variant] != true else { return }
+        if (UserDefaults.standard.string(forKey: SelectedModelPreference.storageKey) ?? "").isEmpty {
+            UserDefaults.standard.set(variant, forKey: SelectedModelPreference.storageKey)
+        }
+        downloadService.downloadModel(variant: variant)
+    }
+
     /// When a key lands, make it the speech-to-text engine, and the polish engine if polish
     /// has no working key yet.
     private func applyCloudChoice() {
         guard usesCloud, let provider = connectedCloud, let remote = RemoteProvider(provider) else { return }
         if !consent { consent = true; grantedConsent = true }
-        if RemoteProvider(rawValue: providerRaw).map({ !keys.has($0.aiProvider) }) ?? true {
+        let currentReady = RemoteProvider(rawValue: providerRaw).map { current in
+            current.aiProvider.map { keys.has($0) } ?? account.canUseCloud
+        } ?? false
+        if !currentReady {
             providerRaw = remote.rawValue
             remoteModelId = RemoteTranscriptionModel.defaultModel(for: remote)?.id ?? ""
         }

@@ -14,10 +14,6 @@ struct DashboardView: View {
     private var whisperService: WhisperService { WhisperService.shared }
     @State private var leftColumnHeight: CGFloat = 0
 
-    // Trial & License
-    @EnvironmentObject var trialManager: TrialManager
-    @EnvironmentObject var licenseManager: LicenseManager
-
     @AppStorage(wrappedValue: SelectedModelPreference.recommendedVariant(), SelectedModelPreference.storageKey) private var selectedModel: String
     @AppStorage("transcriptionLanguage") private var transcriptionLanguage: String = "auto"
     @AppStorage("selectedHotkey") private var selectedHotkey: HotkeyOption = .fn
@@ -39,11 +35,6 @@ struct DashboardView: View {
 
     var body: some View {
         PageScaffold(title: timeBasedGreeting) {
-            // Trial Banner - Hidden (logic kept for future use)
-            // if !licenseManager.isPro {
-            //     TrialBanner(status: trialManager.trialStatus)
-            // }
-
             StatsCard(
                 wordCount: metrics.wordCount,
                 timeSaved: metrics.wordCount / 40,
