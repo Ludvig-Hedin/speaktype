@@ -600,6 +600,86 @@ describe("sandbox billing", () => {
     };
   }
 
+  it.each([false, true])("keeps the oldest Hum subscription and refunds duplicates once (order lookup outage: %s)", async (outage) => {
+    const a = await account();
+    const now = Date.now();
+    const subscription = (id: string, product: string, createdAt: number, periodEnd: number) => ({
+      id, product_id: product, status: "active", created_at: new Date(createdAt).toISOString(),
+      current_period_start: new Date(now - day).toISOString(), current_period_end: new Date(periodEnd).toISOString(),
+    });
+    const olderEnd = now + 29 * day;
+    const older = subscription("older-month", "fixture-month", now - 60 * day, olderEnd);
+    const newer = subscription("newer-year", "fixture-year", now - day, now + 364 * day);
+    const other = subscription("other", "unrelated-product", now - 90 * day, now + 29 * day);
+    const refundCounts = new Map<string, number>();
+    let revoked = 0;
+    let failOrders = outage;
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+      expect(input.startsWith(polarApi)).toBe(true);
+      const url = new URL(input);
+      if (url.pathname.endsWith("/state")) return Response.json({
+        organization_id: org, external_id: a.userId, id: "buyer",
+        active_subscriptions: revoked ? [other, older] : [newer, other, older],
+      });
+      if (url.pathname.endsWith("/subscriptions/")) return Response.json({ items: [] });
+      if (url.pathname.endsWith("/subscriptions/newer-year")) {
+        if (init.method === "DELETE") revoked++;
+        return Response.json({ status: revoked ? "canceled" : "active" });
+      }
+      if (url.pathname.endsWith("/orders/")) {
+        const id = url.searchParams.get("subscription_id");
+        if (id === "older-month") return Response.json({ items: [{ status: "paid" }] });
+        expect(id).toBe("newer-year");
+        expect(revoked).toBe(1);
+        if (failOrders) {
+          failOrders = false;
+          return new Response(null, { status: 503 });
+        }
+        return Response.json({ items: [{ id: "year-order", status: "partially_refunded" }], pagination: { max_page: 1 } });
+      }
+      if (/\/orders\/(year-order|late-year-order)$/.test(url.pathname)) return Response.json({
+        organization_id: org, product_id: "fixture-year", subscription_id: "newer-year",
+        status: "partially_refunded", net_amount: 7200, refunded_amount: 200,
+        customer: { external_id: a.userId },
+      });
+      if (url.pathname.endsWith("/refunds/") && init.method === "GET") return Response.json({ items: [] });
+      if (url.pathname.endsWith("/refunds/") && init.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toMatchObject({ amount: 7000, reason: "duplicate", metadata: { hum_duplicate_subscription: true } });
+        const count = (refundCounts.get(body.order_id) ?? 0) + 1;
+        refundCounts.set(body.order_id, count);
+        return Response.json({ id: body.order_id + "-" + count, status: "pending" });
+      }
+      throw new Error("Unmocked Polar route");
+    });
+
+    const send = async (id: string, type = "subscription.active", data: object = {}) => {
+      const body = JSON.stringify({ type, data: { organization_id: org, customer: { external_id: a.userId }, ...data } });
+      return a.t.fetch("/polar/webhook", await signed(body, id));
+    };
+    const initial = await send("two-active");
+    if (outage) {
+      await error(initial, 502, "upstream");
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      await a.t.action(internal.billingRefresh.retryDuplicates, {});
+    } else expect(initial.status).toBe(204);
+    expect(revoked).toBe(1);
+    expect(refundCounts.get("year-order")).toBe(1);
+    expect((await send("two-active")).status).toBe(204);
+    expect((await send("paid-late", "order.paid", { id: "late-year-order", subscription_id: "newer-year" })).status).toBe(204);
+    expect((await send("paid-late-replay", "order.paid", { id: "late-year-order", subscription_id: "newer-year" })).status).toBe(204);
+    expect(refundCounts.get("late-year-order")).toBe(1);
+
+    expect((await send("refund-failed", "refund.updated", {
+      id: "year-order-1", order_id: "year-order", status: "failed", metadata: { hum_duplicate_subscription: true },
+    })).status).toBe(204);
+    await a.t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(refundCounts).toEqual(new Map([["year-order", 2], ["late-year-order", 1]]));
+    expect(revoked).toBe(1);
+    const profile = await a.t.fetch("/v1/me", request("GET", undefined, a.token));
+    expect(await profile.json()).toMatchObject({ plan: "pro", periodEnd: olderEnd });
+  });
+
   it.each(["deleted", "unknown"])("revokes and refunds a late paid checkout for a %s account once", async (kind) => {
     const a = await account();
     const externalId = kind === "deleted" ? a.userId : "unknown-hum-account";
@@ -665,29 +745,38 @@ describe("sandbox billing", () => {
       }
       throw new Error("Unmocked Polar route");
     });
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
+    const send = async (event: string, refundId: string, status: string) => {
       const body = JSON.stringify({ type: "refund.updated", data: {
-        id: "refund-initial", order_id: "retry-order", organization_id: org, status: "failed",
+        id: refundId, order_id: "retry-order", organization_id: org, status,
         metadata: { hum_closed_account: true },
       } });
-      for (const id of ["failed-refund", "replayed-refund"]) {
-        expect((await t.fetch("/polar/webhook", await signed(body, id))).status).toBe(204);
-      }
-      await t.finishAllScheduledFunctions(vi.runAllTimers);
-      expect(attempts).toBe(1);
-      for (let dayIndex = 0; dayIndex < 3; dayIndex++) {
-        vi.setSystemTime(Date.now() + day);
-        await t.action(internal.billingRefresh.retryRefunds, {});
-      }
-      expect(attempts).toBe(3);
-      expect(errorLog.mock.calls.filter(([message]) => String(message).includes("Polar refund requires manual review"))).toHaveLength(1);
-      expect(await t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
-        retryCount: 3, refundStatus: "canceled", alertedAt: expect.any(Number),
-      });
-    } finally {
-      errorLog.mockRestore();
+      expect((await t.fetch("/polar/webhook", await signed(body, event))).status).toBe(204);
+    };
+    for (const id of ["failed-refund", "replayed-refund"]) await send(id, "refund-initial", "failed");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(attempts).toBe(1);
+    const open = async () => (await t.query(internal.billing.listOpenOwnerAlerts, {
+      paginationOpts: { cursor: null, numItems: 20 },
+    })).page;
+    expect(await open()).toEqual([]);
+    for (let dayIndex = 0; dayIndex < 3; dayIndex++) {
+      vi.setSystemTime(Date.now() + day);
+      await t.action(internal.billingRefresh.retryRefunds, {});
     }
+    expect(attempts).toBe(3);
+    expect(await t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
+      retryCount: 3, refundStatus: "canceled",
+    });
+    expect(await open()).toEqual([expect.objectContaining({
+      kind: "polar_refund_exhausted", account: "closed-account", order: "retry-order",
+      createdAt: expect.any(Number), resolvedAt: null,
+    })]);
+    await send("replayed-cancellation", "refund-retry-3", "canceled");
+    expect(await open()).toHaveLength(1);
+    vi.setSystemTime(Date.now() + day);
+    await send("completed-refund", "refund-retry-3", "succeeded");
+    expect(await open()).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("ownerAlerts").first())).toMatchObject({ resolvedAt: Date.now() });
   });
 
   it("verifies signatures, deduplicates events, and reconciles cancel, grace, reactivation and refund from current Polar state", async () => {

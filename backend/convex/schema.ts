@@ -60,12 +60,20 @@ export default defineSchema({
   }).index("by_user", ["userId"]),
   deletedBillingAccounts: defineTable({ externalId: v.string(), deletedAt: v.number() })
     .index("by_external", ["externalId"]).index("by_deleted_at", ["deletedAt"]),
+  duplicateSubscriptions: defineTable({
+    account: v.string(), subscriptionId: v.string(),
+    revokedAt: v.optional(v.number()), retryAt: v.optional(v.number()),
+  }).index("by_account_subscription", ["account", "subscriptionId"]).index("by_retry", ["retryAt"]),
   rejectedOrders: defineTable({
     orderId: v.string(), leaseUntil: v.number(), refunded: v.boolean(), refundId: v.optional(v.string()),
     refundStatus: v.optional(v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed"), v.literal("canceled"))),
     retryCount: v.optional(v.number()), alertedAt: v.optional(v.number()),
     accountId: v.optional(v.string()), paidAt: v.optional(v.number()),
   }).index("by_order", ["orderId"]).index("by_status_retry", ["refundStatus", "retryCount"]),
+  ownerAlerts: defineTable({
+    kind: v.literal("polar_refund_exhausted"), account: v.union(v.string(), v.null()), order: v.string(),
+    createdAt: v.number(), resolvedAt: v.union(v.number(), v.null()),
+  }).index("by_kind_order", ["kind", "order"]).index("by_resolution", ["resolvedAt", "createdAt"]),
   webhookEvents: defineTable({
     provider: v.literal("polar"), eventId: v.string(), receivedAt: v.number(),
   }).index("by_provider_event", ["provider", "eventId"]),

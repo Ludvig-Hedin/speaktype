@@ -134,9 +134,29 @@ async function reconcile(ctx: ActionCtx, userId: string) {
     organization_id: org, customer_id: String(state.id), status: "past_due", limit: "25",
   }));
   const candidates = [...active.filter((row) => row.status !== "past_due"), ...list(due?.items)];
+  const activeHum = new Map<string, number>();
+  const pastDue: string[] = [];
+  for (const row of candidates) {
+    if (!isHumProduct(row) || typeof row.id !== "string") continue;
+    if (row.status === "active") {
+      const createdAt = time(row.created_at);
+      activeHum.set(row.id, Number.isFinite(createdAt) ? createdAt : time(row.started_at));
+    }
+    if (row.status === "past_due") pastDue.push(row.id);
+  }
+  if (activeHum.size > 1 && [...activeHum.values()].some((createdAt) => !Number.isFinite(createdAt))) {
+    throw new HttpError("upstream");
+  }
+  const activeOldestFirst = [...activeHum].sort(([idA, a], [idB, b]) => a - b || idA.localeCompare(idB))
+    .map(([id]) => id);
+  const duplicates = new Set(await ctx.runMutation(internal.billing.registerDuplicates, {
+    account: userId, activeOldestFirst, pastDue,
+  }));
+  for (const id of duplicates) await cleanUpDuplicate(ctx, userId, id);
+
   const plans = await Promise.all(candidates.map(async (row) => {
     const interval = row.product_id === products.month ? "month" : row.product_id === products.year ? "year" : null;
-    if (!interval || typeof row.id !== "string") return null;
+    if (!interval || typeof row.id !== "string" || duplicates.has(row.id)) return null;
     const externalId = row.id;
     const periodStart = time(row.current_period_start);
     const periodEnd = time(row.current_period_end);
@@ -197,6 +217,38 @@ async function revokeSubscription(id: string) {
   await callPolar("/subscriptions/" + encodeURIComponent(id), "DELETE");
 }
 
+export async function cleanUpDuplicate(ctx: ActionCtx, account: string, subscriptionId: string) {
+  const job = await ctx.runMutation(internal.billing.leaseDuplicate, { account, subscriptionId });
+  if (!job) return;
+  if (job.revokedAt === undefined) {
+    // A previous call may have reached Polar just before the action stopped.
+    const subscription = await callPolar("/subscriptions/" + encodeURIComponent(subscriptionId));
+    if (subscription && subscription.status !== "canceled") await revokeSubscription(subscriptionId);
+    await ctx.runMutation(internal.billing.duplicateProgress, { id: job._id, complete: false });
+  }
+  const { org } = config();
+  for (let page = 1, lastPage = 1; page <= lastPage; page++) {
+    const orders = await callPolar("/orders/?" + new URLSearchParams({
+      organization_id: org, subscription_id: subscriptionId, limit: "100", page: String(page),
+    }));
+    for (const order of list(orders?.items)) {
+      if (typeof order.id === "string" && ["paid", "partially_refunded"].includes(String(order.status))) {
+        await rejectOrder(ctx, order.id, account);
+      }
+    }
+    const maxPage = record(orders?.pagination).max_page;
+    if (typeof maxPage !== "number" || !Number.isSafeInteger(maxPage) || maxPage < 0) throw new HttpError("upstream");
+    lastPage = maxPage;
+  }
+  await ctx.runMutation(internal.billing.duplicateProgress, { id: job._id, complete: true });
+}
+
+function isHumRefund(metadata: unknown) {
+  if (!metadata) return false;
+  const tags = record(metadata);
+  return tags.hum_closed_account === true || tags.hum_duplicate_subscription === true;
+}
+
 async function rejectOrder(ctx: ActionCtx, orderId: string, knownAccount?: string, paidAt?: number, retry = false) {
   const { org } = config();
   const order = await callPolar("/orders/" + encodeURIComponent(orderId));
@@ -206,10 +258,17 @@ async function rejectOrder(ctx: ActionCtx, orderId: string, knownAccount?: strin
     if (retry) throw new HttpError("upstream");
     return;
   }
-  const account = await ctx.runQuery(internal.billing.accountStatus, { externalId: accountId });
-  if (account.active || (paidAt !== undefined && account.deletedAt != null && paidAt < account.deletedAt)) {
-    if (retry) throw new HttpError("upstream");
-    return;
+  const duplicate = await ctx.runQuery(internal.billing.duplicateSubscription, {
+    account: accountId, subscriptionId: order.subscription_id,
+  });
+  if (duplicate) {
+    if (duplicate.revokedAt === undefined) throw new HttpError("busy");
+  } else {
+    const account = await ctx.runQuery(internal.billing.accountStatus, { externalId: accountId });
+    if (account.active || (paidAt !== undefined && account.deletedAt != null && paidAt < account.deletedAt)) {
+      if (retry) throw new HttpError("upstream");
+      return;
+    }
   }
   if (retry && order.status === "refunded") {
     await ctx.runMutation(internal.billing.refundRetryResolved, { orderId });
@@ -231,16 +290,16 @@ async function rejectOrder(ctx: ActionCtx, orderId: string, knownAccount?: strin
     if (lease === "done") return;
     if (lease === "busy") throw new HttpError("busy");
   }
-  if (order.subscription) {
-    const subscription = record(order.subscription);
-    if (subscription.status !== "canceled" || !subscription.ended_at) await revokeSubscription(order.subscription_id);
-  } else await revokeSubscription(order.subscription_id);
+  if (!duplicate) {
+    const subscription = order.subscription ? record(order.subscription) : null;
+    if (subscription?.status !== "canceled" || !subscription.ended_at) await revokeSubscription(order.subscription_id);
+  }
   const refunds = await callPolar("/refunds/?" + new URLSearchParams({ organization_id: org, order_id: orderId }));
   const prior = list(refunds?.items).find((refund) =>
-    ["pending", "succeeded"].includes(String(refund.status)) &&
-    refund.metadata && record(refund.metadata).hum_closed_account === true);
+    ["pending", "succeeded"].includes(String(refund.status)) && isHumRefund(refund.metadata));
   const refund = prior ?? await callPolar("/refunds/", "POST", {
-      order_id: orderId, amount, reason: "service_disruption", metadata: { hum_closed_account: true },
+    order_id: orderId, amount, reason: duplicate ? "duplicate" : "service_disruption",
+    metadata: duplicate ? { hum_duplicate_subscription: true } : { hum_closed_account: true },
   });
   const status = refund?.status;
   if (typeof refund?.id !== "string" ||
@@ -271,7 +330,7 @@ export async function webhook(ctx: ActionCtx, request: Request) {
     const refund = record(data);
     const { organization_id, id, order_id, status, metadata } = refund;
     if (organization_id === config().org && typeof id === "string" && typeof order_id === "string" &&
-      metadata && record(metadata).hum_closed_account === true &&
+      isHumRefund(metadata) &&
       (status === "succeeded" || status === "failed" || status === "canceled")) {
       await ctx.runMutation(internal.billing.markRefund, {
         orderId: order_id, refundId: id, status, fromWebhook: true,
@@ -303,6 +362,13 @@ export async function webhook(ctx: ActionCtx, request: Request) {
         record(current.product).organization_id === org) await revokeSubscription(row.id);
     }
     return new Response(null, { status: 204 });
+  }
+
+  if (type === "order.paid" && typeof row.id === "string" && typeof row.subscription_id === "string") {
+    const duplicate = await ctx.runQuery(internal.billing.duplicateSubscription, {
+      account: externalId, subscriptionId: row.subscription_id,
+    });
+    if (duplicate) await rejectOrder(ctx, row.id, externalId);
   }
 
   const job = await ctx.runMutation(internal.billing.beginReconciliation, { userId: externalId, eventId });
