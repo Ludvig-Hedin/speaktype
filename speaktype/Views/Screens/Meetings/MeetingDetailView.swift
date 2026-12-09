@@ -438,9 +438,16 @@ struct MeetingDetailView: View {
     }
 
     /// Bold, italics and links render; line breaks and list dashes stay as written.
+    /// Bold and italics only. Summaries come from an AI reading what people said in the
+    /// meeting, so links are stripped: a spoken or injected link must never be one click
+    /// away from opening a file, an app or a website.
     static func inlineMarkdown(_ text: String) -> AttributedString {
-        (try? AttributedString(
+        var parsed = (try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        for run in parsed.runs where run.link != nil {
+            parsed[run.range].link = nil
+        }
+        return parsed
     }
 }

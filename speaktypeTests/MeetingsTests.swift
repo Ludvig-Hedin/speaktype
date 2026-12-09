@@ -298,4 +298,12 @@ final class MeetingsTests: XCTestCase {
             XCTFail("Expected missingKey, got \(error)")
         }
     }
+
+    func testSummaryMarkdownKeepsBoldButDropsLinks() {
+        let text = MeetingDetailView.inlineMarkdown(
+            "**Decisions** see [notes](file:///etc/passwd) and [site](https://example.com)")
+        XCTAssertTrue(text.runs.allSatisfy { $0.link == nil })
+        XCTAssertEqual(String(text.characters), "Decisions see notes and site")
+        XCTAssertTrue(text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
 }
