@@ -54,7 +54,12 @@ enum TranscriptionCoordinator {
     static func humCloudResult(for error: Error) -> HumAccount.CloudResult? {
         guard let client = error as? RemoteTranscriptionClient.ClientError else { return nil }
         switch client {
-        case .humCloud(let api): return api.isEntitlementRefusal || api == .invalidToken ? .refused(api) : nil
+        case .humCloud(let api):
+            if api.isEntitlementRefusal || api == .invalidToken { return .refused(api) }
+            switch api {
+            case .upstream, .offline, .network: return .unreachable
+            default: return nil  // busy or too large: this Mac's model takes it quietly
+            }
         case .network: return .unreachable
         case .httpStatus(let code) where (500...599).contains(code): return .unreachable
         default: return nil

@@ -239,10 +239,12 @@ final class HumSync: ObservableObject {
 
     private func resetState() {
         pushTask?.cancel()
-        for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey, Self.uploadedHistoryKey] {
+        for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey,
+                    Self.historyUpdatedAtKey, Self.uploadedHistoryKey] {
             meta.removeObject(forKey: key)
         }
         historyEnabled = false
+        lastHistoryRevision = nil
         status = .off
     }
 
@@ -355,10 +357,8 @@ final class HumSync: ObservableObject {
         localDocument = stamped
         status = .syncing
         let api = makeAPI()
-        let store = tokenStore
         do {
-            guard let token = await readToken(store) else { status = .off; return }
-            let remote = try await Task.detached { try await api.getSync(token: token) }.value
+            let remote = try await call(api) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
 
             if !meta.bool(forKey: Self.firstChoiceKey) {
@@ -369,31 +369,67 @@ final class HumSync: ObservableObject {
                     return
                 }
             }
-            try await exchange(local: stamped, remote: remote, api: api, token: token, owner: owner)
+            try await exchangeRetryingConflict(local: stamped, remote: remote, api: api, owner: owner)
+        } catch HumAPIError.noLocalToken {
+            status = .off
         } catch {
             if stillOwned(by: owner) { status = .failed }
         }
     }
 
+    /// 409 `conflict`: the account changed underneath (history deleted on another Mac).
+    /// Pull again and redo the exchange once.
+    private func exchangeRetryingConflict(
+        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: String?
+    ) async throws {
+        do {
+            try await exchange(local: local, remote: remote, api: api, owner: owner)
+        } catch HumAPIError.conflict {
+            let fresh = try await call(api) { try await $0.getSync(token: $1) }
+            guard stillOwned(by: owner) else { return }
+            try await exchange(local: localDocument, remote: fresh, api: api, owner: owner)
+        }
+    }
+
     private func exchange(
-        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, token: String, owner: String?
+        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: String?
     ) async throws {
         var merged = HumSyncEngine.merge(local: local, remote: remote)
-        let outgoing = HumSyncEngine.outgoing(local: local, remote: remote)
+        var outgoing = HumSyncEngine.outgoing(local: local, remote: remote)
+        if let change = resolveHistory(remote: remote) {
+            outgoing.historyEnabled = change.enabled
+            outgoing.historyUpdatedAt = change.at
+        }
+        outgoing.historyRevision = remote.historyRevision
         apply(merged)
-        if !outgoing.isEmpty {
-            let echoed = try await Task.detached { try await api.putSync(token: token, changes: outgoing) }.value
+        if !outgoing.isEmpty || outgoing.historyEnabled != nil {
+            let changes = outgoing
+            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: changes) }
             guard stillOwned(by: owner) else { return }
             merged = HumSyncEngine.merge(local: merged, remote: echoed)
             apply(merged)
+            _ = resolveHistory(remote: echoed)
         }
-        // Another Mac pressed "Delete synced history": stop uploading here too.
-        if remote.historyEnabled == false, historyEnabled {
-            setHistoryLocally(false)
-            meta.removeObject(forKey: Self.uploadedHistoryKey)
-        }
-        if historyEnabled { try await uploadHistory(api: api, token: token, owner: owner) }
+        if historyEnabled { try await uploadHistory(api: api, owner: owner) }
         if stillOwned(by: owner) { status = .synced(now()) }
+    }
+
+    /// The history switch has its own timestamp and the newest change wins. Adopts the
+    /// account's value when it is newer; returns this Mac's change when this Mac's is newer.
+    private func resolveHistory(remote: HumSyncDocument) -> (enabled: Bool, at: Date)? {
+        let localAt = historyUpdatedAt
+        if let value = remote.historyEnabled {
+            let remoteAt = remote.historyUpdatedAt ?? .distantPast
+            if localAt == nil || remoteAt >= localAt! {
+                if value != historyEnabled || localAt != remote.historyUpdatedAt {
+                    if !value, historyEnabled { meta.removeObject(forKey: Self.uploadedHistoryKey) }
+                    setHistoryLocally(value, at: remote.historyUpdatedAt)
+                }
+                return nil
+            }
+            return value == historyEnabled ? nil : (historyEnabled, localAt!)
+        }
+        return localAt.map { (historyEnabled, $0) }
     }
 
     /// Writes the merged values into the app's settings without treating them as local edits.
@@ -418,6 +454,8 @@ final class HumSync: ObservableObject {
         }
         var stored = merged
         stored.historyEnabled = nil
+        stored.historyUpdatedAt = nil
+        stored.historyRevision = nil
         localDocument = stored
         lastSeenSignature = syncedSignature()
     }
@@ -428,25 +466,25 @@ final class HumSync: ObservableObject {
         guard isEligible() else { return }
         let owner = accountID()
         let api = makeAPI()
-        let store = tokenStore
         status = .syncing
         do {
-            guard let token = await readToken(store) else { status = .off; return }
-            let remote = try await Task.detached { try await api.getSync(token: token) }.value
+            let remote = try await call(api) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
             let (stamped, _) = stampedLocal()
             meta.set(true, forKey: Self.firstChoiceKey)
             if keepThisMac {
                 let local = HumSyncEngine.keepThisMac(local: stamped, remote: remote, now: now())
                 localDocument = local
-                try await exchange(local: local, remote: remote, api: api, token: token, owner: owner)
+                try await exchangeRetryingConflict(local: local, remote: remote, api: api, owner: owner)
             } else {
                 // The account's settings and dictionary replace this Mac's.
                 var adopted = remote
                 adopted.historyEnabled = nil
                 writeSettings(adopted)
-                try await exchange(local: adopted, remote: remote, api: api, token: token, owner: owner)
+                try await exchangeRetryingConflict(local: adopted, remote: remote, api: api, owner: owner)
             }
+        } catch HumAPIError.noLocalToken {
+            status = .off
         } catch {
             if stillOwned(by: owner) { status = .failed }
         }
@@ -458,17 +496,35 @@ final class HumSync: ObservableObject {
         bindToAccount()
         guard isEligible() else { return }
         let owner = accountID()
-        setHistoryLocally(enabled)
+        setHistoryLocally(enabled, at: now())
         let api = makeAPI()
-        let store = tokenStore
-        guard let token = await readToken(store) else { return }
         do {
-            var change = HumSyncDocument()
-            change.historyEnabled = enabled
-            _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
-            if enabled { try await uploadHistory(api: api, token: token, owner: owner) }
+            try await pushHistorySwitch(api: api, owner: owner)
+            if historyEnabled { try await uploadHistory(api: api, owner: owner) }
+        } catch HumAPIError.noLocalToken {
+            return
         } catch {
             if stillOwned(by: owner) { status = .failed }
+        }
+    }
+
+    /// Sends this Mac's history switch with the last known history revision. On 409 (history
+    /// was deleted on another Mac since) pull again: if the account's change is newer it wins,
+    /// otherwise send once more with the fresh revision.
+    private func pushHistorySwitch(api: HumAPI, owner: String?) async throws {
+        var change = HumSyncDocument(historyEnabled: historyEnabled, historyUpdatedAt: historyUpdatedAt ?? now())
+        change.historyRevision = lastHistoryRevision
+        do {
+            let sent = change
+            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
+            _ = resolveHistory(remote: echoed)
+        } catch HumAPIError.conflict {
+            let fresh = try await call(api) { try await $0.getSync(token: $1) }
+            guard stillOwned(by: owner), resolveHistory(remote: fresh) != nil else { return }
+            change.historyRevision = fresh.historyRevision
+            let sent = change
+            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
+            _ = resolveHistory(remote: echoed)
         }
     }
 
@@ -478,34 +534,56 @@ final class HumSync: ObservableObject {
         guard isEligible(), !isDeletingHistory else { return }
         isDeletingHistory = true
         defer { isDeletingHistory = false }
+        let owner = accountID()
         let api = makeAPI()
-        let store = tokenStore
-        guard let token = await readToken(store) else { return }
         // Off everywhere first, so no Mac re-uploads between the two calls.
-        setHistoryLocally(false)
+        setHistoryLocally(false, at: now())
         meta.removeObject(forKey: Self.uploadedHistoryKey)
         do {
-            var change = HumSyncDocument()
-            change.historyEnabled = false
-            _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
-            try await Task.detached { try await api.deleteHistory(token: token) }.value
+            try await pushHistorySwitch(api: api, owner: owner)
+            try await call(api) { try await $0.deleteHistory(token: $1) }
         } catch {
             status = .failed
         }
     }
 
-    private func setHistoryLocally(_ enabled: Bool) {
-        historyEnabled = enabled
-        meta.set(enabled, forKey: Self.historyEnabledKey)
+    static let historyUpdatedAtKey = "humSyncHistoryUpdatedAt"
+
+    /// When the history switch last changed (here, or the account's change this Mac adopted).
+    private var historyUpdatedAt: Date? {
+        meta.object(forKey: Self.historyUpdatedAtKey) as? Date
     }
 
-    private func uploadHistory(api: HumAPI, token: String, owner: String?) async throws {
+    private func setHistoryLocally(_ enabled: Bool, at date: Date?) {
+        historyEnabled = enabled
+        meta.set(enabled, forKey: Self.historyEnabledKey)
+        if let date { meta.set(date, forKey: Self.historyUpdatedAtKey) } else { meta.removeObject(forKey: Self.historyUpdatedAtKey) }
+    }
+
+    private func uploadHistory(api: HumAPI, owner: String?) async throws {
         var uploaded = Set(meta.stringArray(forKey: Self.uploadedHistoryKey) ?? [])
-        let pending = historyItems().filter { !uploaded.contains($0.clientId) }
-        for start in stride(from: 0, to: pending.count, by: 50) {
+        var queue = historyItems().filter { !uploaded.contains($0.clientId) }
+            .chunked(into: 50)
+        while !queue.isEmpty {
             guard stillOwned(by: owner), historyEnabled else { return }
-            let batch = Array(pending[start..<min(start + 50, pending.count)])
-            try await Task.detached { try await api.uploadHistory(token: token, items: batch) }.value
+            let batch = queue.removeFirst()
+            do {
+                try await call(api) { try await $0.uploadHistory(token: $1, items: batch) }
+            } catch HumAPIError.tooLarge where batch.count > 1 {
+                // Too large: send it in two halves.
+                let half = batch.count / 2
+                queue.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
+                continue
+            } catch HumAPIError.tooLarge {
+                // One entry the server will never take: skip it rather than block the rest.
+            } catch HumAPIError.historyDisabled {
+                // The account has history off (another Mac deleted it): stop, and let the next
+                // pull bring the account's switch and its time.
+                meta.removeObject(forKey: Self.uploadedHistoryKey)
+                setHistoryLocally(false, at: nil)
+                scheduleCycle()
+                return
+            }
             guard stillOwned(by: owner) else { return }
             uploaded.formUnion(batch.map(\.clientId))
             meta.set(Array(uploaded), forKey: Self.uploadedHistoryKey)
@@ -522,8 +600,21 @@ final class HumSync: ObservableObject {
             }
     }
 
-    private func readToken(_ store: HumDeviceTokenStore) async -> String? {
-        await Task.detached(priority: .utility) { store.read()?.token }.value
+    /// Last `X-Hum-History-Revision` seen from a pull.
+    private var lastHistoryRevision: String?
+
+    /// One authorized call off the main thread, with the rotated-token fallback. Remembers the
+    /// history revision of every sync reply.
+    @discardableResult
+    private func call<T: Sendable>(
+        _ api: HumAPI, _ body: @escaping @Sendable (HumAPI, String) async throws -> T
+    ) async throws -> T {
+        let store = tokenStore
+        let result = try await Task.detached(priority: .utility) {
+            try await store.withToken { try await body(api, $0) }
+        }.value
+        if let doc = result as? HumSyncDocument, let revision = doc.historyRevision { lastHistoryRevision = revision }
+        return result
     }
 
     // MARK: Previews
@@ -534,4 +625,10 @@ final class HumSync: ObservableObject {
         historyEnabled = history
     }
     #endif
+}
+
+private extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
+    }
 }

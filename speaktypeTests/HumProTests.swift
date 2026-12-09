@@ -15,10 +15,12 @@ final class HumStubProtocol: URLProtocol {
 
     nonisolated(unsafe) static var handler: ((URLRequest, Data) -> (Int, Data))?
     nonisolated(unsafe) static var recorded: [Recorded] = []
+    /// Headers on every stubbed reply (for example `X-Hum-History-Revision`).
+    nonisolated(unsafe) static var responseHeaders: [String: String] = [:]
     private static let lock = NSLock()
 
     static func reset() {
-        lock.lock(); recorded = []; handler = nil; lock.unlock()
+        lock.lock(); recorded = []; handler = nil; responseHeaders = [:]; lock.unlock()
     }
 
     static var requests: [Recorded] { lock.lock(); defer { lock.unlock() }; return recorded }
@@ -33,9 +35,10 @@ final class HumStubProtocol: URLProtocol {
             method: request.httpMethod ?? "GET", url: request.url!,
             headers: request.allHTTPHeaderFields ?? [:], body: body))
         let handler = Self.handler
+        let headers = Self.responseHeaders
         Self.lock.unlock()
         let (status, data) = handler?(request, body) ?? (404, Data())
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -404,6 +407,106 @@ final class HumAccountTests: XCTestCase {
         XCTAssertTrue(HumAPIError.trialOver.isEntitlementRefusal)
         XCTAssertFalse(HumAPIError.invalidToken.isEntitlementRefusal)
     }
+
+    /// Backend review: the extra contract codes.
+    func testMoreErrorCodesFromContract() {
+        func code(_ status: Int, _ error: String, retryAfter: String? = nil) -> HumAPIError {
+            HumAPIError.from(status: status, body: json(["error": error, "message": "x"]), retryAfter: retryAfter)
+        }
+        XCTAssertEqual(code(429, "busy", retryAfter: "2"), .busy(retryAfter: 2))
+        XCTAssertEqual(code(409, "conflict"), .conflict)
+        XCTAssertEqual(code(413, "too_large"), .tooLarge)
+        XCTAssertEqual(code(502, "upstream"), .upstream)
+        XCTAssertEqual(code(503, "offline"), .offline)
+        XCTAssertEqual(code(503, "trial_paused"), .trialPaused)
+        XCTAssertEqual(code(403, "history_disabled"), .historyDisabled)
+        XCTAssertEqual(code(403, "no_entitlement"), .noEntitlement)
+        XCTAssertEqual(code(404, "no_subscription"), .noSubscription)
+        XCTAssertTrue(HumAPIError.trialPaused.isEntitlementRefusal, "trials paused: use the Mac's model")
+        XCTAssertFalse(HumAPIError.historyDisabled.isEntitlementRefusal, "history off never pauses Hum Cloud")
+        XCTAssertTrue(HumAPIError.offline.isTemporaryOutage)
+        XCTAssertTrue(HumAPIError.upstream.isTemporaryOutage)
+        XCTAssertFalse(HumAPIError.tooLarge.isTemporaryOutage)
+        XCTAssertFalse(HumAPIError.trialPaused.isTemporaryOutage)
+    }
+
+    func testBusyIsRetriedWithBackoffThenGivesUp() async throws {
+        var api = HumAPI(session: HumStubProtocol.session, baseURL: devBase)
+        api.busyRetryDelays = [0.01, 0.01]
+        var calls = 0
+        HumStubProtocol.handler = { _, _ in
+            calls += 1
+            return calls < 3 ? (429, json(["error": "busy"])) : (200, meJSON())
+        }
+        let me = try await api.me(token: "t")
+        XCTAssertEqual(me.profile.email, "anna@example.com")
+        XCTAssertEqual(HumStubProtocol.requests.count, 3)
+
+        HumStubProtocol.reset()
+        HumStubProtocol.handler = { _, _ in (429, json(["error": "busy"])) }
+        do {
+            _ = try await api.me(token: "t")
+            XCTFail("expected busy")
+        } catch let error as HumAPIError {
+            XCTAssertEqual(error, .busy(retryAfter: nil))
+        }
+        XCTAssertEqual(HumStubProtocol.requests.count, 3, "two retries, then give up")
+    }
+
+    /// Backend review: after a rotation the old token stays until the new one has worked.
+    func testRotatedTokenKeepsTheOldOneUntilTheNewOneWorks() async throws {
+        store.save(HumDeviceCredential(token: "old", expiresAt: nil))
+        suite.set(meJSON(), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        HumStubProtocol.handler = { _, _ in (200, meJSON(rotated: "new")) }
+        await account.refresh()
+        XCTAssertEqual(store.read(), HumDeviceCredential(token: "new", expiresAt: nil, previousToken: "old"))
+
+        // The new token is refused: the old one still works, so the Mac goes back to it.
+        HumStubProtocol.reset()
+        HumStubProtocol.handler = { request, _ in
+            request.value(forHTTPHeaderField: "Authorization") == "Bearer new" ? (401, json(["error": "invalid_token"])) : (200, meJSON())
+        }
+        await account.refresh()
+        XCTAssertTrue(account.isSignedIn)
+        XCTAssertEqual(store.read(), HumDeviceCredential(token: "old", expiresAt: nil))
+
+        // A later rotation whose new token works drops the old one.
+        HumStubProtocol.handler = { _, _ in (200, meJSON(rotated: "newer")) }
+        await account.refresh()
+        HumStubProtocol.handler = { _, _ in (200, meJSON()) }
+        await account.refresh()
+        XCTAssertEqual(store.read(), HumDeviceCredential(token: "newer", expiresAt: nil))
+    }
+
+    /// Backend review: 404 `no_subscription` (nothing to manage yet) opens checkout instead.
+    func testManageWithoutSubscriptionOpensCheckout() async throws {
+        store.save(HumDeviceCredential(token: "t", expiresAt: nil))
+        suite.set(meJSON(plan: "trial"), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        HumStubProtocol.handler = { request, _ in
+            request.url!.path == "/v1/portal"
+                ? (404, json(["error": "no_subscription", "message": "x"]))
+                : (200, json(["url": "https://sandbox.polar.sh/checkout/2"]))
+        }
+        await account.openPortal()
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://sandbox.polar.sh/checkout/2"])
+        XCTAssertEqual(HumStubProtocol.requests.map(\.url.path), ["/v1/portal", "/v1/checkout"])
+        XCTAssertFalse(account.cloudUnreachable)
+    }
+
+    /// Backend review: 503 `trial_paused` uses the Mac's model with its own line, not "trial over".
+    func testTrialsPausedIsNotTrialOver() {
+        store.save(HumDeviceCredential(token: "t", expiresAt: nil))
+        suite.set(meJSON(plan: "trial"), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        XCTAssertTrue(HumCloudAccess.isUsable())
+        account.noteCloudResult(.refused(.trialPaused))
+        XCTAssertFalse(HumCloudAccess.isUsable(), "this Mac's model for now")
+        XCTAssertEqual(account.consumeRecorderNotice(), "Hum Cloud trials are paused for now. Hum uses your Mac's model.")
+        XCTAssertEqual(account.profile?.plan, .trial, "the plan is untouched")
+        XCTAssertNil(account.profile?.notice)
+    }
 }
 
 // MARK: - Hum Cloud routing, transcription and polish
@@ -515,6 +618,50 @@ final class HumCloudRoutingTests: XCTestCase {
         XCTAssertEqual(
             TranscriptionCoordinator.humCloudResult(for: RemoteTranscriptionClient.ClientError.network("x", transient: true)).map { "\($0)" },
             "unreachable")
+    }
+
+    /// Backend review: 413, 502 and 503 go to the Mac's model at once (no WAV re-upload, no
+    /// waiting); outages keep the recording for a later retry.
+    func testRelayOutagesFallBackToThisMac() async throws {
+        let wav = try makeWav(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        let model = try XCTUnwrap(RemoteTranscriptionModel.defaultModel(for: .humCloud))
+        let cases: [(Int, String, HumAPIError, retryLater: Bool, result: String?)] = [
+            (413, "too_large", .tooLarge, false, nil),
+            (502, "upstream", .upstream, true, "unreachable"),
+            (503, "offline", .offline, true, "unreachable"),
+            (503, "trial_paused", .trialPaused, false, "refused(speaktype.HumAPIError.trialPaused)"),
+        ]
+        for (status, code, expected, retryLater, result) in cases {
+            HumStubProtocol.reset()
+            HumStubProtocol.handler = { _, _ in (status, json(["error": code, "message": "x"])) }
+            do {
+                _ = try await RemoteTranscriptionClient(provider: .humCloud, model: model)
+                    .transcribeDetailed(audioFile: wav, language: "auto")
+                XCTFail("expected \(code)")
+            } catch let RemoteTranscriptionClient.ClientError.humCloud(error) {
+                XCTAssertEqual(error, expected)
+                XCTAssertEqual(HumStubProtocol.requests.count, 1, "\(code): one request, then the Mac's model")
+                let failure = RemoteTranscriptionClient.ClientError.humCloud(error)
+                XCTAssertEqual(failure.allowsBackgroundRetry, retryLater, code)
+                XCTAssertEqual(TranscriptionCoordinator.humCloudResult(for: failure).map { "\($0)" }, result, code)
+            }
+        }
+    }
+
+    func testRelayBusyIsRetried() async throws {
+        let wav = try makeWav(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        let model = try XCTUnwrap(RemoteTranscriptionModel.defaultModel(for: .humCloud))
+        var calls = 0
+        HumStubProtocol.handler = { _, _ in
+            calls += 1
+            return calls == 1 ? (429, json(["error": "busy"])) : (200, json(["text": "Hej"]))
+        }
+        let outcome = try await RemoteTranscriptionClient(provider: .humCloud, model: model)
+            .transcribeDetailed(audioFile: wav, language: "auto")
+        XCTAssertEqual(outcome.text, "Hej")
+        XCTAssertEqual(HumStubProtocol.requests.count, 2)
     }
 
     func testPolishThroughRelay() async throws {
@@ -845,6 +992,172 @@ final class HumSyncServiceTests: XCTestCase {
         XCTAssertTrue(HumStubProtocol.requests.contains { $0.method == "DELETE" && $0.url.path == "/v1/sync/history" })
         let lastPut = try XCTUnwrap(HumStubProtocol.requests.last { $0.method == "PUT" })
         XCTAssertEqual(try JSONDecoder().decode(HumSyncDocument.self, from: lastPut.body).historyEnabled, false)
+    }
+
+    private func historyJSON(_ on: Bool, at ms: Double) -> Data {
+        json(["settings": [:], "dictionary": [:], "historyEnabled": ["value": on, "updatedAt": ms]])
+    }
+
+    /// Backend review: the history revision from a pull goes back with a history change.
+    func testHistoryRevisionIsSentBack() async throws {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        HumStubProtocol.responseHeaders = ["X-Hum-History-Revision": "42"]
+        HumStubProtocol.handler = { request, body in
+            switch (request.httpMethod ?? "", request.url!.path) {
+            case ("GET", _): return (200, self.historyJSON(false, at: 1_000))
+            case ("PUT", _): return (200, body)
+            default: return (204, Data())
+            }
+        }
+        let sync = makeSync()
+        await sync.syncNow()
+        await sync.setHistoryEnabled(true)
+        let put = try XCTUnwrap(HumStubProtocol.requests.last { $0.method == "PUT" })
+        XCTAssertEqual(put.headers["X-Hum-History-Revision"], "42")
+        let sent = try JSONDecoder().decode(HumSyncDocument.self, from: put.body)
+        XCTAssertEqual(sent.historyEnabled, true)
+        XCTAssertEqual(sent.historyUpdatedAt, Date(timeIntervalSince1970: 5_000), "sent as { value, updatedAt } in Unix ms")
+        XCTAssertTrue(String(data: put.body, encoding: .utf8)!.contains("\"updatedAt\":5000000"))
+    }
+
+    /// Backend review: 409 means pull again. This Mac's change is newer, so send it again
+    /// with the fresh revision.
+    func testConflictPullsAgainAndRetries() async throws {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        var puts = 0
+        HumStubProtocol.responseHeaders = ["X-Hum-History-Revision": "7"]
+        HumStubProtocol.handler = { request, body in
+            switch request.httpMethod ?? "" {
+            case "GET":
+                return (200, self.historyJSON(false, at: 1_000))
+            case "PUT":
+                puts += 1
+                return puts == 1 ? (409, json(["error": "conflict"])) : (200, body)
+            default: return (204, Data())
+            }
+        }
+        let sync = makeSync()
+        await sync.setHistoryEnabled(true)
+        let sent = HumStubProtocol.requests.filter { $0.method == "PUT" }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertNil(sent.first?.headers["X-Hum-History-Revision"], "no pull yet this session")
+        XCTAssertEqual(sent.last?.headers["X-Hum-History-Revision"], "7")
+        XCTAssertTrue(sync.historyEnabled)
+        XCTAssertNotEqual(sync.status, .failed)
+    }
+
+    /// 409 and the account's switch is newer (history deleted after this Mac's change): it wins.
+    func testConflictWithNewerAccountChangeAdoptsIt() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        HumStubProtocol.handler = { request, _ in
+            switch request.httpMethod ?? "" {
+            case "GET": return (200, self.historyJSON(false, at: 9_000_000))
+            case "PUT": return (409, json(["error": "conflict"]))
+            default: return (204, Data())
+            }
+        }
+        let sync = makeSync(history: [HumHistoryUpload(clientId: "1", text: "x", createdAt: 1, appName: nil, wordCount: 1)])
+        await sync.setHistoryEnabled(true)
+        XCTAssertFalse(sync.historyEnabled)
+        XCTAssertEqual(HumStubProtocol.requests.filter { $0.method == "PUT" }.count, 1)
+        XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "POST" }, "nothing uploaded")
+    }
+
+    /// A settings push that hits 409 also pulls again and retries once.
+    func testSyncConflictPullsAgain() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        settings.set("f13", forKey: "selectedHotkey")
+        var puts = 0
+        HumStubProtocol.handler = { request, body in
+            switch request.httpMethod ?? "" {
+            case "GET": return (200, json(["settings": [:], "dictionary": [:]]))
+            default:
+                puts += 1
+                return puts == 1 ? (409, json(["error": "conflict"])) : (200, body)
+            }
+        }
+        let sync = makeSync()
+        await sync.syncNow()
+        XCTAssertEqual(HumStubProtocol.requests.map(\.method), ["GET", "PUT", "GET", "PUT"])
+        XCTAssertEqual(sync.status, .synced(Date(timeIntervalSince1970: 5_000)))
+    }
+
+    /// Backend review: the history switch has its own time, and the newest change wins both ways.
+    func testHistorySwitchNewestWins() async throws {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        meta.set(Date(timeIntervalSince1970: 4_000), forKey: HumSync.historyUpdatedAtKey)
+        HumStubProtocol.handler = { request, body in
+            request.httpMethod == "GET" ? (200, self.historyJSON(false, at: 3_000_000)) : (request.httpMethod == "PUT" ? (200, body) : (204, Data()))
+        }
+        let sync = makeSync()
+        await sync.syncNow()
+        XCTAssertTrue(sync.historyEnabled, "this Mac turned it on later")
+        let put = try XCTUnwrap(HumStubProtocol.requests.last { $0.method == "PUT" })
+        XCTAssertEqual(try JSONDecoder().decode(HumSyncDocument.self, from: put.body).historyEnabled, true)
+
+        HumStubProtocol.reset()
+        HumStubProtocol.handler = { _, _ in (200, self.historyJSON(false, at: 4_500_000)) }
+        await sync.syncNow()
+        XCTAssertFalse(sync.historyEnabled, "another Mac turned it off later")
+        XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "PUT" })
+    }
+
+    /// Backend review: 403 `history_disabled` stops uploading and turns it off here.
+    func testHistoryDisabledStopsUploading() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        meta.set(Date(timeIntervalSince1970: 4_000), forKey: HumSync.historyUpdatedAtKey)
+        HumStubProtocol.handler = { request, _ in
+            switch request.httpMethod ?? "" {
+            case "GET": return (200, self.historyJSON(true, at: 4_000_000))
+            default: return (403, json(["error": "history_disabled"]))
+            }
+        }
+        let sync = makeSync(history: [HumHistoryUpload(clientId: "1", text: "x", createdAt: 1, appName: nil, wordCount: 1)])
+        await sync.syncNow()
+        XCTAssertFalse(sync.historyEnabled)
+        XCTAssertNil(meta.stringArray(forKey: HumSync.uploadedHistoryKey))
+        XCTAssertNotEqual(sync.status, .failed)
+    }
+
+    /// Backend review: 413 on a history batch sends it in halves; one entry that is still too
+    /// large is skipped instead of blocking the rest.
+    func testTooLargeHistoryIsSplit() async throws {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        meta.set(Date(timeIntervalSince1970: 4_000), forKey: HumSync.historyUpdatedAtKey)
+        let items = (1...3).map { HumHistoryUpload(clientId: "\($0)", text: $0 == 3 ? "huge" : "ok", createdAt: 1, appName: nil, wordCount: 1) }
+        HumStubProtocol.handler = { request, body in
+            if request.httpMethod == "GET" { return (200, self.historyJSON(true, at: 4_000_000)) }
+            let sent = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            return sent.count > 1 || sent.contains { $0["text"] as? String == "huge" } ? (413, json(["error": "too_large"])) : (204, Data())
+        }
+        let sync = makeSync(history: items)
+        await sync.syncNow()
+        XCTAssertEqual(Set(meta.stringArray(forKey: HumSync.uploadedHistoryKey) ?? []), ["1", "2", "3"])
+        let first = try XCTUnwrap(HumStubProtocol.requests.first { $0.method == "POST" })
+        XCTAssertTrue(String(data: first.body, encoding: .utf8)!.contains("\"appName\":\"\""), "the server needs appName as a string")
+        XCTAssertNotEqual(sync.status, .failed)
+    }
+
+    /// `GET /v1/sync/history` pages.
+    func testHistoryPagesFromTheAccount() async throws {
+        HumStubProtocol.handler = { request, _ in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+            return cursor == nil
+                ? (200, json(["items": [["clientId": "1", "text": "hej", "createdAt": 1, "appName": "Notes", "wordCount": 1]], "cursor": "a+b"]))
+                : (200, json(["items": [], "cursor": NSNull()]))
+        }
+        let api = HumAPI(session: HumStubProtocol.session, baseURL: devBase)
+        let first = try await api.history(token: "t")
+        XCTAssertEqual(first.items.first?.appName, "Notes")
+        XCTAssertEqual(first.cursor, "a+b")
+        let last = try await api.history(token: "t", cursor: first.cursor)
+        XCTAssertNil(last.cursor)
+        XCTAssertEqual(HumStubProtocol.requests.last?.url.path, "/v1/sync/history")
+        let sentCursor = URLComponents(url: HumStubProtocol.requests.last!.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+        XCTAssertEqual(sentCursor, "a+b")
     }
 
     func testAnotherMacTurningHistoryOffTurnsItOffHere() async {

@@ -222,13 +222,14 @@ final class HumAccount: ObservableObject {
         let store = tokenStore
         do {
             let me = try await Task.detached(priority: .utility) { () throws -> HumAPI.Me in
-                // A Keychain hiccup is not a sign-out: keep the account and try again later.
-                guard let credential = store.read() else { throw HumAPIError.noLocalToken }
-                let me = try await api.me(token: credential.token)
-                if let rotated = me.rotatedToken {
-                    var next = rotated
-                    if next.expiresAt == nil { next.expiresAt = credential.expiresAt }
-                    if !store.save(next) { store.save(next) }  // one retry; the backend should also accept the old token briefly
+                // A Keychain hiccup is not a sign-out (noLocalToken): keep the account.
+                var used: String?
+                let me = try await store.withToken { token in
+                    used = token
+                    return try await api.me(token: token)
+                }
+                if let rotated = me.rotatedToken, let used, let current = store.read(), current.token == used {
+                    store.rotate(to: rotated, from: current)
                 }
                 return me
             }.value
@@ -294,6 +295,11 @@ final class HumAccount: ObservableObject {
             case .noEntitlement:
                 setSuspended(now().addingTimeInterval(3600))
                 queueNotice(for: .proEnded, profile: profile)
+            case .trialPaused:
+                // New trials are paused for everyone; the plan itself is unchanged.
+                setSuspended(now().addingTimeInterval(3600))
+                queueNotice(key: "trial-paused-\(Int(now().timeIntervalSince1970 / 86_400))",
+                            text: Self.trialPausedText, oncePerKey: true)
             case .invalidToken:
                 // Maybe the token was just rotated: `/v1/me` re-reads it and signs out only
                 // if the server refuses the current one too.
@@ -322,6 +328,8 @@ final class HumAccount: ObservableObject {
         TranscriptionModeUserDefaults.selectedRemoteProvider == .humCloud
             || UserDefaults.standard.string(forKey: WritingPolishUserDefaults.cleanupProviderKey) == CleanupProvider.humCloud.rawValue
     }
+
+    static let trialPausedText = "Hum Cloud trials are paused for now. Hum uses your Mac's model."
 
     static func recorderText(for notice: HumAccountProfile.Notice, profile: HumAccountProfile?) -> String {
         switch notice {
@@ -373,10 +381,19 @@ final class HumAccount: ObservableObject {
         let store = tokenStore
         do {
             let url = try await Task.detached(priority: .userInitiated) { () throws -> URL in
-                guard let token = store.read()?.token else { throw HumAPIError.noLocalToken }
-                return try await fetch(api, token)
+                try await store.withToken { try await fetch(api, $0) }
             }.value
             openURL(url)
+        } catch HumAPIError.noSubscription {
+            // Nothing to manage yet (for example a trial): Manage opens checkout instead.
+            let interval = profile?.interval ?? .year
+            if let url = try? await Task.detached(priority: .userInitiated, operation: { () throws -> URL in
+                try await store.withToken { try await api.checkoutURL(token: $0, interval: interval) }
+            }).value {
+                openURL(url)
+            } else {
+                cloudUnreachable = true
+            }
         } catch HumAPIError.invalidToken {
             await clearSession(notice: nil)
         } catch {
@@ -390,7 +407,7 @@ final class HumAccount: ObservableObject {
         let api = makeAPI()
         let store = tokenStore
         await Task.detached(priority: .userInitiated) {
-            if let token = store.read()?.token { try? await api.signOut(token: token) }
+            _ = try? await store.withToken { try await api.signOut(token: $0) }
         }.value
         await clearSession(notice: usesHumCloud ? "Signed out of Hum. Using this Mac's model." : nil)
     }

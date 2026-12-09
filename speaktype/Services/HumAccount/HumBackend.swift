@@ -75,6 +75,15 @@ nonisolated enum HumBackend {
 nonisolated struct HumDeviceCredential: Codable, Equatable {
     var token: String
     var expiresAt: Date?
+    /// After `/v1/me` rotates the token, the old one is kept until a call with the new one
+    /// succeeds (the server accepts the old one for 24 hours).
+    var previousToken: String?
+
+    init(token: String, expiresAt: Date?, previousToken: String? = nil) {
+        self.token = token
+        self.expiresAt = expiresAt
+        self.previousToken = previousToken
+    }
 }
 
 /// Keychain storage for the device token. A separate service per build (see `HumBackend`).
@@ -124,6 +133,42 @@ nonisolated struct HumDeviceTokenStore {
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// Runs one authorized call. A 401 on a freshly rotated token retries with the previous
+    /// one and goes back to it; a success with the new one drops the previous one.
+    /// Blocking Keychain work: call from a detached task.
+    func withToken<T>(_ call: (String) async throws -> T) async throws -> T {
+        guard let credential = read() else { throw HumAPIError.noLocalToken }
+        do {
+            let result = try await call(credential.token)
+            confirmWorking(credential.token)
+            return result
+        } catch HumAPIError.invalidToken where credential.previousToken != nil {
+            let previous = credential.previousToken!
+            let result = try await call(previous)
+            // The rotated token never took: keep using the one that works.
+            if read()?.token == credential.token {
+                save(HumDeviceCredential(token: previous, expiresAt: credential.expiresAt))
+            }
+            return result
+        }
+    }
+
+    /// A call with `token` worked: the previous token is no longer needed.
+    func confirmWorking(_ token: String) {
+        guard var current = read(), current.token == token, current.previousToken != nil else { return }
+        current.previousToken = nil
+        save(current)
+    }
+
+    /// Stores a token `/v1/me` just rotated to, keeping `used` as the fallback.
+    @discardableResult
+    func rotate(to rotated: HumDeviceCredential, from used: HumDeviceCredential) -> Bool {
+        var next = rotated
+        if next.expiresAt == nil { next.expiresAt = used.expiresAt }
+        next.previousToken = used.token
+        return save(next) || save(next)  // one retry
     }
 
     @discardableResult

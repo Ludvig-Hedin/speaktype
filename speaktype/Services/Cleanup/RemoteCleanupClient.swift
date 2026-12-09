@@ -141,11 +141,23 @@ nonisolated enum RemoteCleanupClient {
             provider: .openRouter, modelID: CleanupModel.defaultModelID, transcript: transcript,
             instruction: instruction, wrapInTags: wrapInTags)
         do {
-            let text = try await send(request, body: body, provider: .humCloud)
+            let text: String
+            do {
+                text = try await send(request, body: body, provider: .humCloud)
+            } catch CleanupError.humCloud(.busy(let retryAfter)) {
+                // Busy: one short retry, then the raw text stands.
+                try await Task.sleep(for: .milliseconds(Int(min(retryAfter ?? 0.5, 2) * 1000)))
+                text = try await send(request, body: body, provider: .humCloud)
+            }
             HumAccount.reportCloudResult(.success)
+            await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(token) }.value
             return text
         } catch CleanupError.humCloud(let error) {
-            if error.isEntitlementRefusal || error == .invalidToken { HumAccount.reportCloudResult(.refused(error)) }
+            if error.isEntitlementRefusal || error == .invalidToken {
+                HumAccount.reportCloudResult(.refused(error))
+            } else if error == .upstream || error == .offline {
+                HumAccount.reportCloudResult(.unreachable)
+            }
             throw CleanupError.humCloud(error)
         }
     }
@@ -166,8 +178,9 @@ nonisolated enum RemoteCleanupClient {
         }
 
         guard let http = response as? HTTPURLResponse else { throw CleanupError.emptyResponse }
-        if provider == .humCloud, [400, 401, 402, 403].contains(http.statusCode) {
-            throw CleanupError.humCloud(HumAPIError.from(status: http.statusCode, body: data))
+        if provider == .humCloud, http.statusCode == 400 || HumAPIError.humCloudStatuses.contains(http.statusCode) {
+            throw CleanupError.humCloud(HumAPIError.from(
+                status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After")))
         }
         switch http.statusCode {
         case 200...299: break

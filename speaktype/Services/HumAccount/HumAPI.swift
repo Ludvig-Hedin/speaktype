@@ -117,11 +117,36 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
     case badResponse
     /// This Mac couldn't read its own token (Keychain hiccup). Not a sign-out.
     case noLocalToken
+    /// 429 `busy`: too many requests, try again shortly.
+    case busy(retryAfter: Double?)
+    /// 409 `conflict`: the account changed underneath (history deleted elsewhere). Re-pull.
+    case conflict
+    /// 413 `too_large`.
+    case tooLarge
+    /// 502 `upstream`: the speech service failed this request.
+    case upstream
+    /// 503 `offline`: Hum Cloud is temporarily unavailable.
+    case offline
+    /// 503 `trial_paused`: new trials are paused for everyone. Not the same as trial over.
+    case trialPaused
+    /// 403 `history_disabled`: the account has history sync off.
+    case historyDisabled
+    /// 404 `no_subscription`: nothing to manage yet.
+    case noSubscription
 
     /// The server refused Hum Cloud for this account: switch to the Mac's model.
     var isEntitlementRefusal: Bool {
         switch self {
-        case .quotaReached, .trialOver, .noEntitlement: return true
+        case .quotaReached, .trialOver, .noEntitlement, .trialPaused: return true
+        default: return false
+        }
+    }
+
+    /// Hum Cloud is there but couldn't take this request right now: use the Mac's model,
+    /// keep the recording, and try Hum Cloud again next time.
+    var isTemporaryOutage: Bool {
+        switch self {
+        case .upstream, .offline, .busy, .network: return true
         default: return false
         }
     }
@@ -137,20 +162,40 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
         case .network: return "Can't reach Hum Cloud."
         case .badResponse: return "Unexpected reply from Hum Cloud."
         case .noLocalToken: return "Couldn't read the Hum sign-in on this Mac."
+        case .busy: return "Hum Cloud is busy."
+        case .conflict: return "Hum Cloud changed. Syncing again."
+        case .tooLarge: return "Too large for Hum Cloud."
+        case .upstream: return "Hum Cloud couldn't finish this one."
+        case .offline: return "Hum Cloud is unavailable for now."
+        case .trialPaused: return "Hum Cloud trials are paused for now."
+        case .historyDisabled: return "History sync is off."
+        case .noSubscription: return "No subscription to manage."
         }
     }
 
-    static func from(status: Int, body: Data) -> HumAPIError {
+    static func from(status: Int, body: Data, retryAfter: String? = nil) -> HumAPIError {
         let code = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
         switch (status, code) {
         case (401, _): return .invalidToken
         case (402, "trial_over"): return .trialOver
         case (402, _): return .quotaReached
+        case (403, "history_disabled"): return .historyDisabled
         case (403, _): return .noEntitlement
+        case (404, "no_subscription"): return .noSubscription
+        case (409, _): return .conflict
+        case (413, _): return .tooLarge
+        case (429, _): return .busy(retryAfter: retryAfter.flatMap(Double.init))
+        case (502, _): return .upstream
+        case (503, "trial_paused"): return .trialPaused
+        case (503, _): return .offline
         case (400, "invalid_code"): return .invalidCode
         default: return .server(status: status, code: code)
         }
     }
+
+    /// Statuses Hum Cloud answers with its own error codes; the relay clients hand these to
+    /// `from(status:body:)` instead of treating them like any provider's HTTP error.
+    static let humCloudStatuses: Set<Int> = [401, 402, 403, 404, 409, 413, 429, 502, 503]
 
     static func from(urlError: Error) -> HumAPIError {
         let transientCodes: [URLError.Code] = [
@@ -226,17 +271,82 @@ nonisolated struct HumSyncWord: Codable, Equatable {
 nonisolated struct HumSyncDocument: Codable, Equatable {
     var settings: [String: HumSyncSetting] = [:]
     var dictionary: [String: HumSyncWord] = [:]
+    /// History sync on or off for the account, with when it last changed. Newest wins.
     var historyEnabled: Bool?
+    var historyUpdatedAt: Date?
+    /// `X-Hum-History-Revision` from the last pull; sent back with a change so the server can
+    /// refuse a stale "history on" after a deletion (409). Not part of the body.
+    var historyRevision: String?
 
     var isEmpty: Bool { settings.isEmpty && dictionary.isEmpty }
+
+    init(settings: [String: HumSyncSetting] = [:], dictionary: [String: HumSyncWord] = [:],
+         historyEnabled: Bool? = nil, historyUpdatedAt: Date? = nil) {
+        self.settings = settings
+        self.dictionary = dictionary
+        self.historyEnabled = historyEnabled
+        self.historyUpdatedAt = historyUpdatedAt
+    }
+
+    enum CodingKeys: String, CodingKey { case settings, dictionary, historyEnabled, historyUpdatedAt }
+    private struct HistoryEntry: Codable { var value: Bool; var updatedAt: Double? }
+
+    /// Wire shape: `historyEnabled: { value, updatedAt }` (Unix ms), like a setting.
+    /// A plain boolean (older server) is read too.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        settings = try c.decodeIfPresent([String: HumSyncSetting].self, forKey: .settings) ?? [:]
+        dictionary = try c.decodeIfPresent([String: HumSyncWord].self, forKey: .dictionary) ?? [:]
+        if let entry = try? c.decodeIfPresent(HistoryEntry.self, forKey: .historyEnabled) {
+            historyEnabled = entry.value
+            historyUpdatedAt = entry.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+        } else {
+            historyEnabled = try? c.decodeIfPresent(Bool.self, forKey: .historyEnabled)
+            historyUpdatedAt = try c.decodeFlexibleDate(.historyUpdatedAt)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(settings, forKey: .settings)
+        try c.encode(dictionary, forKey: .dictionary)
+        if let historyEnabled {
+            let stamp = historyUpdatedAt.map { ($0.timeIntervalSince1970 * 1000).rounded() }
+            try c.encode(HistoryEntry(value: historyEnabled, updatedAt: stamp), forKey: .historyEnabled)
+        }
+    }
+}
+
+nonisolated struct HumHistoryPage: Decodable, Equatable {
+    var items: [HumHistoryUpload]
+    var cursor: String?
 }
 
 nonisolated struct HumHistoryUpload: Codable, Equatable {
     var clientId: String
     var text: String
     var createdAt: Double
-    var appName: String?
+    /// Always sent as a string (empty when unknown): the server requires one.
+    var appName: String
     var wordCount: Int
+
+    init(clientId: String, text: String, createdAt: Double, appName: String?, wordCount: Int) {
+        self.clientId = clientId
+        self.text = text
+        self.createdAt = createdAt
+        self.appName = appName ?? ""
+        self.wordCount = wordCount
+    }
+
+    enum CodingKeys: String, CodingKey { case clientId, text, createdAt, appName, wordCount }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clientId = try c.decode(String.self, forKey: .clientId)
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decode(Double.self, forKey: .createdAt)
+        appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
+        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
+    }
 }
 
 // MARK: - Client
@@ -246,6 +356,8 @@ nonisolated struct HumHistoryUpload: Codable, Equatable {
 nonisolated struct HumAPI {
     var session: URLSession
     var baseURL: URL
+    /// Waits before retrying a 429 `busy` reply (a `Retry-After` up to 5 s wins).
+    var busyRetryDelays: [Double] = [0.5, 1.5]
 
     static var live: HumAPI { HumAPI(session: HumNetwork.session, baseURL: HumBackend.apiBase) }
 
@@ -265,7 +377,25 @@ nonisolated struct HumAPI {
         return request
     }
 
+    /// Sends, retrying a 429 `busy` reply with a short backoff (it was not processed).
     func send(_ request: URLRequest) async throws -> Data {
+        try await sendReturningResponse(request).data
+    }
+
+    func sendReturningResponse(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
+        var attempt = 0
+        while true {
+            do {
+                return try await sendOnce(request)
+            } catch HumAPIError.busy(let retryAfter) where attempt < busyRetryDelays.count {
+                let wait = min(retryAfter ?? busyRetryDelays[attempt], 5)
+                try await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+                attempt += 1
+            }
+        }
+    }
+
+    private func sendOnce(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -278,9 +408,10 @@ nonisolated struct HumAPI {
         }
         guard let http = response as? HTTPURLResponse else { throw HumAPIError.badResponse }
         guard (200...299).contains(http.statusCode) else {
-            throw HumAPIError.from(status: http.statusCode, body: data)
+            throw HumAPIError.from(
+                status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
         }
-        return data
+        return (data, http)
     }
 
     private func decoder() -> JSONDecoder { JSONDecoder() }
@@ -355,19 +486,37 @@ nonisolated struct HumAPI {
 
     // MARK: Sync
 
+    static let historyRevisionHeader = "X-Hum-History-Revision"
+
     func getSync(token: String) async throws -> HumSyncDocument {
-        let data = try await send(try request("GET", "/v1/sync", token: token))
-        guard let doc = try? decoder().decode(HumSyncDocument.self, from: data) else { throw HumAPIError.badResponse }
-        return doc
+        try decodeSync(try await sendReturningResponse(try request("GET", "/v1/sync", token: token)))
     }
 
+    /// `changes.historyRevision` (from the last pull) goes back as a header.
     func putSync(token: String, changes: HumSyncDocument) async throws -> HumSyncDocument {
         var request = try request("PUT", "/v1/sync", token: token)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let revision = changes.historyRevision { request.setValue(revision, forHTTPHeaderField: Self.historyRevisionHeader) }
         request.httpBody = try JSONEncoder().encode(changes)
-        let data = try await send(request)
-        guard let doc = try? decoder().decode(HumSyncDocument.self, from: data) else { throw HumAPIError.badResponse }
+        return try decodeSync(try await sendReturningResponse(request))
+    }
+
+    private func decodeSync(_ reply: (data: Data, response: HTTPURLResponse)) throws -> HumSyncDocument {
+        guard var doc = try? decoder().decode(HumSyncDocument.self, from: reply.data) else { throw HumAPIError.badResponse }
+        doc.historyRevision = reply.response.value(forHTTPHeaderField: Self.historyRevisionHeader)
         return doc
+    }
+
+    /// One page of the account's synced history, newest first. A nil cursor is the last page.
+    func history(token: String, cursor: String? = nil) async throws -> HumHistoryPage {
+        var request = try request("GET", "/v1/sync/history", token: token)
+        if let cursor, let base = request.url, var components = URLComponents(url: base, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
+            request.url = components.url
+        }
+        let data = try await send(request)
+        guard let page = try? decoder().decode(HumHistoryPage.self, from: data) else { throw HumAPIError.badResponse }
+        return page
     }
 
     func uploadHistory(token: String, items: [HumHistoryUpload]) async throws {

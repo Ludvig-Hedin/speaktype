@@ -31,6 +31,8 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             case .network(_, let transient): return transient
             case .httpStatus(let code): return (500...599).contains(code)
             case .rateLimited: return true
+            // Hum Cloud down or busy: keep the recording and try again later.
+            case .humCloud(let error): return error.isTemporaryOutage
             default: return false
             }
         }
@@ -98,6 +100,10 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             }
         }
         let elapsed = Date().timeIntervalSince(start)
+        if isHumCloud {
+            // The token worked: a rotated token's predecessor is no longer needed.
+            await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(key) }.value
+        }
 
         let duration = await Self.audioDuration(url: audioFile)
         return TranscriptionOutcome(
@@ -185,8 +191,13 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         }
 
         guard let http = response as? HTTPURLResponse else { throw ClientError.emptyResponse }
-        if provider == .humCloud, [401, 402, 403].contains(http.statusCode) {
-            throw ClientError.humCloud(HumAPIError.from(status: http.statusCode, body: data))
+        if provider == .humCloud, HumAPIError.humCloudStatuses.contains(http.statusCode) {
+            let error = HumAPIError.from(
+                status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+            // Busy: retry with the usual backoff. Everything else (too large, upstream, offline,
+            // trials paused, refusals) goes straight to the Mac's model; the recording is kept.
+            if case .busy = error { throw RetryableError(finalError: .humCloud(error)) }
+            throw ClientError.humCloud(error)
         }
         switch http.statusCode {
         case 200...299: return data
