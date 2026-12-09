@@ -334,18 +334,19 @@ struct AccountSection: View {
     }
 
     private func problemRow(title: String, detail: String, trailing: AnyView) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+        // Title and description stay together at the normal row gap; the action sits beside them.
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(Typography.titleMedium)
                     .foregroundStyle(Color.textPrimary)
-                Spacer(minLength: 8)
-                trailing
+                Text(detail)
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(detail)
-                .font(Typography.caption)
-                .foregroundStyle(Color.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            trailing
         }
         .padding(.vertical, 12)
     }
@@ -410,7 +411,7 @@ struct HumSyncRows: View {
                 RowDivider()
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Synced history")
+                        Text("History in your account")
                             .font(Typography.bodyMedium)
                             .foregroundStyle(Color.textPrimary)
                         Text("Deleting it also turns history sync off on your other Macs.")

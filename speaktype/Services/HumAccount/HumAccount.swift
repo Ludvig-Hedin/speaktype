@@ -228,7 +228,7 @@ final class HumAccount: ObservableObject {
                 if let rotated = me.rotatedToken {
                     var next = rotated
                     if next.expiresAt == nil { next.expiresAt = credential.expiresAt }
-                    store.save(next)
+                    if !store.save(next) { store.save(next) }  // one retry; the backend should also accept the old token briefly
                 }
                 return me
             }.value

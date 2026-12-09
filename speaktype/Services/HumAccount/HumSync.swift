@@ -292,6 +292,11 @@ final class HumSync: ObservableObject {
     /// so typing a word in the dictionary doesn't record every half-typed prefix.
     private func localSettingsChanged() {
         guard !isApplying, isEligible(), status != .needsFirstChoice else { return }
+        // Only the synced settings count. Sync's own bookkeeping lives in the same
+        // preferences, and must not start another sync.
+        let current = syncedSignature()
+        guard current != lastSeenSignature else { return }
+        lastSeenSignature = current
         pushTask?.cancel()
         pushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -300,8 +305,21 @@ final class HumSync: ObservableObject {
         }
     }
 
+    private var lastSeenSignature: String?
+
+    /// True while a push is waiting for its 2-second pause (tests).
+    var hasScheduledPush: Bool { pushTask != nil && pushTask?.isCancelled == false }
+
+    /// The synced settings and dictionary words as one comparable string.
+    private func syncedSignature() -> String {
+        let values = HumSyncEngine.readValues(settings).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let words = HumSyncEngine.words(in: settings.string(forKey: DictationHints.dictionaryKey) ?? "")
+        return (values + words).joined(separator: "\u{1F}")
+    }
+
     private func stampedLocal() -> (HumSyncDocument, Bool) {
-        HumSyncEngine.stampLocalChanges(
+        lastSeenSignature = syncedSignature()
+        return HumSyncEngine.stampLocalChanges(
             known: localDocument,
             values: HumSyncEngine.readValues(settings),
             dictionaryText: settings.string(forKey: DictationHints.dictionaryKey) ?? "",
@@ -401,6 +419,7 @@ final class HumSync: ObservableObject {
         var stored = merged
         stored.historyEnabled = nil
         localDocument = stored
+        lastSeenSignature = syncedSignature()
     }
 
     /// The first-sync question: keep this Mac's settings, or use the account's.

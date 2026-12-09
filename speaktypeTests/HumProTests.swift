@@ -858,6 +858,28 @@ final class HumSyncServiceTests: XCTestCase {
         XCTAssertFalse(HumStubProtocol.requests.contains { $0.url.path == "/v1/sync/history" }, "no re-upload")
     }
 
+    /// Code re-review: in the app, sync's bookkeeping shares preferences with the synced
+    /// settings. Writing it must not schedule another sync (that looped every 2 seconds).
+    func testBookkeepingWritesDoNotStartAnotherSync() async throws {
+        let shared = settings!
+        HumStubProtocol.handler = { _, _ in (200, json(["settings": [:], "dictionary": [:]])) }
+        let sync = HumSync(
+            makeAPI: { HumAPI(session: HumStubProtocol.session, baseURL: devBase) }, tokenStore: store,
+            settings: shared, meta: shared, isEligible: { true }, historyItems: { [] },
+            accountID: { "anna@example.com" }, now: { Date(timeIntervalSince1970: 5_000) })
+        await sync.syncNow()
+        sync.start()
+        try await Task.sleep(for: .milliseconds(300))  // the launch sync from start()
+        shared.set(Data([1]), forKey: HumSync.documentKey)
+        shared.set("anna@example.com", forKey: HumSync.accountKey)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(sync.hasScheduledPush, "bookkeeping is not a settings change")
+
+        shared.set("f13", forKey: "selectedHotkey")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(sync.hasScheduledPush, "a real edit schedules a push")
+    }
+
     func testNotEligibleDoesNothing() async {
         let sync = HumSync(
             makeAPI: { HumAPI(session: HumStubProtocol.session, baseURL: devBase) }, tokenStore: store,

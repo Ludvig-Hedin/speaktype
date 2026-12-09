@@ -107,7 +107,13 @@ nonisolated struct HumDeviceTokenStore {
             kSecAttrService: service,
             kSecAttrAccount: account,
         ]
-        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData: data] as CFDictionary)
+        // Re-assert this-device-only protection on every update, so an item can't keep a
+        // weaker setting it was created with.
+        let changes: [CFString: Any] = [
+            kSecValueData: data,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(match as CFDictionary, changes as CFDictionary)
         if updated == errSecSuccess { return true }
         guard updated == errSecItemNotFound else { return false }
         let query: [CFString: Any] = [
