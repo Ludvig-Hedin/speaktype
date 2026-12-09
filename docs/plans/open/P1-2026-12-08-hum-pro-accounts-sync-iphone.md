@@ -17,6 +17,8 @@ summarised at the end so the owner can see where this goes.
 
 ## Owner decisions
 
+- 2026-12-09: The cloud notetaker (a bot that joins Meet and Zoom, about 6–7 kr per recorded hour) is part of Hum Pro; its hours count against Pro's monthly allowance. Engine reused from the owner's own meetings app, rebuilt in Hum's style without its original branding. Plan: `P1-2026-12-09-hum-wispr-parity.md`.
+
 - 2026-12-09: Price $8/month or $72/year, 15 hours of Hum Cloud a month.
 - 2026-12-09: Buy an own Hum domain (agents propose free names, owner pays).
 - 2026-12-09: Site copy in section 8 approved, plus a sync mention ("Or sync with your other devices" or similar). Final FAQ line: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key, and keeps your settings and dictionary in sync on all your Macs."
