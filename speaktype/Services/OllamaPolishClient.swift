@@ -49,6 +49,14 @@ enum OllamaPolishClient {
 
         struct Options: Encodable {
             var temperature: Double
+            /// Context window in tokens. Ollama's default (2048–4096) silently cuts a long
+            /// transcript; summaries set it to fit. nil keeps the model's default.
+            var numCtx: Int?
+
+            enum CodingKeys: String, CodingKey {
+                case temperature
+                case numCtx = "num_ctx"
+            }
         }
     }
 
@@ -190,7 +198,8 @@ enum OllamaPolishClient {
         temperature: Double,
         systemPrompt: String,
         userTranscript: String,
-        timeout: TimeInterval = 45
+        timeout: TimeInterval = 45,
+        contextTokens: Int? = nil
     ) async throws -> String {
         guard let url = chatURL(baseURLString: baseURLString) else {
             throw ClientError.invalidChatURL
@@ -203,7 +212,7 @@ enum OllamaPolishClient {
                 .init(role: "user", content: userTranscript),
             ],
             stream: false,
-            options: .init(temperature: min(max(temperature, 0), 1.5))
+            options: .init(temperature: min(max(temperature, 0), 1.5), numCtx: contextTokens)
         )
 
         var request = URLRequest(url: url)

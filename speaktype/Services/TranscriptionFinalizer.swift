@@ -83,16 +83,15 @@ enum TranscriptionFinalizer {
             // Local cleanup set in AI Models: summarize with the same Ollama model.
             let model = configuration.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !model.isEmpty else { throw RemoteCleanupClient.CleanupError.missingKey }
-            return try await Task.detached(priority: .userInitiated) {
-                try await OllamaPolishClient.polish(
-                    baseURLString: configuration.ollamaBaseURL,
-                    model: model,
-                    temperature: configuration.ollamaTemperature,
-                    systemPrompt: RemoteCleanupClient.summaryInstruction,
-                    userTranscript: transcript,
-                    timeout: 300
-                )
-            }.value
+            // Sized context; a transcript too long for one request is summarized in parts.
+            let worker = Task.detached(priority: .userInitiated) {
+                try await OllamaSummary.summarize(transcript, configuration: configuration, model: model)
+            }
+            return try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
         }
         guard provider.isRemote, provider.hasKey() else {
             throw RemoteCleanupClient.CleanupError.missingKey
