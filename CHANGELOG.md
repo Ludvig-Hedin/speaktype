@@ -7,6 +7,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.51] - 2026-12-10
+- **Meetings page.** Your recorded meetings get their own page: upcoming meetings from the calendars on this Mac, past meetings by day, folders and search. "Join and record" opens the call and starts recording.
+- **Meeting page.** Summary, transcript and your own notes for each meeting. Rename it, move it to a folder, export it as Markdown, or delete it.
+- **Summaries with Ollama.** "Write summary" now works with a local Ollama model too, including long meetings.
+- **Next meeting on the Dashboard**, when one starts within 12 hours. Calendar access is asked only when you choose it, and shows under Settings › Permissions.
+
 ## [1.0.50] - 2026-12-08
 - **Shorter setup.** The welcome screen is gone; setup starts at allowing microphone and accessibility. Three steps, each skippable.
 - **No cloud checkbox.** Picking Cloud and adding a key is enough. A short line says where your audio goes, with a link to that company's privacy policy.
