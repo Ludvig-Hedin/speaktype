@@ -1,0 +1,181 @@
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import { internalMutation, type QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { deviceAccount, loadAccess, touchDevice } from "./lib/access";
+
+const MAX_ENTRIES = 100;
+const MAX_WORDS = 2_000;
+const PAGE_SIZE = 30;
+const allowed = new Set(["hotkey", "spokenLanguage", "polishEnabled", "polishStyle", "removeFillerWords"]);
+
+function timestamp(value: number, now: number) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= now + 60_000;
+}
+
+const settingsChanges = v.array(v.object({ key: v.string(), value: v.any(), updatedAt: v.number() }));
+const dictionaryChanges = v.array(v.object({ word: v.string(), deleted: v.boolean(), updatedAt: v.number() }));
+export const historyItem = v.object({
+  clientId: v.string(), text: v.string(), createdAt: v.number(), appName: v.string(), wordCount: v.number(),
+});
+
+async function authorize(ctx: QueryCtx, tokenHash: string, now: number) {
+  const account = await deviceAccount(ctx, tokenHash, now);
+  if (!account) return { error: "invalid_token" } as const;
+  if (!(await loadAccess(ctx, account.user, now)).snapshot.syncEnabled) return { error: "no_entitlement" } as const;
+  return { account };
+}
+
+function syncProfile(ctx: QueryCtx, userId: Id<"users">) {
+  return ctx.db.query("syncState").withIndex("by_user", (q) => q.eq("userId", userId)).unique();
+}
+
+async function snapshot(ctx: QueryCtx, userId: Id<"users">) {
+  const settings = await ctx.db.query("settings").withIndex("by_user_key", (q) => q.eq("userId", userId)).collect();
+  const dictionary = await ctx.db.query("dictionary").withIndex("by_user_word", (q) => q.eq("userId", userId)).collect();
+  const profile = await syncProfile(ctx, userId);
+  return {
+    settings: settings.map(({ key, value, updatedAt }) => ({ key, value, updatedAt })),
+    dictionary: dictionary.map(({ word, deleted, updatedAt }) => ({ word, deleted, updatedAt })),
+    historyEnabled: profile?.historyEnabled ?? false,
+    historyRevision: profile?.historyDeletedAt ?? 0,
+  };
+}
+
+function settingValue(key: string, value: unknown) {
+  if (!allowed.has(key)) return false;
+  if (key === "polishEnabled" || key === "removeFillerWords") return typeof value === "boolean";
+  if (key === "hotkey" && value && typeof value === "object" && !Array.isArray(value)) {
+    return Object.entries(value).length <= 16 &&
+      Object.entries(value).every(([key, part]) => /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/.test(key) &&
+        (typeof part === "boolean" || Number.isSafeInteger(part) || (typeof part === "string" && part.length <= 64)));
+  }
+  return typeof value === "string" && value.length <= 128;
+}
+
+export const read = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, { tokenHash }) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, tokenHash, now);
+    if (!auth.account) return auth;
+    await touchDevice(ctx, auth.account.device, now);
+    return snapshot(ctx, auth.account.user._id);
+  },
+});
+
+export const merge = internalMutation({
+  args: { tokenHash: v.string(), settings: settingsChanges, dictionary: dictionaryChanges, historyEnabled: v.optional(v.boolean()), historyRevision: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, args.tokenHash, now);
+    if (!auth.account) return auth;
+    const userId = auth.account.user._id;
+    const { settings, dictionary } = args;
+    const profile = await syncProfile(ctx, userId);
+    if (args.historyEnabled && profile?.historyDeletedAt && args.historyRevision !== profile.historyDeletedAt) {
+      return { error: "conflict" } as const;
+    }
+    if (settings.length + dictionary.length > MAX_ENTRIES ||
+      settings.some(({ key, value, updatedAt }) => !settingValue(key, value) || !timestamp(updatedAt, now)) ||
+      dictionary.some(({ word, updatedAt }) => !word.trim() || word.length > 200 ||
+        /[\u0000-\u001f]/.test(word) || ["__proto__", "constructor", "prototype"].includes(word) || !timestamp(updatedAt, now))) {
+      return { error: "invalid_request" } as const;
+    }
+    const existing = await ctx.db.query("dictionary").withIndex("by_user_word", (q) => q.eq("userId", userId)).collect();
+    const byWord = new Map(existing.map((entry) => [entry.word, entry]));
+    if (existing.length + dictionary.filter(({ word }) => !byWord.has(word)).length > MAX_WORDS) {
+      return { error: "invalid_request" } as const;
+    }
+    await touchDevice(ctx, auth.account.device, now);
+    for (const { key, ...entry } of settings) {
+      const row = await ctx.db.query("settings").withIndex("by_user_key", (q) => q.eq("userId", userId).eq("key", key)).unique();
+      if (!row) await ctx.db.insert("settings", { userId, key, ...entry });
+      else if (entry.updatedAt > row.updatedAt) await ctx.db.patch(row._id, entry);
+    }
+    for (const { word, ...entry } of dictionary) {
+      const row = byWord.get(word);
+      if (!row) await ctx.db.insert("dictionary", { userId, word, ...entry });
+      else if (entry.updatedAt > row.updatedAt || (entry.updatedAt === row.updatedAt && entry.deleted && !row.deleted)) {
+        await ctx.db.patch(row._id, entry);
+      }
+    }
+    if (args.historyEnabled !== undefined) {
+      if (profile) await ctx.db.patch(profile._id, { historyEnabled: args.historyEnabled });
+      else await ctx.db.insert("syncState", { userId, historyEnabled: args.historyEnabled, historyDeletedAt: 0 });
+    }
+    return snapshot(ctx, userId);
+  },
+});
+
+export const uploadHistory = internalMutation({
+  args: { tokenHash: v.string(), items: v.array(historyItem) },
+  handler: async (ctx, { tokenHash, items }) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, tokenHash, now);
+    if (!auth.account) return auth;
+    const userId = auth.account.user._id;
+    const profile = await syncProfile(ctx, userId);
+    if (!profile?.historyEnabled) return { error: "history_disabled" } as const;
+    if (items.length > 50 || items.some((item) => !timestamp(item.createdAt, now) || item.clientId.length > 128 ||
+      !item.clientId || !item.text.trim() || item.text.length > 24_000 || item.appName.length > 180 ||
+      !Number.isSafeInteger(item.wordCount) || item.wordCount < 0)) return { error: "invalid_request" } as const;
+
+    await touchDevice(ctx, auth.account.device, now);
+    for (const item of items) {
+      if (item.createdAt <= profile.historyDeletedAt) continue;
+      const older = await ctx.db.query("history").withIndex("by_user_client",
+        (q) => q.eq("userId", userId).eq("clientId", item.clientId)).first();
+      if (!older) await ctx.db.insert("history", { userId, ...item });
+    }
+    return {};
+  },
+});
+
+export const readHistory = internalMutation({
+  args: { tokenHash: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { tokenHash, cursor }) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, tokenHash, now);
+    if (!auth.account) return auth;
+    const userId = auth.account.user._id;
+    await touchDevice(ctx, auth.account.device, now);
+    const profile = await syncProfile(ctx, userId);
+    if (!profile?.historyEnabled) return { items: [], cursor: null };
+    const result = await ctx.db.query("history").withIndex("by_user_created",
+      (q) => q.eq("userId", userId).gt("createdAt", profile.historyDeletedAt)).order("desc")
+      .paginate({ cursor, numItems: PAGE_SIZE });
+    return {
+      items: result.page.map(({ clientId, text, createdAt, appName, wordCount }) => ({ clientId, text, createdAt, appName, wordCount })),
+      cursor: result.isDone ? null : result.continueCursor,
+    };
+  },
+});
+
+export const deleteHistory = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, { tokenHash }) => {
+    const now = Date.now();
+    // Privacy controls stay available even when the subscription expires.
+    const account = await deviceAccount(ctx, tokenHash, now);
+    if (!account) return { error: "invalid_token" } as const;
+    const userId = account.user._id;
+    const profile = await syncProfile(ctx, userId);
+    const latest = await ctx.db.query("history").withIndex("by_user_created", (q) => q.eq("userId", userId)).order("desc").first();
+    const cutoff = Math.max(now, latest?.createdAt ?? 0, profile?.historyDeletedAt ?? 0);
+    if (profile) await ctx.db.patch(profile._id, { historyEnabled: false, historyDeletedAt: cutoff });
+    else await ctx.db.insert("syncState", { userId, historyEnabled: false, historyDeletedAt: cutoff });
+    await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
+    return {};
+  },
+});
+
+export const purgeHistory = internalMutation({
+  args: { userId: v.id("users"), cutoff: v.number() },
+  handler: async (ctx, { userId, cutoff }) => {
+    const rows = await ctx.db.query("history").withIndex("by_user_created",
+      (q) => q.eq("userId", userId).lte("createdAt", cutoff)).take(100);
+    for (const row of rows) await ctx.db.delete(row._id);
+    if (rows.length === 100) await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
+  },
+});

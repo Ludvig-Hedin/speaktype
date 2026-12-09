@@ -1,0 +1,23 @@
+{
+  "name": "hum-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --maxWorkers=1",
+    "browser-test": "${HUM_BROWSER_PYTHON:-python3} tests/account_browser.py",
+    "typecheck": "tsc --noEmit",
+    "dev:check": "convex login status"
+  },
+  "dependencies": {
+    "convex": "1.51.1",
+    "disposable-email-domains": "1.0.62",
+    "music-metadata": "13.2.0"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "5.0.0",
+    "@types/node": "^22.0.0",
+    "convex-test": "0.0.76",
+    "typescript": "~5.9.3",
+    "vitest": "^4.0.0"
+  }
+}

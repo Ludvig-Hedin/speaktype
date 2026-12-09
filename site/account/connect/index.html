@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Connect to Hum</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/account/account.css">
+  <script type="module" src="/account/connect.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><img src="/app-icon.webp" width="25" height="25" alt="">Hum</a></header>
+  <main class="connect">
+    <h1>Connect to Hum</h1>
+    <p class="lead">Sign in to connect Hum on your Mac.</p>
+    <p id="status" role="status">Loading sign-in…</p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <noscript><p>Turn on JavaScript to connect to Hum.</p></noscript>
+    <div id="sign-in"></div>
+    <div class="actions">
+      <a class="button primary" id="open-hum" hidden>Open Hum</a>
+      <button type="button" class="button" id="retry" hidden>Try again</button>
+      <a class="button" id="cancel" hidden>Cancel</a>
+    </div>
+  </main>
+</body>
+</html>
