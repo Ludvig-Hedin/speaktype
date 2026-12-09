@@ -442,8 +442,14 @@ struct MeetingDetailView: View {
     /// meeting, so links are stripped: a spoken or injected link must never be one click
     /// away from opening a file, an app or a website.
     static func inlineMarkdown(_ text: String) -> AttributedString {
+        // Inline parsing keeps list markers as typed; show them as bullets.
+        let bulleted = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            let trimmed = line.drop(while: { $0 == " " })
+            guard trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") else { return String(line) }
+            return String(line.prefix(line.count - trimmed.count)) + "•  " + trimmed.dropFirst(2)
+        }.joined(separator: "\n")
         var parsed = (try? AttributedString(
-            markdown: text,
+            markdown: bulleted,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         for run in parsed.runs where run.link != nil {
             parsed[run.range].link = nil

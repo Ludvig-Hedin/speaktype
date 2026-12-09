@@ -306,4 +306,9 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(String(text.characters), "Decisions see notes and site")
         XCTAssertTrue(text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
+
+    func testSummaryListMarkersBecomeBullets() {
+        let text = MeetingDetailView.inlineMarkdown("Decisions\n- Two Pro hours\n* Keep 90 days\nA - B")
+        XCTAssertEqual(String(text.characters), "Decisions\n•  Two Pro hours\n•  Keep 90 days\nA - B")
+    }
 }
