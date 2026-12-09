@@ -51,21 +51,26 @@ export async function createCheckout(ctx: ActionCtx, user: Doc<"users">, interva
   const back = returnURL();
   const existing = await customerState(user._id);
   if (existing && list(existing.active_subscriptions).length) throw new HttpError("conflict");
-  const attempt = await ctx.runMutation(internal.billing.beginCheckout, { userId: user._id });
+  let attempt = await ctx.runMutation(internal.billing.beginCheckout, { userId: user._id, interval });
   if (!attempt) throw new HttpError("conflict");
   if (attempt.kind === "existing") {
     if (attempt.url) return { url: polarURL(attempt.url) };
-    // Older checkouts were stored with their ID and expiration only.
+    // Older checkouts did not store their billing interval.
     const prior = await callPolar("/checkouts/" + encodeURIComponent(attempt.id));
     if (prior?.organization_id !== org || prior.status !== "open" ||
       (metadataAccount(prior) ?? prior.external_customer_id) !== user._id) throw new HttpError("conflict");
     const expiresAt = time(prior.expires_at);
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new HttpError("conflict");
-    const url = polarURL(prior.url);
-    if (!await ctx.runMutation(internal.billing.finishCheckout, {
-      userId: user._id, id: attempt.id, url, expiresAt, expectedUntil: attempt.expiresAt,
-    })) throw new HttpError("conflict");
-    return { url };
+    if (prior.product_id === products[interval] && Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+      const url = polarURL(prior.url);
+      if (!await ctx.runMutation(internal.billing.finishCheckout, {
+        userId: user._id, id: attempt.id, url, expiresAt, expectedUntil: attempt.expiresAt, interval,
+      })) throw new HttpError("conflict");
+      return { url };
+    }
+    attempt = await ctx.runMutation(internal.billing.beginCheckout, {
+      userId: user._id, interval, replaceLegacyId: attempt.id,
+    });
+    if (attempt?.kind !== "new") throw new HttpError("conflict");
   }
   const product = await callPolar("/products/" + encodeURIComponent(products[interval]));
   if (product?.organization_id !== org || product.recurring_interval !== interval || product.is_archived) {
@@ -80,7 +85,7 @@ export async function createCheckout(ctx: ActionCtx, user: Doc<"users">, interva
     !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new HttpError("upstream");
   const url = polarURL(checkout.url);
   if (!await ctx.runMutation(internal.billing.finishCheckout, {
-    userId: user._id, id: checkout.id, url, expiresAt, expectedUntil: attempt.lease,
+    userId: user._id, id: checkout.id, url, expiresAt, expectedUntil: attempt.lease, interval,
   })) {
     throw new HttpError("conflict");
   }
@@ -192,20 +197,40 @@ async function revokeSubscription(id: string) {
   await callPolar("/subscriptions/" + encodeURIComponent(id), "DELETE");
 }
 
-async function rejectOrder(ctx: ActionCtx, orderId: string, accountId: string, deletedAt: number | null, eventAt: number) {
+async function rejectOrder(ctx: ActionCtx, orderId: string, knownAccount?: string, paidAt?: number, retry = false) {
   const { org } = config();
   const order = await callPolar("/orders/" + encodeURIComponent(orderId));
-  if (!order || order.organization_id !== org || !isHumProduct(order) ||
-    typeof order.subscription_id !== "string" || !["paid", "partially_refunded"].includes(String(order.status))) return;
-  if ((metadataAccount(order) ?? record(order.customer).external_id) !== accountId ||
-    (deletedAt !== null && eventAt < deletedAt)) return;
+  const accountId = order && (metadataAccount(order) ?? record(order.customer).external_id);
+  if (!order || order.organization_id !== org || !isHumProduct(order) || typeof accountId !== "string" ||
+    (knownAccount !== undefined && accountId !== knownAccount) || typeof order.subscription_id !== "string") {
+    if (retry) throw new HttpError("upstream");
+    return;
+  }
+  const account = await ctx.runQuery(internal.billing.accountStatus, { externalId: accountId });
+  if (account.active || (paidAt !== undefined && account.deletedAt != null && paidAt < account.deletedAt)) {
+    if (retry) throw new HttpError("upstream");
+    return;
+  }
+  if (retry && order.status === "refunded") {
+    await ctx.runMutation(internal.billing.refundRetryResolved, { orderId });
+    return;
+  }
+  if (!["paid", "partially_refunded"].includes(String(order.status))) {
+    if (retry) throw new HttpError("upstream");
+    return;
+  }
 
   // Polar's refunds API takes the remaining amount before tax.
   const amount = Number(order.net_amount) + Number(order.applied_balance_amount ?? 0) - Number(order.refunded_amount ?? 0);
-  if (!Number.isSafeInteger(amount) || amount <= 0) return;
-  const lease = await ctx.runMutation(internal.billing.leaseRefund, { orderId });
-  if (lease === "done") return;
-  if (lease === "busy") throw new HttpError("busy");
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    if (retry) throw new HttpError("upstream");
+    return;
+  }
+  if (!retry) {
+    const lease = await ctx.runMutation(internal.billing.leaseRefund, { orderId, accountId, paidAt: paidAt ?? Date.now() });
+    if (lease === "done") return;
+    if (lease === "busy") throw new HttpError("busy");
+  }
   if (order.subscription) {
     const subscription = record(order.subscription);
     if (subscription.status !== "canceled" || !subscription.ended_at) await revokeSubscription(order.subscription_id);
@@ -217,10 +242,21 @@ async function rejectOrder(ctx: ActionCtx, orderId: string, accountId: string, d
   const refund = prior ?? await callPolar("/refunds/", "POST", {
       order_id: orderId, amount, reason: "service_disruption", metadata: { hum_closed_account: true },
   });
-  if (typeof refund?.id !== "string" || (refund.status !== "pending" && refund.status !== "succeeded")) {
-    throw new HttpError("upstream");
+  const status = refund?.status;
+  if (typeof refund?.id !== "string" ||
+    (status !== "pending" && status !== "succeeded" && status !== "failed" && status !== "canceled")) throw new HttpError("upstream");
+  await ctx.runMutation(internal.billing.markRefund, { orderId, refundId: refund.id, status });
+}
+
+export async function retryRejectedRefund(ctx: ActionCtx, orderId: string) {
+  const lease = await ctx.runMutation(internal.billing.leaseRefundRetry, { orderId });
+  if (!lease) return;
+  try {
+    await rejectOrder(ctx, orderId, lease.accountId, lease.paidAt, true);
+  } catch {
+    // Keep the lease after an ambiguous response. The cron will check Polar again.
+    await ctx.runMutation(internal.billing.refundRetryFailed, { orderId });
   }
-  await ctx.runMutation(internal.billing.markRefund, { orderId, refundId: refund.id, status: refund.status });
 }
 
 export async function webhook(ctx: ActionCtx, request: Request) {
@@ -237,7 +273,9 @@ export async function webhook(ctx: ActionCtx, request: Request) {
     if (organization_id === config().org && typeof id === "string" && typeof order_id === "string" &&
       metadata && record(metadata).hum_closed_account === true &&
       (status === "succeeded" || status === "failed" || status === "canceled")) {
-      await ctx.runMutation(internal.billing.markRefund, { orderId: order_id, refundId: id, status, fromWebhook: true });
+      await ctx.runMutation(internal.billing.markRefund, {
+        orderId: order_id, refundId: id, status, fromWebhook: true,
+      });
     }
     return new Response(null, { status: 204 });
   }
@@ -256,7 +294,7 @@ export async function webhook(ctx: ActionCtx, request: Request) {
     const eventAt = time(timestamp);
     const paidAt = Number.isFinite(eventAt) ? eventAt : time(row.modified_at ?? row.created_at);
     if (type === "order.paid" && typeof row.id === "string" && Number.isFinite(paidAt)) {
-      await rejectOrder(ctx, row.id, externalId, account.deletedAt ?? null, paidAt);
+      await rejectOrder(ctx, row.id, externalId, paidAt);
     } else if (type === "subscription.active" && isHumProduct(row) && typeof row.id === "string" &&
       (account.deletedAt == null || (Number.isFinite(paidAt) && paidAt >= account.deletedAt))) {
       const current = await callPolar("/subscriptions/" + encodeURIComponent(row.id));

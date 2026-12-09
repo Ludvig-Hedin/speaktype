@@ -17,6 +17,7 @@ export default defineSchema({
     billingRevision: v.optional(v.number()),
     appliedBillingRevision: v.optional(v.number()),
     checkoutUntil: v.optional(v.number()), checkoutId: v.optional(v.string()), checkoutUrl: v.optional(v.string()),
+    checkoutInterval: v.optional(interval),
     billingCheckedAt: v.optional(v.number()),
     trialCandidate: v.optional(v.object({
       macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.optional(v.string()), apple: v.boolean(),
@@ -62,7 +63,9 @@ export default defineSchema({
   rejectedOrders: defineTable({
     orderId: v.string(), leaseUntil: v.number(), refunded: v.boolean(), refundId: v.optional(v.string()),
     refundStatus: v.optional(v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed"), v.literal("canceled"))),
-  }).index("by_order", ["orderId"]),
+    retryCount: v.optional(v.number()), alertedAt: v.optional(v.number()),
+    accountId: v.optional(v.string()), paidAt: v.optional(v.number()),
+  }).index("by_order", ["orderId"]).index("by_status_retry", ["refundStatus", "retryCount"]),
   webhookEvents: defineTable({
     provider: v.literal("polar"), eventId: v.string(), receivedAt: v.number(),
   }).index("by_provider_event", ["provider", "eventId"]),

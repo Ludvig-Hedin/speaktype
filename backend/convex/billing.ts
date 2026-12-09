@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { day, loadAccess } from "./lib/access";
 import { interval, planStatus } from "./schema";
@@ -66,35 +67,40 @@ export const applyReconciliation = internalMutation({
     await ctx.db.patch(userId, {
       appliedBillingRevision: revision,
       ...(plan?.status === "active" ? {
-        checkoutUntil: undefined, checkoutId: undefined, checkoutUrl: undefined, trialCandidate: undefined,
+        checkoutUntil: undefined, checkoutId: undefined, checkoutUrl: undefined, checkoutInterval: undefined, trialCandidate: undefined,
       } : {}),
     });
   },
 });
 
 export const beginCheckout = internalMutation({
-  args: { userId: v.id("users") },
-  handler: async (ctx, { userId }) => {
+  args: { userId: v.id("users"), interval, replaceLegacyId: v.optional(v.string()) },
+  handler: async (ctx, { userId, interval, replaceLegacyId }) => {
     const now = Date.now();
     const user = await ctx.db.get(userId);
     if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined ||
       (await loadAccess(ctx, user, now)).snapshot.syncEnabled) return null;
     if ((user.checkoutUntil ?? 0) > now) {
       if (!user.checkoutId) return null;
-      return { kind: "existing", id: user.checkoutId, url: user.checkoutUrl, expiresAt: user.checkoutUntil! } as const;
+      if (user.checkoutInterval === interval || (!user.checkoutInterval && user.checkoutId !== replaceLegacyId)) {
+        return {
+          kind: "existing", id: user.checkoutId,
+          url: user.checkoutInterval ? user.checkoutUrl : undefined, expiresAt: user.checkoutUntil!,
+        } as const;
+      }
     }
     const lease = now + 120_000;
-    await ctx.db.patch(userId, { checkoutUntil: lease, checkoutId: undefined, checkoutUrl: undefined });
+    await ctx.db.patch(userId, { checkoutUntil: lease, checkoutId: undefined, checkoutUrl: undefined, checkoutInterval: undefined });
     return { kind: "new", lease } as const;
   },
 });
 
 export const finishCheckout = internalMutation({
-  args: { userId: v.id("users"), id: v.string(), url: v.string(), expiresAt: v.number(), expectedUntil: v.number() },
-  handler: async (ctx, { userId, id, url, expiresAt, expectedUntil }) => {
+  args: { userId: v.id("users"), id: v.string(), url: v.string(), expiresAt: v.number(), expectedUntil: v.number(), interval },
+  handler: async (ctx, { userId, id, url, expiresAt, expectedUntil, interval }) => {
     const user = await ctx.db.get(userId);
     if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined || user.checkoutUntil !== expectedUntil) return false;
-    await ctx.db.patch(userId, { checkoutId: id, checkoutUrl: url, checkoutUntil: expiresAt });
+    await ctx.db.patch(userId, { checkoutId: id, checkoutUrl: url, checkoutUntil: expiresAt, checkoutInterval: interval });
     return true;
   },
 });
@@ -112,15 +118,63 @@ export const accountStatus = internalQuery({
 });
 
 export const leaseRefund = internalMutation({
+  args: { orderId: v.string(), accountId: v.string(), paidAt: v.number() },
+  handler: async (ctx, { orderId, accountId, paidAt }) => {
+    const now = Date.now();
+    const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
+    if (row?.refunded || row?.refundStatus === "failed" || row?.refundStatus === "canceled") return "done" as const;
+    if (row && row.leaseUntil > now) return "busy" as const;
+    if (row) await ctx.db.patch(row._id, { leaseUntil: now + 60_000 });
+    else await ctx.db.insert("rejectedOrders", { orderId, accountId, paidAt, leaseUntil: now + 60_000, refunded: false });
+    return "leased" as const;
+  },
+});
+
+const maxRefundRetries = 3;
+
+function finalRefundAlert(row: { orderId: string; retryCount?: number; alertedAt?: number }) {
+  if ((row.retryCount ?? 0) < maxRefundRetries || row.alertedAt !== undefined) return {};
+  console.error("Polar refund requires manual review after three retries", { orderId: row.orderId });
+  return { alertedAt: Date.now() };
+}
+
+export const leaseRefundRetry = internalMutation({
   args: { orderId: v.string() },
   handler: async (ctx, { orderId }) => {
     const now = Date.now();
     const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
-    if (row?.refunded) return "done" as const;
-    if (row && row.leaseUntil > now) return "busy" as const;
-    if (row) await ctx.db.patch(row._id, { leaseUntil: now + 60_000 });
-    else await ctx.db.insert("rejectedOrders", { orderId, leaseUntil: now + 60_000, refunded: false });
-    return "leased" as const;
+    if (!row || (row.refundStatus !== "failed" && row.refundStatus !== "canceled") ||
+      row.leaseUntil > now || (row.retryCount ?? 0) >= maxRefundRetries) return null;
+    await ctx.db.patch(row._id, { retryCount: (row.retryCount ?? 0) + 1, leaseUntil: now + 120_000 });
+    return { accountId: row.accountId, paidAt: row.paidAt };
+  },
+});
+
+export const refundRetryFailed = internalMutation({
+  args: { orderId: v.string() },
+  handler: async (ctx, { orderId }) => {
+    const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
+    if (row && !row.refunded) await ctx.db.patch(row._id, finalRefundAlert(row));
+  },
+});
+
+export const refundRetryResolved = internalMutation({
+  args: { orderId: v.string() },
+  handler: async (ctx, { orderId }) => {
+    const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
+    if (row) await ctx.db.patch(row._id, { refundStatus: "succeeded", refunded: true, leaseUntil: 0 });
+  },
+});
+
+export const dueRefundRetries = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const batches = await Promise.all((["failed", "canceled"] as const).map((status) =>
+      ctx.db.query("rejectedOrders")
+        .withIndex("by_status_retry", (q) => q.eq("refundStatus", status).lt("retryCount", maxRefundRetries))
+        .filter((q) => q.lte(q.field("leaseUntil"), now)).take(20)));
+    return batches.flat().map((row) => row.orderId);
   },
 });
 
@@ -131,12 +185,20 @@ export const markRefund = internalMutation({
   },
   handler: async (ctx, { orderId, refundId, fromWebhook, status }) => {
     const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
-    if (!row || (fromWebhook && row.refundId && row.refundId !== refundId)) return;
-    if (row.refundId === refundId &&
-      (row.refundStatus === "succeeded" || (row.refundStatus && row.refundStatus !== "pending" && status === "pending"))) return;
+    if (!row) return false;
+    const retryInFlight = row.leaseUntil > Date.now() && (row.refundStatus === "failed" || row.refundStatus === "canceled");
+    if (fromWebhook && row.refundId && row.refundId !== refundId && !retryInFlight) return false;
+    if (row.refundId === refundId && (
+      row.refundStatus === status || row.refundStatus === "succeeded" ||
+      (row.refundStatus && row.refundStatus !== "pending" && status === "pending"))) return false;
+    const failed = status === "failed" || status === "canceled";
     await ctx.db.patch(row._id, {
-      refundId, refundStatus: status, refunded: status === "pending" || status === "succeeded", leaseUntil: 0,
+      refundId, refundStatus: status, refunded: !failed, leaseUntil: 0,
+      ...(failed ? finalRefundAlert(row) : {}),
     });
+    if (failed && fromWebhook && (row.retryCount ?? 0) < maxRefundRetries) {
+      await ctx.scheduler.runAfter(0, internal.billingRefresh.retryRefund, { orderId });
+    }
   },
 });
 

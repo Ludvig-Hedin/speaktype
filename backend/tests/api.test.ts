@@ -495,7 +495,7 @@ describe("sandbox billing", () => {
     vi.stubGlobal("fetch", async (url: string) => {
       if (url.endsWith("/state")) return new Response(null, { status: 404 });
       if (url.endsWith("/checkouts/legacy")) return Response.json({
-        organization_id: org, status: "open", metadata: { hum_account: a.userId },
+        organization_id: org, status: "open", product_id: "fixture-month", metadata: { hum_account: a.userId },
         expires_at: new Date(expiration).toISOString(), url: polarFront + "/checkout/legacy",
       });
       throw new Error("Unmocked Polar route");
@@ -504,6 +504,33 @@ describe("sandbox billing", () => {
     const checkout = await a.t.fetch("/v1/checkout", request("POST", { interval: "month" }, a.token));
     expect(await checkout.json()).toEqual({ url: polarFront + "/checkout/legacy" });
     expect(await a.t.run((ctx) => ctx.db.get(a.userId))).toMatchObject({ checkoutUrl: polarFront + "/checkout/legacy" });
+  });
+
+  it("creates a checkout for a different interval and resumes it on retry", async () => {
+    const a = await account();
+    const created: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("/state")) return new Response(null, { status: 404 });
+      if (url.endsWith("/products/fixture-month")) return Response.json({ organization_id: org, recurring_interval: "month" });
+      if (url.endsWith("/products/fixture-year")) return Response.json({ organization_id: org, recurring_interval: "year" });
+      if (url.endsWith("/checkouts/")) {
+        const [product] = JSON.parse(String(init.body)).products;
+        created.push(product);
+        return Response.json({
+          organization_id: org, id: product, expires_at: new Date(Date.now() + day).toISOString(),
+          url: polarFront + "/checkout/" + product,
+        });
+      }
+      throw new Error("Unmocked Polar route");
+    });
+    const checkout = (interval: string) => a.t.fetch("/v1/checkout", request("POST", { interval }, a.token));
+    for (const interval of ["month", "year", "year"]) {
+      const response = await checkout(interval);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ url: polarFront + "/checkout/fixture-" + interval });
+    }
+    expect(created).toEqual(["fixture-month", "fixture-year"]);
+    expect(await a.t.run((ctx) => ctx.db.get(a.userId))).toMatchObject({ checkoutInterval: "year" });
   });
 
   it.each(["profile", "cron"])("recovers a missed renewal through %s", async (path) => {
@@ -616,6 +643,51 @@ describe("sandbox billing", () => {
     expect(await a.t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
       refunded: terminal === "succeeded", refundStatus: terminal,
     });
+  });
+
+  it("retries a signed failed refund immediately, recovers via cron, and alerts once at the retry limit", async () => {
+    const t = create();
+    await t.run((ctx) => ctx.db.insert("rejectedOrders", {
+      orderId: "retry-order", accountId: "closed-account", paidAt: Date.now(),
+      leaseUntil: 0, refunded: true, refundStatus: "pending", refundId: "refund-initial",
+    }));
+    let attempts = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/orders/retry-order")) return Response.json({
+        organization_id: org, product_id: "fixture-month", subscription_id: "closed-subscription", status: "paid",
+        metadata: { hum_account: "closed-account" }, net_amount: 800, subscription: { status: "canceled", ended_at: "2026-12-09" },
+      });
+      if (url.includes("/refunds/?")) return Response.json({ items: [] });
+      if (url.endsWith("/refunds/")) {
+        attempts++;
+        if (attempts === 1) return new Response(null, { status: 503 });
+        return Response.json({ id: "refund-retry-" + attempts, status: attempts === 2 ? "failed" : "canceled" });
+      }
+      throw new Error("Unmocked Polar route");
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const body = JSON.stringify({ type: "refund.updated", data: {
+        id: "refund-initial", order_id: "retry-order", organization_id: org, status: "failed",
+        metadata: { hum_closed_account: true },
+      } });
+      for (const id of ["failed-refund", "replayed-refund"]) {
+        expect((await t.fetch("/polar/webhook", await signed(body, id))).status).toBe(204);
+      }
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(attempts).toBe(1);
+      for (let dayIndex = 0; dayIndex < 3; dayIndex++) {
+        vi.setSystemTime(Date.now() + day);
+        await t.action(internal.billingRefresh.retryRefunds, {});
+      }
+      expect(attempts).toBe(3);
+      expect(errorLog.mock.calls.filter(([message]) => String(message).includes("Polar refund requires manual review"))).toHaveLength(1);
+      expect(await t.run((ctx) => ctx.db.query("rejectedOrders").first())).toMatchObject({
+        retryCount: 3, refundStatus: "canceled", alertedAt: expect.any(Number),
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
   it("verifies signatures, deduplicates events, and reconciles cancel, grace, reactivation and refund from current Polar state", async () => {
