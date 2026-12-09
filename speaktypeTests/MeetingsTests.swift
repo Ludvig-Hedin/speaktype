@@ -168,10 +168,26 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(reopened.folderNames, ["Hum"])
     }
 
+    func testUnreadableSummaryIsNeverOverwritten() async throws {
+        let (store, id, _) = try await makeStoreWithMeeting(details: nil)
+        let url = store.summaryURL(id: id)
+        let bad = Data([0xFF, 0xFE, 0x00, 0xD8])  // not UTF-8
+        try bad.write(to: url)
+        do {
+            _ = try await store.loadSummary(id: id)
+            XCTFail("An unreadable summary must not load as missing")
+        } catch {}
+        do {
+            try await store.saveSummary("New", id: id)
+            XCTFail("Saving over an unreadable summary must fail")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: url), bad)
+    }
+
     func testNotesAndSummaryAreFilesInTheMeetingFolder() async throws {
         let (store, id, _) = try await makeStoreWithMeeting(details: nil)
         let loadedNotes = try await store.loadNotes(id: id)
-        let loadedSummary = await store.loadSummary(id: id)
+        let loadedSummary = try await store.loadSummary(id: id)
         XCTAssertEqual(loadedNotes, "")
         XCTAssertNil(loadedSummary)
 
@@ -182,7 +198,7 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: meetingFolder.appendingPathComponent("notes.md"), encoding: .utf8),
                        "Ask about pricing\nSend the deck")
         let notesAgain = try await store.loadNotes(id: id)
-        let summaryAgain = await store.loadSummary(id: id)
+        let summaryAgain = try await store.loadSummary(id: id)
         XCTAssertEqual(notesAgain, "Ask about pricing\nSend the deck")
         XCTAssertEqual(summaryAgain, "**Overview**\nShort.")
         // Mixing the meeting audio only reads mic/system pieces, never these files.
@@ -337,7 +353,10 @@ final class MeetingsTests: XCTestCase {
         XCTAssertEqual(OllamaSummary.contextSize(for: "Short meeting."), OllamaSummary.minContext)
         let hour = String(repeating: "word ", count: 9_000)  // about an hour of speech
         let size = OllamaSummary.contextSize(for: hour)
-        XCTAssertGreaterThan(size, OllamaSummary.estimatedTokens(hour))
+        // Fits the transcript, unless this Mac's cap is smaller (then the text is split).
+        if size < OllamaSummary.maxContext {
+            XCTAssertGreaterThan(size, OllamaSummary.estimatedTokens(hour))
+        }
         XCTAssertEqual(size % 1_024, 0)
         XCTAssertLessThanOrEqual(size, OllamaSummary.maxContext)
         let huge = String(repeating: "word ", count: 100_000)

@@ -58,12 +58,9 @@ struct MeetingsView: View {
     private func page(now: Date) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 16) {
-                    if folderOpen != nil {
-                        BackRow(title: "Folders") { openFolder = nil }
-                    }
-                    PageHeader(title: folderOpen ?? "Meetings", subtitle: subtitle(now: now)) { EmptyView() }
-                }
+                // The header stays the same in every tab and inside a folder, so the tabs
+                // never move; the folder's back link sits under the tabs instead.
+                PageHeader(title: "Meetings", subtitle: subtitle(now: now)) { EmptyView() }
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(spacing: 12) {
                         MeetingTabs(tabs: Tab.allCases, selection: $tab) { $0.rawValue }
@@ -97,7 +94,12 @@ struct MeetingsView: View {
     private func subtitle(now: Date) -> String {
         if let folder = folderOpen {
             let count = MeetingStore.count(in: folder, meetings: store.meetings)
-            return count == 1 ? "1 meeting" : "\(count) meetings"
+            return "\(folder) · " + (count == 1 ? "1 meeting" : "\(count) meetings")
+        }
+        if tab == .past {
+            let count = store.meetings.count
+            if count == 0 { return "No recorded meetings yet" }
+            return count == 1 ? "1 recorded meeting" : "\(count) recorded meetings"
         }
         switch calendar.access {
         case .restricted: return "Calendar is turned off on this Mac"
@@ -208,7 +210,10 @@ struct MeetingsView: View {
     @ViewBuilder
     private var folders: some View {
         if let folder = openFolder {
-            folderContents(folder)
+            VStack(alignment: .leading, spacing: 16) {
+                BackRow(title: "Folders") { openFolder = nil }
+                folderContents(folder)
+            }
         } else {
             folderList
         }

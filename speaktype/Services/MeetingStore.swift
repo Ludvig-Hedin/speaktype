@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 
 /// The Meetings page's view of recorded meetings. Meetings stay History items (`isMeeting`);
 /// this adds folders, notes and summaries. Notes and summaries are plain files in the
@@ -167,30 +168,41 @@ final class MeetingStore: ObservableObject {
     func saveNotesInBackground(_ text: String, id: UUID) {
         guard canWriteFiles(for: id) else { return }
         let url = notesURL(id: id)
-        HistoryService.enqueueRecoveryIO { try? Self.writeText(text, to: url) }
+        HistoryService.enqueueRecoveryIO {
+            do { try Self.writeText(text, to: url) } catch {
+                AppLogger.app.error("Meeting notes not saved: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// For app quit: written before this returns.
     func saveNotesNow(_ text: String, id: UUID) {
         guard canWriteFiles(for: id) else { return }
         let url = notesURL(id: id)
-        try? HistoryService.performRecoveryIONow { try Self.writeText(text, to: url) }
+        do { try HistoryService.performRecoveryIONow { try Self.writeText(text, to: url) } } catch {
+            AppLogger.app.error("Meeting notes not saved at quit: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
-    /// nil when there is no summary file (or it can't be read).
-    func loadSummary(id: UUID) async -> String? {
+    /// nil when there is no summary file. Throws when it exists but can't be read, so the
+    /// caller never offers to write a new one over it.
+    func loadSummary(id: UUID) async throws -> String? {
         #if DEBUG
             if let preview = previewSummary[id] { return preview }
         #endif
         let url = summaryURL(id: id)
-        let text = try? await HistoryService.performRecoveryIO { try Self.readTextFile(at: url) }
-        return text.flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
+        let text = try await HistoryService.performRecoveryIO { try Self.readTextFile(at: url) }
+        return text.flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Never replaces a summary file that exists but can't be read.
     func saveSummary(_ text: String, id: UUID) async throws {
         guard canWriteFiles(for: id) else { throw FileError.meetingGone }
         let url = summaryURL(id: id)
-        try await HistoryService.performRecoveryIO { try Self.writeText(text, to: url) }
+        try await HistoryService.performRecoveryIO {
+            _ = try Self.readTextFile(at: url)
+            try Self.writeText(text, to: url)
+        }
     }
 
     /// Writes a summary of the meeting's transcript with the cleanup model set in AI Models.

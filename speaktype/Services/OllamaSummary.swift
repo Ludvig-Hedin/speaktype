@@ -4,7 +4,13 @@ import Foundation
 /// silently drops most of a long transcript, so each request sets `num_ctx` to fit, capped at
 /// `maxContext`. A transcript larger than the cap is summarized in parts, then merged.
 nonisolated enum OllamaSummary {
-    static let maxContext = 32_768
+    /// A big context needs a lot of memory on top of the model, so smaller Macs ask for less.
+    static let maxContext: Int = {
+        let gb = SystemMemory.totalMemoryGB
+        if gb >= 32 { return 32_768 }
+        if gb >= 16 { return 16_384 }
+        return 8_192
+    }()
     static let minContext = 4_096
     /// Room for the instruction and the answer.
     static let reservedTokens = 2_048
@@ -90,7 +96,12 @@ nonisolated enum OllamaSummary {
         while true {
             let pieces = parts(text)
             if pieces.count == 1 { return try await ask(text, instruction) }
-            if round == 3 { return try await ask(pieces[0], instruction) }
+            // Last round: merge every piece's summary in order rather than dropping any.
+            if round == 3 {
+                var merged: [String] = []
+                for piece in pieces { merged.append(try await ask(piece, instruction)) }
+                return merged.joined(separator: "\n\n")
+            }
             round += 1
             var partials: [String] = []
             for piece in pieces {

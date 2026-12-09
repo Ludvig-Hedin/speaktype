@@ -398,10 +398,17 @@ struct MeetingDetailView: View {
             if DebugSnapshotRenderer.isActive { return }
         #endif
         // Summary first: it is shown on the first tab.
-        let summaryText = await store.loadSummary(id: id)
-        guard !Task.isCancelled else { return }
-        // Older summaries (written before meetings had a folder file) live on the item.
-        summary = summaryText ?? store.meeting(id: id)?.summary
+        do {
+            let summaryText = try await store.loadSummary(id: id)
+            guard !Task.isCancelled else { return }
+            // Older summaries (written before meetings had a folder file) live on the item.
+            summary = summaryText ?? store.meeting(id: id)?.summary
+        } catch {
+            guard !Task.isCancelled else { return }
+            summary = store.meeting(id: id)?.summary
+            // Writing a new summary would fail anyway (saveSummary refuses); say why up front.
+            if summary == nil { summaryError = "Your summary file could not be read, so it is left as it is." }
+        }
         do {
             let text = try await store.loadNotes(id: id)
             guard !Task.isCancelled else { return }
