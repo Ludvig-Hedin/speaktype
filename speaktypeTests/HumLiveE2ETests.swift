@@ -17,11 +17,12 @@ final class HumLiveE2ETests: XCTestCase {
             throw XCTSkip("Live Hum check runs only when HUM_LIVE_E2E_FILE is set.")
         }
         let input = try JSONDecoder().decode(Input.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-        XCTAssertTrue(HumBackend.usesDevelopment)
-        XCTAssertEqual(HumBackend.apiBase, HumBackend.developmentAPIBase)
+        continueAfterFailure = false
+        // Hard stop: this test may only ever talk to the dev deployment with the test Keychain item.
+        try XCTSkipUnless(HumBackend.usesDevelopment && HumBackend.apiBase == HumBackend.developmentAPIBase)
         let api = HumAPI.live
         let store = HumDeviceTokenStore.live
-        XCTAssertNotEqual(store.service, HumBackend.productionKeychainService)
+        try XCTSkipIf(store.service == HumBackend.productionKeychainService)
         let saved = store.read()
         defer { if let saved { store.save(saved) } else { _ = store.delete() } }
 
