@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import EventKit
 import Foundation
@@ -54,7 +55,13 @@ nonisolated struct UpcomingMeeting: Identifiable, Equatable, Sendable {
 }
 
 nonisolated enum CalendarAccess: Equatable, Sendable {
-    case notDetermined, allowed, denied
+    /// Not asked yet, or only "add events" access (write only): Allow asks for full access.
+    case notDetermined
+    case allowed
+    /// The user said no: Allow opens System Settings, the only place to change it.
+    case denied
+    /// Blocked by the Mac's own rules (e.g. a managed Mac): nothing the user can switch here.
+    case restricted
 }
 
 /// Reads the Mac's own calendar (EventKit, read only) for the next 7 days. Google and
@@ -73,18 +80,28 @@ final class CalendarService: ObservableObject {
     nonisolated(unsafe) private static let eventStore = EKEventStore()
     private var refreshTask: Task<Void, Never>?
     private var changeObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
 
     private init() {}
 
     /// The next meeting that has not ended and starts within `window`.
+    /// The meeting being recorded right now is skipped: it is shown as recording instead.
     func nextMeeting(within window: TimeInterval, now: Date = .now) -> UpcomingMeeting? {
         guard access == .allowed else { return nil }
-        return Self.next(in: upcoming, within: window, now: now)
+        return Self.next(in: upcoming, within: window, now: now, excludingEventID: Self.recordingEventID)
     }
 
-    nonisolated static func next(in meetings: [UpcomingMeeting], within window: TimeInterval, now: Date) -> UpcomingMeeting? {
+    /// Calendar event of the meeting being recorded, if it was started from one.
+    static var recordingEventID: String? {
+        let recorder = MeetingRecorder.shared
+        return recorder.active ? recorder.details?.calendarEventID : nil
+    }
+
+    nonisolated static func next(in meetings: [UpcomingMeeting], within window: TimeInterval, now: Date,
+                                 excludingEventID: String? = nil) -> UpcomingMeeting? {
         meetings
             .filter { $0.end > now && $0.start <= now.addingTimeInterval(window) }
+            .filter { excludingEventID == nil || $0.eventID != excludingEventID }
             .min { $0.start < $1.start }
     }
 
@@ -94,6 +111,7 @@ final class CalendarService: ObservableObject {
             if DebugSnapshotRenderer.isActive { return }
         #endif
         guard !AppStorageIsolation.isRunningTests else { return }
+        observeAppActivation()
         refreshTask?.cancel()
         refreshTask = Task {
             let (status, meetings) = await Task.detached(priority: .utility) { () -> (CalendarAccess, [UpcomingMeeting]) in
@@ -119,15 +137,31 @@ final class CalendarService: ObservableObject {
             switch status {
             case .allowed:
                 break
+            case .restricted:
+                // A plain message on the page; System Settings can't change it either.
+                access = .restricted
+                return
             case .denied:
                 access = .denied
                 PermissionService.shared.openSystemSettings(pane: "Privacy_Calendars")
                 return
             case .notDetermined:
+                // Also write-only access: macOS asks to upgrade it to full access.
                 let granted = await Task.detached(priority: .userInitiated) { await Self.requestFullAccess() }.value
                 access = granted ? .allowed : .denied
             }
             refresh()
+        }
+    }
+
+    /// Coming back from System Settings (or any app) re-reads the access state, so a switch
+    /// turned on there shows up without reopening the page.
+    private func observeAppActivation() {
+        guard activationObserver == nil else { return }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in CalendarService.shared.refresh() }
         }
     }
 
@@ -154,7 +188,8 @@ final class CalendarService: ObservableObject {
     nonisolated private static func currentAccess() -> CalendarAccess {
         switch EKEventStore.authorizationStatus(for: .event) {
         case .fullAccess, .authorized: .allowed
-        case .notDetermined: .notDetermined
+        case .notDetermined, .writeOnly: .notDetermined
+        case .restricted: .restricted
         default: .denied
         }
     }

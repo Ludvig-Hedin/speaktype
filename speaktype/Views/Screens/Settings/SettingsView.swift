@@ -555,8 +555,11 @@ private struct PermissionsSection: View {
                 RowDivider()
                 SettingsPermissionItem(
                     icon: "calendar", color: Color.textSecondary,
-                    title: "Calendar", desc: "Show upcoming meetings",
+                    title: "Calendar",
+                    desc: calendar.access == .restricted
+                        ? "Turned off by this Mac's settings" : "Show upcoming meetings",
                     isGranted: calendar.access == .allowed,
+                    canRequest: calendar.access != .restricted,
                     action: { calendar.requestAccess() }
                 )
             }
@@ -673,6 +676,8 @@ struct SettingsPermissionItem: View {
     let title: String
     let desc: String
     let isGranted: Bool
+    /// False when the Mac blocks the permission and no button could change it.
+    var canRequest = true
     let action: () -> Void
 
     var body: some View {
@@ -692,7 +697,7 @@ struct SettingsPermissionItem: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color.accentSuccess)
                     .font(.app(size: 16))
-            } else {
+            } else if canRequest {
                 Button("Enable") { action() }
                     .buttonStyle(.stAction)
             }
