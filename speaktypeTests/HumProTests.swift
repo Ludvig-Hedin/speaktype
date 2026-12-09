@@ -1296,6 +1296,21 @@ final class HumSyncServiceTests: XCTestCase {
         currentAccount = nil
         sync.accountChanged()
         XCTAssertEqual(meta.string(forKey: HumSync.deletePendingKey), "anna@example.com")
+        XCTAssertFalse(sync.hasSyncedHistory)
+
+        // Back in as the same account: the button is there again, and the delete runs on the
+        // first sync, even before the first-sync question.
+        currentAccount = "anna@example.com"
+        sync.bindToAccount()
+        XCTAssertTrue(sync.hasSyncedHistory)
+        HumStubProtocol.handler = { request, _ in
+            request.httpMethod == "GET" ? (200, self.remoteJSON(hotkey: "fn", at: 1_000)) : (204, Data())
+        }
+        await sync.syncNow()
+        XCTAssertEqual(sync.status, .needsFirstChoice)
+        XCTAssertTrue(HumStubProtocol.requests.contains { $0.method == "DELETE" })
+        XCTAssertNil(meta.string(forKey: HumSync.deletePendingKey))
+        XCTAssertFalse(sync.hasSyncedHistory)
     }
 
     /// Code review (privacy): another Mac turning history on never starts uploading here.

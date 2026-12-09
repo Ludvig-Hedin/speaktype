@@ -292,6 +292,8 @@ final class HumSync: ObservableObject {
         if let current {
             if let stored, stored != current { resetState() }
             meta.set(current, forKey: Self.accountKey)
+            // This account still has a delete waiting: keep its button.
+            if meta.string(forKey: Self.deletePendingKey) == current { hasSyncedHistory = true }
         } else if stored != nil {
             resetState()
         }
@@ -422,6 +424,10 @@ final class HumSync: ObservableObject {
         do {
             let remote = try await call(api) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
+            // A delete that didn't go through runs first, even before the first-sync question.
+            if let pending = meta.string(forKey: Self.deletePendingKey), pending == owner {
+                await retryPendingDelete(api: api)
+            }
 
             if !meta.bool(forKey: Self.firstChoiceKey) {
                 if remote.isEmpty {
@@ -430,9 +436,6 @@ final class HumSync: ObservableObject {
                     status = .needsFirstChoice
                     return
                 }
-            }
-            if let pending = meta.string(forKey: Self.deletePendingKey), pending == owner {
-                await retryPendingDelete(api: api)
             }
             try await exchangeRetryingConflict(local: stamped, remote: remote, api: api, owner: owner)
         } catch HumAPIError.noLocalToken {
