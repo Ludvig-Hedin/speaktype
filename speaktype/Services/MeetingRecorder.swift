@@ -8,6 +8,8 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var started: Date?
     @Published private(set) var notice: String?
+    /// Calendar details of the meeting being recorded, when it was started from Meetings.
+    @Published private(set) var details: MeetingDetails?
     private var capture: MeetingCapture?
     private var id: UUID?
     private var pendingStop: Bool?
@@ -50,9 +52,10 @@ final class MeetingRecorder: ObservableObject {
     }
     #endif
 
-    func start() {
+    func start(details: MeetingDetails? = nil) {
         guard !active, !AudioRecordingService.shared.isMicBusy else { return }
         active = true
+        self.details = details
         notice = "Starting meeting…"
         let device = AudioRecordingService.shared.preferredDeviceID
         let language = UserDefaults.standard.string(forKey: "transcriptionLanguage") ?? "auto"
@@ -69,7 +72,7 @@ final class MeetingRecorder: ObservableObject {
                                                             attributes: [.posixPermissions: 0o700])
                 }.value
                 _ = try await HistoryService.shared.beginDictation(audioURL: url, duration: 0, language: language,
-                                                                  meetingID: meetingID)
+                                                                  meetingID: meetingID, meeting: details)
                 id = meetingID
                 let begin = Date.now
                 let session = try await Task.detached {
@@ -145,7 +148,18 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// Snapshot renderer only: show a meeting as recording without capturing anything.
+    func showPreviewRecording(details: MeetingDetails?, started: Date?) {
+        guard DebugSnapshotRenderer.isActive else { return }
+        self.details = details
+        self.started = started
+        active = started != nil
+    }
+    #endif
+
     private func finish(message: String?) {
+        details = nil
         started = nil
         notice = nil
         id = nil

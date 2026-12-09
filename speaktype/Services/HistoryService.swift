@@ -38,6 +38,14 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     var meetingFrame: Int64? = nil
     var queuedRetry: DictationRetry? = nil
 
+    // Meeting details (Meetings page). All optional plain values: persisted history decodes
+    // all-or-nothing, so older JSON without these keys must keep loading.
+    var title: String? = nil
+    var calendarEventID: String? = nil
+    var attendees: [String]? = nil
+    /// Name of the meetings folder this meeting is filed in; nil means no folder.
+    var folder: String? = nil
+
     private(set) var wordCount = 0
     private(set) var hasAudio = false
 
@@ -45,6 +53,7 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
         case id, date, transcript, duration, audioFileURL, modelUsed, transcriptionTime
         case provider, estimatedCostUSD, rawTranscript, polishedTranscript, summary
         case failureReason, recordingLanguage, queuedRetry, isMeeting, meetingFrame
+        case title, calendarEventID, attendees, folder
     }
 
     mutating func prepareForDisplay(audioExists: Bool? = nil) {
@@ -127,12 +136,18 @@ class HistoryService: ObservableObject {
 
     /// Create a recoverable entry before transcription begins. While processing, the
     /// same entry is reserved so History cannot start a duplicate transcription.
-    func beginDictation(audioURL: URL, duration: TimeInterval, language: String, processing: Bool = true, meetingID: UUID? = nil) async throws -> UUID {
+    func beginDictation(audioURL: URL, duration: TimeInterval, language: String, processing: Bool = true, meetingID: UUID? = nil,
+                        meeting details: MeetingDetails? = nil) async throws -> UUID {
         await waitForStartup()
         var item = HistoryItem(
             id: meetingID ?? UUID(), date: .now, transcript: "", duration: duration, audioFileURL: audioURL,
             failureReason: processing ? "Recording saved — retry to transcribe" : "Dictation stopped",
             recordingLanguage: language, isMeeting: meetingID == nil ? nil : true)
+        if meetingID != nil, let details {
+            item.title = details.title
+            item.calendarEventID = details.calendarEventID
+            item.attendees = details.attendees.isEmpty ? nil : details.attendees
+        }
         item.prepareForDisplay(audioExists: meetingID == nil)
         let checkpoint = item
         let store = recoveryStore
@@ -502,6 +517,16 @@ class HistoryService: ObservableObject {
         await persist(item, at: index)
     }
 
+    /// Change a meeting's own details (title, folder) and save them the same way as its transcript.
+    @discardableResult
+    func updateMeeting(id: UUID, _ change: (inout HistoryItem) -> Void) async -> Bool {
+        guard !deletingIDs.contains(id),
+              let index = items.firstIndex(where: { $0.id == id && $0.isMeeting == true }) else { return false }
+        var item = items[index]
+        change(&item)
+        return await persist(item, at: index)
+    }
+
     func setSummary(_ text: String, for id: UUID) async {
         guard !deletingIDs.contains(id),
               let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -674,6 +699,13 @@ class HistoryService: ObservableObject {
     }
 
 #if DEBUG
+    /// Snapshot renderer only: show these items without saving anything.
+    func showPreviewItems(_ preview: [HistoryItem], processing: Set<UUID> = []) {
+        guard DebugSnapshotRenderer.isActive else { return }
+        items = preview
+        retryingItemIDs = processing
+    }
+
     /// Block until queued background saves have been written (tests read UserDefaults directly).
     func flushPendingSavesForTesting() {
         Self.persistenceQueue.sync {}

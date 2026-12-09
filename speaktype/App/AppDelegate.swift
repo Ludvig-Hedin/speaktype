@@ -75,7 +75,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
         KeyboardShortcuts.onKeyUp(for: .toggleMeeting) { [weak self] in self?.miniRecorderController?.toggleMeeting() }
         NotificationCenter.default.publisher(for: .meetingToggleRequested)
-            .sink { [weak self] _ in self?.miniRecorderController?.toggleMeeting() }
+            .sink { [weak self] note in
+                // Meetings page "Join and record" sends the calendar event's details along.
+                self?.miniRecorderController?.toggleMeeting(details: note.object as? MeetingDetails)
+            }
             .store(in: &cancellables)
         _ = HistoryService.shared
         #if DEBUG

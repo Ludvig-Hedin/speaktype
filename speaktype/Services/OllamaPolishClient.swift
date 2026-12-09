@@ -189,7 +189,8 @@ enum OllamaPolishClient {
         model: String,
         temperature: Double,
         systemPrompt: String,
-        userTranscript: String
+        userTranscript: String,
+        timeout: TimeInterval = 45
     ) async throws -> String {
         guard let url = chatURL(baseURLString: baseURLString) else {
             throw ClientError.invalidChatURL
@@ -210,7 +211,8 @@ enum OllamaPolishClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         // Automatic dictation has a separate, shorter deadline across all cleanup attempts.
-        request.timeoutInterval = 45
+        // Meeting summaries pass a longer one: a local model reads a long transcript slowly.
+        request.timeoutInterval = timeout
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ClientError.httpStatus(-1) }

@@ -74,8 +74,26 @@ enum TranscriptionFinalizer {
     }
 
     static func summarizeTranscript(_ transcript: String) async throws -> String {
-        let configuration = WritingPolishConfiguration.loadFromUserDefaults()
+        try await summarizeTranscript(transcript, configuration: .loadFromUserDefaults())
+    }
+
+    static func summarizeTranscript(_ transcript: String, configuration: WritingPolishConfiguration) async throws -> String {
         let provider = WritingPolishService.effectiveProvider(configuration)
+        if provider == .ollama {
+            // Local cleanup set in AI Models: summarize with the same Ollama model.
+            let model = configuration.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !model.isEmpty else { throw RemoteCleanupClient.CleanupError.missingKey }
+            return try await Task.detached(priority: .userInitiated) {
+                try await OllamaPolishClient.polish(
+                    baseURLString: configuration.ollamaBaseURL,
+                    model: model,
+                    temperature: configuration.ollamaTemperature,
+                    systemPrompt: RemoteCleanupClient.summaryInstruction,
+                    userTranscript: transcript,
+                    timeout: 300
+                )
+            }.value
+        }
         guard provider.isRemote, provider.hasKey() else {
             throw RemoteCleanupClient.CleanupError.missingKey
         }

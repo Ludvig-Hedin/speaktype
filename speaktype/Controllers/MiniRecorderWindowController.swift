@@ -21,7 +21,7 @@ class MiniRecorderWindowController: NSObject {
         self.keyboardFocusVisibility = keyboardFocusVisibility
     }
 
-    func toggleMeeting() {
+    func toggleMeeting(details: MeetingDetails? = nil) {
         let meeting = MeetingRecorder.shared
         if meeting.active { meeting.stop(transcribe: true); return }
         guard !AudioRecordingService.shared.isMicBusy else { return }
@@ -29,7 +29,7 @@ class MiniRecorderWindowController: NSObject {
             NotificationCenter.default.post(name: .meetingReplaceMessage, object: nil)
             guard meeting.active else { return }
         } else {
-            meeting.start()
+            meeting.start(details: details)
         }
         showPanel()
     }

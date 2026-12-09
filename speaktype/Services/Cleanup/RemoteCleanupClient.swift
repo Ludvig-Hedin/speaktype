@@ -60,16 +60,17 @@ nonisolated enum RemoteCleanupClient {
         try await process(provider: provider, modelID: modelID, transcript: transcript, instruction: systemPrompt, wrapInTags: true)
     }
 
+    nonisolated static let summaryInstruction = """
+        Summarize the transcript in the same language. Keep names, decisions, dates, and action items.
+        Return only the summary. Do not add facts that are not present in the transcript.
+        """
+
     static func summarize(provider: CleanupProvider, modelID: String, transcript: String) async throws -> String {
-        let instruction = """
-            Summarize the transcript in the same language. Keep names, decisions, dates, and action items.
-            Return only the summary. Do not add facts that are not present in the transcript.
-            """
-        return try await process(
+        try await process(
             provider: provider,
             modelID: modelID,
             transcript: transcript,
-            instruction: instruction,
+            instruction: summaryInstruction,
             wrapInTags: false
         )
     }
@@ -92,7 +93,8 @@ nonisolated enum RemoteCleanupClient {
         // Short dictations should fail fast (raw text is pasted instead); long texts and summaries
         // need time because nothing streams back until the model finishes.
         let words = transcript.split(whereSeparator: { $0.isWhitespace }).count
-        request.timeoutInterval = (wrapInTags && words < 400) ? 12 : 45
+        // Summaries (not wrapped) may cover an hour-long meeting.
+        request.timeoutInterval = wrapInTags ? (words < 400 ? 12 : 45) : 180
         switch provider {
         case .anthropic:
             request.setValue(key, forHTTPHeaderField: "x-api-key")

@@ -43,6 +43,8 @@
 	<false/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Hum needs permission to send keystrokes to paste transcribed text into the active application.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Hum shows your upcoming meetings so you can record them.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Hum only needs this if you transcribe an audio file stored on your Desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
