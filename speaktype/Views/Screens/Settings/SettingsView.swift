@@ -13,7 +13,7 @@ struct SettingsView: View {
 
     var body: some View {
         PageScaffold(title: "Settings", spacing: 16) {
-            AccountSection(account: account)
+            if HumBackend.isAvailable { AccountSection(account: account) }
             ShortcutsSection()
             AIModelsLinkSection(open: openAIModels)
             GeneralBehaviorSection()

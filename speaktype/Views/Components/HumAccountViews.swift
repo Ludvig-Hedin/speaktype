@@ -208,6 +208,7 @@ struct AccountSection: View {
             if !showsActionsRow(profile) {
                 Button("Sign out") { Task { await account.signOut() } }
                     .buttonStyle(.stGhost)
+                    .padding(.trailing, -12)  // text lines up with the row's right edge
             }
         }
         .padding(.vertical, 12)
@@ -274,6 +275,7 @@ struct AccountSection: View {
                     .disabled(account.isOpeningBilling)
                 Button("Sign out") { Task { await account.signOut() } }
                     .buttonStyle(.stGhost)
+                    .padding(.trailing, -12)  // text lines up with the row's right edge
             } else {
                 // Trial and free: Get Pro and Sign out side by side (frame 2).
                 Button("Get Pro") { showUpgrade = true }
@@ -299,7 +301,7 @@ struct AccountSection: View {
         switch notice {
         case .quotaReached:
             problemRow(
-                title: "\(HumAccountFormat.duration(seconds: profile.usage.limitSeconds)) used",
+                title: "\(Int((profile.usage.limitSeconds / 3600).rounded())) hours used",
                 detail: quotaDetail(profile),
                 trailing: AnyView(HumBadge(text: "Using this Mac", style: .warn)))
         case .trialOver:
@@ -333,7 +335,7 @@ struct AccountSection: View {
 
     private func problemRow(title: String, detail: String, trailing: AnyView) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
                     .font(Typography.titleMedium)
                     .foregroundStyle(Color.textPrimary)
@@ -390,7 +392,7 @@ struct HumSyncRows: View {
                     Text("Sync history")
                         .font(Typography.bodyMedium)
                         .foregroundStyle(Color.textPrimary)
-                    Text("Text only, never audio. Off unless you turn it on.")
+                    Text("Text only, never audio.")
                         .font(Typography.caption)
                         .foregroundStyle(Color.textMuted)
                 }
@@ -405,15 +407,24 @@ struct HumSyncRows: View {
             .padding(.vertical, 12)
 
             if sync.historyEnabled {
-                HStack {
-                    Spacer(minLength: 0)
+                RowDivider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Synced history")
+                            .font(Typography.bodyMedium)
+                            .foregroundStyle(Color.textPrimary)
+                        Text("Deleting it also turns history sync off on your other Macs.")
+                            .font(Typography.caption)
+                            .foregroundStyle(Color.textMuted)
+                    }
+                    Spacer(minLength: 8)
                     Button(sync.isDeletingHistory ? "Deleting" : "Delete synced history") {
                         Task { await sync.deleteSyncedHistory() }
                     }
-                    .buttonStyle(.stGhost)
+                    .buttonStyle(.stSecondary)
                     .disabled(sync.isDeletingHistory)
                 }
-                .padding(.bottom, 8)
+                .padding(.vertical, 12)
             }
         }
     }

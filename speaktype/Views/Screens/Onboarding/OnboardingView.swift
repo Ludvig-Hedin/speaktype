@@ -460,7 +460,7 @@ private struct OnboardingVoiceStep: View {
 
     private var cloudSetup: some View {
         VStack(alignment: .leading, spacing: 12) {
-            humCloudOption
+            if HumBackend.isAvailable { humCloudOption }
 
             VStack(spacing: 0) {
                 ForEach(Self.cloudProviders) { provider in
@@ -510,7 +510,7 @@ private struct OnboardingVoiceStep: View {
                         .foregroundStyle(Color.textPrimary)
                     HumBadge(text: "Pro", style: .info)
                 }
-                Text("No key needed. Audio goes to OpenAI to be transcribed. Hum keeps nothing.")
+                Text("Audio goes to OpenAI to be transcribed. Hum keeps nothing.")
                     .font(Typography.caption)
                     .foregroundStyle(Color.textMuted)
                     .fixedSize(horizontal: false, vertical: true)

@@ -115,6 +115,13 @@ final class HumIsolationTests: XCTestCase {
                        HumBackend.productionAPIBase)
     }
 
+    /// A build whose backend is still a placeholder hides Hum Cloud and the account.
+    func testPlaceholderBackendHidesHumCloud() {
+        XCTAssertFalse(HumBackend.isConfigured(URL(string: "https://prod-deployment.hum.invalid")!))
+        XCTAssertTrue(HumBackend.isConfigured(HumBackend.developmentAPIBase))
+        XCTAssertTrue(HumBackend.isAvailable, "test builds use the real dev deployment")
+    }
+
     func testHumCloudIgnoresEnvironmentKeys() {
         XCTAssertNil(RemoteProvider.humCloud.envVar)
         XCTAssertEqual(RemoteProvider.humCloud.keychainAccount, "")
@@ -270,6 +277,44 @@ final class HumAccountTests: XCTestCase {
         XCTAssertNil(store.read())
         XCTAssertNil(suite.data(forKey: HumAccount.profileKey))
         XCTAssertFalse(HumCloudAccess.isUsable())
+    }
+
+    /// Code review: an unreadable Keychain is not a sign-out.
+    func testMissingLocalTokenKeepsTheAccount() async {
+        suite.set(meJSON(), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        await account.refresh()
+        XCTAssertTrue(account.isSignedIn)
+        XCTAssertTrue(HumStubProtocol.requests.isEmpty)
+    }
+
+    /// Code review: a relay 401 right after a token rotation must not sign out; `/v1/me`
+    /// with the current token decides.
+    func testRelay401ChecksTheCurrentTokenFirst() async throws {
+        store.save(HumDeviceCredential(token: "rotated", expiresAt: nil))
+        suite.set(meJSON(), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        HumStubProtocol.handler = { _, _ in (200, meJSON()) }
+        account.noteCloudResult(.refused(.invalidToken))
+        await account.refresh()
+        XCTAssertTrue(account.isSignedIn)
+        XCTAssertEqual(store.read()?.token, "rotated")
+        XCTAssertEqual(HumStubProtocol.requests.first?.headers["Authorization"], "Bearer rotated")
+    }
+
+    /// Code review: `/v1/me` briefly disagreeing with the relay must not lift the pause.
+    func testRefusalPauseStaysUntilThePlanChanges() async {
+        store.save(HumDeviceCredential(token: "t", expiresAt: nil))
+        suite.set(meJSON(plan: "trial", limit: 5_400), forKey: HumAccount.profileKey)
+        let account = makeAccount { $0 }
+        account.noteCloudResult(.refused(.trialOver))
+        HumStubProtocol.handler = { _, _ in (200, meJSON(plan: "trial", limit: 5_400)) }
+        await account.refresh()
+        XCTAssertFalse(HumCloudAccess.isUsable(), "same plan: still paused")
+
+        HumStubProtocol.handler = { _, _ in (200, meJSON(plan: "pro")) }
+        await account.refresh()
+        XCTAssertTrue(HumCloudAccess.isUsable(), "upgraded: Hum Cloud is back")
     }
 
     func testOfflineRefreshKeepsLastKnownPlan() async {
@@ -756,6 +801,27 @@ final class HumSyncServiceTests: XCTestCase {
         let sync = makeSync()
         await sync.syncNow()
         XCTAssertEqual(settings.string(forKey: "selectedHotkey"), "rightOption")
+    }
+
+    /// Code review: an edit made while a sync request is out must survive the result.
+    func testEditDuringSyncIsNotOverwritten() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        settings.set("fn", forKey: "selectedHotkey")
+        settings.set("Hum", forKey: DictationHints.dictionaryKey)
+        let settings = self.settings!
+        HumStubProtocol.handler = { request, body in
+            if request.httpMethod == "GET" {
+                // The user changes the hotkey and adds a word while the request is out.
+                settings.set("f19", forKey: "selectedHotkey")
+                settings.set("Hum\nPolar", forKey: DictationHints.dictionaryKey)
+                return (200, self.remoteJSON(hotkey: "rightOption", at: 1_000))
+            }
+            return (200, body)
+        }
+        let sync = makeSync()
+        await sync.syncNow()
+        XCTAssertEqual(settings.string(forKey: "selectedHotkey"), "f19")
+        XCTAssertEqual(HumSyncEngine.words(in: settings.string(forKey: DictationHints.dictionaryKey) ?? ""), ["Hum", "Polar"])
     }
 
     func testDeleteSyncedHistoryStopsOtherMacsToo() async throws {

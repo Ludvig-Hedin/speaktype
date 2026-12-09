@@ -177,7 +177,7 @@
                 name: "upgrade-sheet-\(suffix)", size: CGSize(width: 400, height: 330), dark: dark, out: out)
             snapshot(
                 UpgradeSheet(account: HumAccount.preview(profile: profile(plan: .free, used: 0, limit: 0, notice: .trialOver)),
-                             previewInterval: .month) { _ in },
+                             previewInterval: .year) { _ in },
                 name: "upgrade-sheet-get-pro-\(suffix)", size: CGSize(width: 400, height: 330), dark: dark, out: out)
 
             // AI Models with Hum Cloud chosen by a Pro user (frame 3, selected).

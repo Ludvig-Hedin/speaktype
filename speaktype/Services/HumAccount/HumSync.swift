@@ -288,16 +288,15 @@ final class HumSync: ObservableObject {
         scheduleCycle()
     }
 
+    /// A local edit: push 2 seconds after the last one. Edits are stamped when the sync runs,
+    /// so typing a word in the dictionary doesn't record every half-typed prefix.
     private func localSettingsChanged() {
         guard !isApplying, isEligible(), status != .needsFirstChoice else { return }
-        let (doc, changed) = stampedLocal()
-        guard changed else { return }
-        localDocument = doc
         pushTask?.cancel()
         pushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            await self?.syncNow()
+            self?.scheduleCycle()
         }
     }
 
@@ -309,13 +308,23 @@ final class HumSync: ObservableObject {
             now: now())
     }
 
+    /// One sync at a time. A request while one runs makes it run once more afterwards.
     private func scheduleCycle() {
-        guard cycleTask == nil else { return }
+        if cycleTask != nil { runAgain = true; return }
         cycleTask = Task { [weak self] in
-            await self?.syncNow()
-            self?.cycleTask = nil
+            guard let self else { return }
+            repeat {
+                self.runAgain = false
+                await self.syncNow()
+            } while self.runAgain
+            self.cycleTask = nil
         }
     }
+
+    private var runAgain = false
+
+    /// Signed out or switched accounts while a request was out: drop its result.
+    private func stillOwned(by owner: String?) -> Bool { accountID() == owner && isEligible() }
 
     // MARK: Sync
 
@@ -323,6 +332,7 @@ final class HumSync: ObservableObject {
         bindToAccount()
         guard isEligible() else { status = .off; return }
         guard status != .needsFirstChoice else { return }
+        let owner = accountID()
         let (stamped, _) = stampedLocal()
         localDocument = stamped
         status = .syncing
@@ -331,6 +341,7 @@ final class HumSync: ObservableObject {
         do {
             guard let token = await readToken(store) else { status = .off; return }
             let remote = try await Task.detached { try await api.getSync(token: token) }.value
+            guard stillOwned(by: owner) else { return }
 
             if !meta.bool(forKey: Self.firstChoiceKey) {
                 if remote.isEmpty {
@@ -340,18 +351,21 @@ final class HumSync: ObservableObject {
                     return
                 }
             }
-            try await exchange(local: stamped, remote: remote, api: api, token: token)
+            try await exchange(local: stamped, remote: remote, api: api, token: token, owner: owner)
         } catch {
-            status = .failed
+            if stillOwned(by: owner) { status = .failed }
         }
     }
 
-    private func exchange(local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, token: String) async throws {
+    private func exchange(
+        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, token: String, owner: String?
+    ) async throws {
         var merged = HumSyncEngine.merge(local: local, remote: remote)
         let outgoing = HumSyncEngine.outgoing(local: local, remote: remote)
         apply(merged)
         if !outgoing.isEmpty {
             let echoed = try await Task.detached { try await api.putSync(token: token, changes: outgoing) }.value
+            guard stillOwned(by: owner) else { return }
             merged = HumSyncEngine.merge(local: merged, remote: echoed)
             apply(merged)
         }
@@ -360,12 +374,19 @@ final class HumSync: ObservableObject {
             setHistoryLocally(false)
             meta.removeObject(forKey: Self.uploadedHistoryKey)
         }
-        if historyEnabled { try await uploadHistory(api: api, token: token) }
-        status = .synced(now())
+        if historyEnabled { try await uploadHistory(api: api, token: token, owner: owner) }
+        if stillOwned(by: owner) { status = .synced(now()) }
     }
 
     /// Writes the merged values into the app's settings without treating them as local edits.
-    private func apply(_ merged: HumSyncDocument) {
+    /// Edits made while the request was out are stamped first and win over the older merge.
+    private func apply(_ result: HumSyncDocument) {
+        let (fresh, _) = stampedLocal()
+        // `merge` gives ties to its second argument: here that is the user's fresh edit.
+        writeSettings(HumSyncEngine.merge(local: result, remote: fresh))
+    }
+
+    private func writeSettings(_ merged: HumSyncDocument) {
         isApplying = true
         defer { isApplying = false }
         let current = HumSyncEngine.readValues(settings)
@@ -386,26 +407,29 @@ final class HumSync: ObservableObject {
     func chooseFirstSync(keepThisMac: Bool) async {
         bindToAccount()
         guard isEligible() else { return }
+        let owner = accountID()
         let api = makeAPI()
         let store = tokenStore
         status = .syncing
         do {
             guard let token = await readToken(store) else { status = .off; return }
             let remote = try await Task.detached { try await api.getSync(token: token) }.value
+            guard stillOwned(by: owner) else { return }
             let (stamped, _) = stampedLocal()
             meta.set(true, forKey: Self.firstChoiceKey)
             if keepThisMac {
                 let local = HumSyncEngine.keepThisMac(local: stamped, remote: remote, now: now())
                 localDocument = local
-                try await exchange(local: local, remote: remote, api: api, token: token)
+                try await exchange(local: local, remote: remote, api: api, token: token, owner: owner)
             } else {
+                // The account's settings and dictionary replace this Mac's.
                 var adopted = remote
                 adopted.historyEnabled = nil
-                localDocument = adopted
-                try await exchange(local: adopted, remote: remote, api: api, token: token)
+                writeSettings(adopted)
+                try await exchange(local: adopted, remote: remote, api: api, token: token, owner: owner)
             }
         } catch {
-            status = .failed
+            if stillOwned(by: owner) { status = .failed }
         }
     }
 
@@ -414,6 +438,7 @@ final class HumSync: ObservableObject {
     func setHistoryEnabled(_ enabled: Bool) async {
         bindToAccount()
         guard isEligible() else { return }
+        let owner = accountID()
         setHistoryLocally(enabled)
         let api = makeAPI()
         let store = tokenStore
@@ -422,9 +447,9 @@ final class HumSync: ObservableObject {
             var change = HumSyncDocument()
             change.historyEnabled = enabled
             _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
-            if enabled { try await uploadHistory(api: api, token: token) }
+            if enabled { try await uploadHistory(api: api, token: token, owner: owner) }
         } catch {
-            status = .failed
+            if stillOwned(by: owner) { status = .failed }
         }
     }
 
@@ -437,13 +462,14 @@ final class HumSync: ObservableObject {
         let api = makeAPI()
         let store = tokenStore
         guard let token = await readToken(store) else { return }
+        // Off everywhere first, so no Mac re-uploads between the two calls.
+        setHistoryLocally(false)
+        meta.removeObject(forKey: Self.uploadedHistoryKey)
         do {
-            try await Task.detached { try await api.deleteHistory(token: token) }.value
             var change = HumSyncDocument()
             change.historyEnabled = false
             _ = try await Task.detached { try await api.putSync(token: token, changes: change) }.value
-            setHistoryLocally(false)
-            meta.removeObject(forKey: Self.uploadedHistoryKey)
+            try await Task.detached { try await api.deleteHistory(token: token) }.value
         } catch {
             status = .failed
         }
@@ -454,12 +480,14 @@ final class HumSync: ObservableObject {
         meta.set(enabled, forKey: Self.historyEnabledKey)
     }
 
-    private func uploadHistory(api: HumAPI, token: String) async throws {
+    private func uploadHistory(api: HumAPI, token: String, owner: String?) async throws {
         var uploaded = Set(meta.stringArray(forKey: Self.uploadedHistoryKey) ?? [])
         let pending = historyItems().filter { !uploaded.contains($0.clientId) }
         for start in stride(from: 0, to: pending.count, by: 50) {
+            guard stillOwned(by: owner), historyEnabled else { return }
             let batch = Array(pending[start..<min(start + 50, pending.count)])
             try await Task.detached { try await api.uploadHistory(token: token, items: batch) }.value
+            guard stillOwned(by: owner) else { return }
             uploaded.formUnion(batch.map(\.clientId))
             meta.set(Array(uploaded), forKey: Self.uploadedHistoryKey)
         }

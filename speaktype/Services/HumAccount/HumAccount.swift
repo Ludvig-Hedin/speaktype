@@ -139,7 +139,9 @@ final class HumAccount: ObservableObject {
         let previousPhase = phase
         phase = .signingIn
 
-        let url = Self.connectURL(state: state, challenge: Self.challenge(for: verifier), deviceName: Self.deviceName)
+        // The computer name can block on a name lookup; read it off the main thread.
+        let device = await Task.detached(priority: .userInitiated) { Self.deviceName }.value
+        let url = Self.connectURL(state: state, challenge: Self.challenge(for: verifier), deviceName: device)
         do {
             let callback = try await authenticator.authenticate(url: url, callbackScheme: HumBackend.callbackScheme)
             _ = await handleCallback(callback)
@@ -178,10 +180,10 @@ final class HumAccount: ObservableObject {
         let api = makeAPI()
         let store = tokenStore
         let verifier = pending.verifier
-        let device = Self.deviceName
         do {
             let credential = try await Task.detached(priority: .userInitiated) {
-                let credential = try await api.redeem(code: code, verifier: verifier, deviceName: device, macHash: Self.macHash())
+                let credential = try await api.redeem(
+                    code: code, verifier: verifier, deviceName: Self.deviceName, macHash: Self.macHash())
                 guard store.save(credential) else { throw HumSignInError.failed }
                 return credential
             }.value
@@ -203,13 +205,25 @@ final class HumAccount: ObservableObject {
 
     // MARK: - Refresh
 
+    private var refreshing: Task<Void, Never>?
+
+    /// One `/v1/me` at a time, so two refreshes can never both rotate the token.
     func refresh() async {
+        if let refreshing { await refreshing.value; return }
+        let task = Task { await self.performRefresh() }
+        refreshing = task
+        await task.value
+        refreshing = nil
+    }
+
+    private func performRefresh() async {
         guard isSignedIn else { return }
         let api = makeAPI()
         let store = tokenStore
         do {
             let me = try await Task.detached(priority: .utility) { () throws -> HumAPI.Me in
-                guard let credential = store.read() else { throw HumAPIError.invalidToken }
+                // A Keychain hiccup is not a sign-out: keep the account and try again later.
+                guard let credential = store.read() else { throw HumAPIError.noLocalToken }
                 let me = try await api.me(token: credential.token)
                 if let rotated = me.rotatedToken {
                     var next = rotated
@@ -220,9 +234,10 @@ final class HumAccount: ObservableObject {
             }.value
             apply(me)
         } catch HumAPIError.invalidToken {
+            // The server refused the token this Mac holds right now: signed out for real.
             await clearSession(notice: "Signed out of Hum. Using this Mac's model.")
         } catch {
-            // Offline or server trouble: keep the last known plan.
+            // Offline, server trouble or an unreadable Keychain: keep the last known plan.
         }
     }
 
@@ -230,8 +245,13 @@ final class HumAccount: ObservableObject {
         let previous = profile
         profile = me.profile
         if let data = try? JSONEncoder().encode(me.profile) { defaults.set(data, forKey: Self.profileKey) }
-        // The account allows Hum Cloud again (new period, upgrade): lift a local pause.
-        if me.profile.canUseCloud, suspendedUntil != nil { setSuspended(nil) }
+        // A pause after a 402/403 lifts only when the account really changed (new period,
+        // upgrade, new trial), not because `/v1/me` and the relay briefly disagree.
+        let accountChanged = previous?.plan != me.profile.plan
+            || previous?.usage.resetsAt != me.profile.usage.resetsAt
+            || previous?.periodEnd != me.profile.periodEnd
+            || previous?.trialEndsAt != me.profile.trialEndsAt
+        if me.profile.canUseCloud, suspendedUntil != nil, accountChanged { setSuspended(nil) }
         if me.profile.quotaUsedUp, let resets = me.profile.usage.resetsAt { setSuspended(resets) }
         if let notice = me.profile.notice, notice != previous?.notice, usesHumCloud {
             queueNotice(for: notice, profile: me.profile)
@@ -269,13 +289,15 @@ final class HumAccount: ObservableObject {
                 setSuspended(resets)
                 queueNotice(for: .quotaReached, profile: profile)
             case .trialOver:
-                setSuspended(now().addingTimeInterval(600))
+                setSuspended(now().addingTimeInterval(3600))
                 queueNotice(for: .trialOver, profile: profile)
             case .noEntitlement:
-                setSuspended(now().addingTimeInterval(600))
+                setSuspended(now().addingTimeInterval(3600))
                 queueNotice(for: .proEnded, profile: profile)
             case .invalidToken:
-                Task { await clearSession(notice: "Signed out of Hum. Using this Mac's model.") }
+                // Maybe the token was just rotated: `/v1/me` re-reads it and signs out only
+                // if the server refuses the current one too.
+                Task { await refresh() }
                 return
             default:
                 break
@@ -351,7 +373,7 @@ final class HumAccount: ObservableObject {
         let store = tokenStore
         do {
             let url = try await Task.detached(priority: .userInitiated) { () throws -> URL in
-                guard let token = store.read()?.token else { throw HumAPIError.invalidToken }
+                guard let token = store.read()?.token else { throw HumAPIError.noLocalToken }
                 return try await fetch(api, token)
             }.value
             openURL(url)

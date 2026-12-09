@@ -115,6 +115,8 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
     case server(status: Int, code: String?)
     case network(transient: Bool)
     case badResponse
+    /// This Mac couldn't read its own token (Keychain hiccup). Not a sign-out.
+    case noLocalToken
 
     /// The server refused Hum Cloud for this account: switch to the Mac's model.
     var isEntitlementRefusal: Bool {
@@ -134,6 +136,7 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
         case .server(let status, _): return "Hum Cloud error (HTTP \(status))."
         case .network: return "Can't reach Hum Cloud."
         case .badResponse: return "Unexpected reply from Hum Cloud."
+        case .noLocalToken: return "Couldn't read the Hum sign-in on this Mac."
         }
     }
 

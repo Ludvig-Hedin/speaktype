@@ -38,6 +38,15 @@ nonisolated enum HumBackend {
 
     static var accountSite: URL { usesDevelopment ? developmentAccountSite : productionAccountSite }
 
+    /// Hum Cloud and the account only show once this build has a real backend. A Release
+    /// build with the placeholder URL hides them, so nobody can pick something that can't work.
+    static var isAvailable: Bool { isConfigured(apiBase) }
+
+    static func isConfigured(_ url: URL) -> Bool {
+        guard let host = url.host, !host.isEmpty else { return false }
+        return !host.hasSuffix(".invalid")
+    }
+
     /// Pure so a test can prove a dev build never resolves the production URL, override or not.
     static func resolveAPIBase(development: Bool, override: String?) -> URL {
         guard development else { return productionAPIBase }
@@ -89,10 +98,18 @@ nonisolated struct HumDeviceTokenStore {
         return try? JSONDecoder().decode(HumDeviceCredential.self, from: data)
     }
 
+    /// Updates in place, so a dictation reading the token mid-rotation never finds it missing.
     @discardableResult
     func save(_ credential: HumDeviceCredential) -> Bool {
         guard let data = try? JSONEncoder().encode(credential) else { return false }
-        delete()
+        let match: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+        ]
+        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData: data] as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,

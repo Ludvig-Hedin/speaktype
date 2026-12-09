@@ -160,7 +160,7 @@ private struct PipelineSummary: View {
                     title: model.name,
                     subtitle: !account.isSignedIn ? "Sign in to Hum"
                         : !ready ? "Using this Mac for now"
-                        : (mode == .auto ? "Cloud or this Mac" : "via Hum Cloud"),
+                        : (mode == .auto ? "Cloud or this Mac" : "No key needed"),
                     warning: !ready
                 )
             } else if let model = remoteModel, let company = model.provider.aiProvider {
@@ -187,7 +187,7 @@ private struct PipelineSummary: View {
             let ready = account.canUseCloud
             stop(
                 icon: .asset("AppLogo"), title: "Hum Cloud",
-                subtitle: !account.isSignedIn ? "Sign in to Hum" : (ready ? "Polish via Hum Cloud" : "Raw text for now"),
+                subtitle: !account.isSignedIn ? "Sign in to Hum" : (ready ? "No key needed" : "Raw text for now"),
                 warning: !ready)
         } else if let model = CleanupModel.model(id: cleanupModelID), let company = model.provider.aiProvider {
             let ready = keys.has(company)
@@ -280,11 +280,19 @@ private struct SpeechToTextSection: View {
 
     private static let cloudOrder: [RemoteProvider] = [.humCloud, .openAI, .gemini, .openRouter, .groq]
 
+    /// Hum Cloud only shows in builds that have a real backend.
+    private static var visibleCloudOrder: [RemoteProvider] {
+        HumBackend.isAvailable ? cloudOrder : cloudOrder.filter { $0 != .humCloud }
+    }
+
     private var shortExplanation: String {
         switch mode {
         case .localOnly: return "Audio never leaves your Mac."
         case .auto: return "Uses this Mac, and the cloud when your Mac is busy."
-        case .remoteOnly: return "Sent to the cloud model you pick. Needs its key and internet."
+        case .remoteOnly:
+            return provider == .humCloud
+                ? "Sent to Hum Cloud. Needs internet."
+                : "Sent to the cloud model you pick. Needs its key and internet."
         }
     }
 
@@ -338,8 +346,8 @@ private struct SpeechToTextSection: View {
 
     private var cloudList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Self.cloudOrder) { remote in
-                if remote != Self.cloudOrder.first { RowDivider() }
+            ForEach(Self.visibleCloudOrder) { remote in
+                if remote != Self.visibleCloudOrder.first { RowDivider() }
                 if let company = remote.aiProvider {
                     providerGroup(remote, company: company)
                 } else {
@@ -634,15 +642,17 @@ private struct WritingPolishSection: View {
 
     private var modelList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HumCloudChoiceRow(isSelected: provider == .humCloud, note: "No key needed. Included with Pro. Hum keeps nothing.") {
-                if account.needsUpgradeForCloud {
-                    showUpgrade = true
-                } else {
-                    providerRaw = CleanupProvider.humCloud.rawValue
+            if HumBackend.isAvailable {
+                HumCloudChoiceRow(isSelected: provider == .humCloud, note: "No key needed. Included with Pro. Hum keeps nothing.") {
+                    if account.needsUpgradeForCloud {
+                        showUpgrade = true
+                    } else {
+                        providerRaw = CleanupProvider.humCloud.rawValue
+                    }
                 }
+                .padding(.vertical, 2)
+                RowDivider()
             }
-            .padding(.vertical, 2)
-            RowDivider()
             ForEach(Self.order) { cloud in
                 if let company = cloud.aiProvider {
                     let hasKey = keys.has(company)

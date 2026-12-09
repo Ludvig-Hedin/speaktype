@@ -130,7 +130,7 @@ nonisolated enum RemoteCleanupClient {
     private static func processViaHumCloud(
         url: URL, transcript: String, instruction: String, wrapInTags: Bool
     ) async throws -> String {
-        guard let token = HumDeviceTokenStore.live.read()?.token else { throw CleanupError.humCloud(.invalidToken) }
+        guard let token = HumDeviceTokenStore.live.read()?.token else { throw CleanupError.missingKey }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         let words = transcript.split(whereSeparator: { $0.isWhitespace }).count

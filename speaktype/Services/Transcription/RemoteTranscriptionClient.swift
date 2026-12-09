@@ -69,7 +69,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             isHumCloud ? HumDeviceTokenStore.live.read()?.token : RemoteAPIKeyStore.read(account: account, envVar: envVar)
         }.value
         try Task.checkCancellation()
-        guard let key = apiKey else { throw isHumCloud ? ClientError.humCloud(.invalidToken) : ClientError.missingAPIKey }
+        guard let key = apiKey else { throw ClientError.missingAPIKey }
 
         // Upload a compressed copy (~8× smaller, ~3× faster round trip). If the encoder fails,
         // or a model rejects the format with a 4xx, send the original WAV instead.
@@ -185,7 +185,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         }
 
         guard let http = response as? HTTPURLResponse else { throw ClientError.emptyResponse }
-        if provider == .humCloud, [400, 401, 402, 403].contains(http.statusCode) {
+        if provider == .humCloud, [401, 402, 403].contains(http.statusCode) {
             throw ClientError.humCloud(HumAPIError.from(status: http.statusCode, body: data))
         }
         switch http.statusCode {
