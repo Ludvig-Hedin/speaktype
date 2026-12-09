@@ -40,6 +40,9 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
 
     // Meeting details (Meetings page). All optional plain values: persisted history decodes
     // all-or-nothing, so older JSON without these keys must keep loading.
+    // Downgrade: an older Hum ignores these keys when reading and drops them the next time it
+    // saves that item, so title, event, people and folder are lost. Notes and summary files in
+    // the meeting's folder survive a downgrade.
     var title: String? = nil
     var calendarEventID: String? = nil
     var attendees: [String]? = nil
@@ -268,10 +271,14 @@ class HistoryService: ObservableObject {
 
     /// Submit writes and deletes in the order they were requested on the main actor.
     /// A delete queued after a checkpoint always wins, even if a model is still running.
-    private static let recoveryQueue = DispatchQueue(
+    /// Meeting notes and summary files use the same queue, so a write requested before a
+    /// delete lands before the folder is removed, and one requested after never runs on a
+    /// half-deleted meeting.
+    nonisolated private static let recoveryQueue = DispatchQueue(
         label: "com.speaktype.dictationRecovery", qos: .userInitiated)
 
-    private static func performRecoveryIO<Value: Sendable>(
+    /// Enqueued synchronously, in call order, before the first suspension.
+    static func performRecoveryIO<Value: Sendable>(
         _ operation: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
@@ -279,6 +286,16 @@ class HistoryService: ObservableObject {
                 continuation.resume(with: Result { try operation() })
             }
         }
+    }
+
+    /// Fire-and-forget on the same queue (keeps call order).
+    nonisolated static func enqueueRecoveryIO(_ operation: @escaping @Sendable () -> Void) {
+        recoveryQueue.async(execute: operation)
+    }
+
+    /// Blocking version for app quit, where there is no later turn to finish in.
+    nonisolated static func performRecoveryIONow<Value>(_ operation: () throws -> Value) rethrows -> Value {
+        try recoveryQueue.sync(execute: operation)
     }
 
     /// Strips noise tags and trims, but keeps line breaks from polished output.
@@ -579,10 +596,15 @@ class HistoryService: ObservableObject {
             if checkpoints.contains(item.id) {
                 do { try store.remove(id: item.id) } catch { return nil }
             }
-            if deleteAudioFile, let url = item.audioFileURL {
-                if item.isMeeting == true, url.standardizedFileURL == MeetingFiles.mixURL(id: item.id).standardizedFileURL {
-                    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-                } else {
+            if deleteAudioFile {
+                // A meeting's folder holds its audio pieces, notes and summary: always remove
+                // it, even when the saved audio path points somewhere else.
+                let meetingFolder = MeetingFiles.mixURL(id: item.id).deletingLastPathComponent()
+                if item.isMeeting == true {
+                    try? FileManager.default.removeItem(at: meetingFolder)
+                }
+                if let url = item.audioFileURL,
+                   url.deletingLastPathComponent().standardizedFileURL != meetingFolder.standardizedFileURL {
                     try? FileManager.default.removeItem(at: url)
                 }
             }
@@ -700,11 +722,16 @@ class HistoryService: ObservableObject {
 
 #if DEBUG
     /// Snapshot renderer only: show these items without saving anything.
+    /// Only after startup has loaded: startup merges items it finds in memory and saves them,
+    /// which must never happen to preview items.
     func showPreviewItems(_ preview: [HistoryItem], processing: Set<UUID> = []) {
-        guard DebugSnapshotRenderer.isActive else { return }
+        guard DebugSnapshotRenderer.isActive, startupTask == nil else { return }
         items = preview
         retryingItemIDs = processing
     }
+
+    /// True once saved history has been loaded.
+    var hasLoaded: Bool { startupTask == nil }
 
     /// Block until queued background saves have been written (tests read UserDefaults directly).
     func flushPendingSavesForTesting() {

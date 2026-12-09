@@ -56,8 +56,21 @@ final class MeetingStore: ObservableObject {
         await history.updateMeeting(id: id) { $0.folder = (name?.isEmpty ?? true) ? nil : name }
     }
 
+    /// Deletes the meeting and, on the same queue as every notes and summary write, its folder.
     func delete(id: UUID) async {
         await history.deleteItem(id: id)
+        guard !history.containsDictation(id: id) else { return }
+        let folder = Self.folderURL(id: id, root: root)
+        _ = try? await HistoryService.performRecoveryIO {
+            if FileManager.default.fileExists(atPath: folder.path) {
+                try FileManager.default.removeItem(at: folder)
+            }
+        }
+    }
+
+    /// False once a delete has started: no file may be written for it after that.
+    func canWriteFiles(for id: UUID) -> Bool {
+        history.containsDictation(id: id) && meeting(id: id) != nil
     }
 
     // MARK: - Folders
@@ -124,55 +137,88 @@ final class MeetingStore: ObservableObject {
     func notesURL(id: UUID) -> URL { Self.folderURL(id: id, root: root).appendingPathComponent(Self.notesFileName) }
     func summaryURL(id: UUID) -> URL { Self.folderURL(id: id, root: root).appendingPathComponent(Self.summaryFileName) }
 
-    func loadNotes(id: UUID) async -> String {
+    nonisolated enum FileError: LocalizedError, Equatable {
+        case meetingGone
+
+        var errorDescription: String? { "This meeting was deleted." }
+    }
+
+    // Every read and write below runs on History's recovery queue, the same serial queue that
+    // deletes meetings. Writes are enqueued in call order on the main actor, so the latest
+    // notes always land last, and a write never recreates a deleted meeting's folder.
+
+    /// "" when there are no notes yet. Throws when the file exists but can't be read, so the
+    /// caller can keep it untouched instead of saving over it.
+    func loadNotes(id: UUID) async throws -> String {
         #if DEBUG
             if let preview = previewNotes[id] { return preview }
         #endif
         let url = notesURL(id: id)
-        return await Task.detached(priority: .userInitiated) { Self.readText(at: url) }.value ?? ""
+        return try await HistoryService.performRecoveryIO { try Self.readTextFile(at: url) } ?? ""
     }
 
     func saveNotes(_ text: String, id: UUID) async throws {
+        guard canWriteFiles(for: id) else { throw FileError.meetingGone }
         let url = notesURL(id: id)
-        try await Task.detached(priority: .utility) { try Self.writeText(text, to: url) }.value
+        try await HistoryService.performRecoveryIO { try Self.writeText(text, to: url) }
     }
 
+    /// For leaving the page: queued right away, in order, without waiting.
+    func saveNotesInBackground(_ text: String, id: UUID) {
+        guard canWriteFiles(for: id) else { return }
+        let url = notesURL(id: id)
+        HistoryService.enqueueRecoveryIO { try? Self.writeText(text, to: url) }
+    }
+
+    /// For app quit: written before this returns.
+    func saveNotesNow(_ text: String, id: UUID) {
+        guard canWriteFiles(for: id) else { return }
+        let url = notesURL(id: id)
+        try? HistoryService.performRecoveryIONow { try Self.writeText(text, to: url) }
+    }
+
+    /// nil when there is no summary file (or it can't be read).
     func loadSummary(id: UUID) async -> String? {
         #if DEBUG
             if let preview = previewSummary[id] { return preview }
         #endif
         let url = summaryURL(id: id)
-        return await Task.detached(priority: .userInitiated) { Self.readText(at: url) }.value
+        let text = try? await HistoryService.performRecoveryIO { try Self.readTextFile(at: url) }
+        return text.flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     func saveSummary(_ text: String, id: UUID) async throws {
+        guard canWriteFiles(for: id) else { throw FileError.meetingGone }
         let url = summaryURL(id: id)
-        try await Task.detached(priority: .utility) { try Self.writeText(text, to: url) }.value
+        try await HistoryService.performRecoveryIO { try Self.writeText(text, to: url) }
     }
 
     /// Writes a summary of the meeting's transcript with the cleanup model set in AI Models.
     func writeSummary(id: UUID) async throws -> String {
-        guard let item = meeting(id: id) else { throw CancellationError() }
+        guard let item = meeting(id: id) else { throw FileError.meetingGone }
         let transcript = item.rawTranscript ?? item.transcript
         let summary = try await TranscriptionFinalizer.summarizeTranscript(transcript)
+        // The model can take minutes: the meeting may have been deleted meanwhile.
+        guard canWriteFiles(for: id) else { throw FileError.meetingGone }
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw OllamaPolishClient.ClientError.emptyResponse }
         try await saveSummary(text, id: id)
         return text
     }
 
-    /// Empty or missing files read as nil.
-    nonisolated static func readText(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8),
-              !text.isEmpty else { return nil }
+    /// nil when the file does not exist; throws when it exists but can't be read as text.
+    nonisolated static func readTextFile(at url: URL) throws -> String? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
         return text
     }
 
-    /// Atomic write; the meeting folder is created (owner-only) if the recording has none.
+    /// Atomic write into the meeting's existing folder. Never creates the folder: if the
+    /// meeting was deleted, the write fails instead of bringing the folder back.
     nonisolated static func writeText(_ text: String, to url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700])
         try Data(text.utf8).write(to: url, options: .atomic)
     }
 
@@ -194,12 +240,22 @@ final class MeetingStore: ObservableObject {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// "Tuesday 8 December · 11:00–11:52 · 52 min"
+    /// Times as History shows them (the Mac's 12 or 24 hour setting).
+    nonisolated static func timeLabel(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// The date in the Mac's own long format, with the weekday ("Tuesday, 8 December 2026").
+    nonisolated static func dateLabel(_ date: Date) -> String {
+        date.formatted(date: .complete, time: .omitted)
+    }
+
+    /// "<date> · 11:00–11:52 · 52 min"
     nonisolated static func metaLine(for item: HistoryItem, calendar: Calendar = .current) -> String {
-        var parts = [item.date.formatted(.dateTime.weekday(.wide).day().month(.wide))]
-        let start = item.date.formatted(date: .omitted, time: .shortened)
+        var parts = [dateLabel(item.date)]
+        let start = timeLabel(item.date)
         if item.duration > 0 {
-            let end = item.date.addingTimeInterval(item.duration).formatted(date: .omitted, time: .shortened)
+            let end = timeLabel(item.date.addingTimeInterval(item.duration))
             parts.append("\(start)–\(end)")
             parts.append(durationLabel(item.duration))
         } else {

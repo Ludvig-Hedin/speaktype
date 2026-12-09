@@ -21,6 +21,7 @@ struct MeetingDetailView: View {
     @State private var notes = ""
     @State private var savedNotes = ""
     @State private var notesLoaded = false
+    @State private var notesError: String?
     @State private var notesSave: Task<Void, Never>?
 
     @State private var summary: String?
@@ -39,6 +40,7 @@ struct MeetingDetailView: View {
         _tab = State(initialValue: initialTab)
         let item = MeetingStore.shared.meeting(id: id)
         _titleDraft = State(initialValue: item.map(MeetingStore.displayTitle) ?? "")
+        _summary = State(initialValue: item?.summary)
         #if DEBUG
             // Snapshots render inside launch where async loads never run: read previews now.
             if DebugSnapshotRenderer.isActive {
@@ -46,7 +48,7 @@ struct MeetingDetailView: View {
                 _notes = State(initialValue: notes)
                 _savedNotes = State(initialValue: notes)
                 _notesLoaded = State(initialValue: true)
-                _summary = State(initialValue: MeetingStore.shared.previewSummaryText(id: id))
+                _summary = State(initialValue: MeetingStore.shared.previewSummaryText(id: id) ?? item?.summary)
             }
         #endif
     }
@@ -63,6 +65,9 @@ struct MeetingDetailView: View {
         .onDisappear {
             commitTitle()
             flushNotes()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            flushNotesNow()
         }
         .alert("Delete meeting?", isPresented: $confirmDelete) {
             Button("Cancel", role: .cancel) {}
@@ -150,6 +155,9 @@ struct MeetingDetailView: View {
                 }
                 .buttonStyle(.stSecondary)
                 .disabled(copyText(item).isEmpty)
+                // Hum's button styles don't dim themselves. The "…" menu stays usable so Retry
+                // and Delete work on a failed meeting.
+                .opacity(copyText(item).isEmpty ? 0.4 : 1)
                 moreMenu(item)
             }
             .padding(.top, 2)
@@ -304,7 +312,7 @@ struct MeetingDetailView: View {
 
     private func failedNotice(_ item: HistoryItem) -> some View {
         MeetingsNotice(
-            title: item.hasPartialMeetingTranscript ? "Partial transcript" : "Transcript failed",
+            title: item.hasPartialMeetingTranscript ? "Partial transcript" : "Transcription failed",
             message: item.failureReason ?? "The audio is saved. Try again."
         ) {
             Button("Retry transcript") {
@@ -317,24 +325,31 @@ struct MeetingDetailView: View {
     // MARK: - Notes
 
     private var notesTab: some View {
-        ZStack(alignment: .topLeading) {
-            TextEditor(text: $notes)
-                .font(Typography.bodyMedium)
-                .foregroundStyle(Color.textPrimary)
-                .scrollContentBackground(.hidden)
-                .lineSpacing(3)
-                .disabled(!notesLoaded)
-                .frame(minHeight: 320)
-            if notes.isEmpty {
-                Text("Write notes for this meeting")
-                    .font(Typography.bodyMedium)
-                    .foregroundStyle(Color.textMuted)
-                    .padding(.leading, 5)
-                    .allowsHitTesting(false)
+        VStack(alignment: .leading, spacing: 8) {
+            if let notesError {
+                Text(notesError)
+                    .font(Typography.caption)
+                    .foregroundStyle(Color.accentError)
             }
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $notes)
+                    .font(Typography.bodyMedium)
+                    .foregroundStyle(Color.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .lineSpacing(3)
+                    .disabled(!notesLoaded)
+                    .frame(minHeight: 320)
+                if notes.isEmpty, notesError == nil {
+                    Text("Type notes…")
+                        .font(Typography.bodyMedium)
+                        .foregroundStyle(Color.textMuted)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(16)
+            .themedCard(padding: 0)
         }
-        .padding(16)
-        .themedCard(padding: 0)
         .onChange(of: notes) { _, text in scheduleNotesSave(text) }
     }
 
@@ -358,15 +373,22 @@ struct MeetingDetailView: View {
         }
     }
 
-    /// Leaving the page saves right away instead of waiting for the pause.
+    /// Leaving the page queues the save right away (in order) instead of waiting for the pause.
     private func flushNotes() {
         notesSave?.cancel()
         notesSave = nil
-        guard notesLoaded, notes != savedNotes, store.meeting(id: id) != nil else { return }
-        let text = notes
-        let store = store
-        let id = id
-        Task { try? await store.saveNotes(text, id: id) }
+        guard notesLoaded, notes != savedNotes else { return }
+        store.saveNotesInBackground(notes, id: id)
+        savedNotes = notes
+    }
+
+    /// Quitting: write before the app exits.
+    private func flushNotesNow() {
+        notesSave?.cancel()
+        notesSave = nil
+        guard notesLoaded, notes != savedNotes else { return }
+        store.saveNotesNow(notes, id: id)
+        savedNotes = notes
     }
 
     // MARK: - Loading and actions
@@ -375,14 +397,23 @@ struct MeetingDetailView: View {
         #if DEBUG
             if DebugSnapshotRenderer.isActive { return }
         #endif
-        async let loadedNotes = store.loadNotes(id: id)
-        async let loadedSummary = store.loadSummary(id: id)
-        let (text, summaryText) = await (loadedNotes, loadedSummary)
+        // Summary first: it is shown on the first tab.
+        let summaryText = await store.loadSummary(id: id)
         guard !Task.isCancelled else { return }
-        notes = text
-        savedNotes = text
-        notesLoaded = true
-        summary = summaryText
+        // Older summaries (written before meetings had a folder file) live on the item.
+        summary = summaryText ?? store.meeting(id: id)?.summary
+        do {
+            let text = try await store.loadNotes(id: id)
+            guard !Task.isCancelled else { return }
+            notes = text
+            savedNotes = text
+            notesLoaded = true
+            notesError = nil
+        } catch {
+            // Never save over a notes file that exists but can't be read.
+            notesLoaded = false
+            notesError = "Your notes file could not be read, so it is left as it is."
+        }
     }
 
     private func commitTitle() {
