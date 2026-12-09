@@ -340,6 +340,7 @@ private struct SpeechToTextSection: View {
 
     private func selectHumCloud() {
         HumCloudSelection.select { keys.has($0) }
+        HumCloudSelection.ensureLocalFallback()
     }
 
     // MARK: Cloud

@@ -11,6 +11,9 @@ nonisolated enum HumCloudAccess {
         /// After a 402 or 403 Hum stays on the Mac's model until this date (or until the
         /// account says otherwise).
         var suspendedUntil: Date?
+        /// Changes on every sign-in and sign-out. A Hum Cloud result carries the session it
+        /// started in, so a late reply can never act on the next account.
+        var session = 0
     }
 
     private static let lock = NSLock()

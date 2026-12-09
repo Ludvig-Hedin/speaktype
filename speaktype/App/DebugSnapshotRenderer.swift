@@ -155,11 +155,14 @@
                 ("pro-ended", profile(plan: .free, used: 0, limit: 0, notice: .proEnded), nil, false, nil, false),
                 ("unreachable", pro, nil, true, .idle, false),
                 ("free-signed-in", profile(plan: .free, used: 0, limit: 0, method: "google"), nil, false, nil, false),
+                ("history-off-synced", pro, nil, false, .synced(Date().addingTimeInterval(-120)), false),
             ]
             for (name, profile, problem, unreachable, syncStatus, history) in states {
                 let account = HumAccount.preview(profile: profile, problem: problem, unreachable: unreachable)
                 let sync = HumSync(isEligible: { false })
-                if let syncStatus { sync.setPreviewStatus(syncStatus, history: history) }
+                if let syncStatus {
+                    sync.setPreviewStatus(syncStatus, history: history, syncedHistory: name == "history-off-synced")
+                }
                 snapshot(
                     AccountSection(account: account, sync: sync).frame(width: 712).padding(24),
                     name: "account-\(name)-\(suffix)", size: CGSize(width: 760, height: 560), dark: dark, out: out)

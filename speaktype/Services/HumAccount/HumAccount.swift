@@ -46,6 +46,11 @@ final class HumAccount: ObservableObject {
     static let profileKey = "humAccountProfile"
     static let shownNoticesKey = "humAccountShownNotices"
     static let suspendedUntilKey = "humAccountSuspendedUntil"
+    /// Sign-in saved a token but the first `/v1/me` failed: finish signing in on the next refresh.
+    static let awaitingProfileKey = "humAccountAwaitingProfile"
+
+    /// Bumped on every sign-in and sign-out; late replies from an older session are dropped.
+    private(set) var session = 0
 
     private struct PendingSignIn {
         let state: String
@@ -73,7 +78,7 @@ final class HumAccount: ObservableObject {
         self.openURL = openURL
         self.now = now
         if let data = defaults.data(forKey: Self.profileKey),
-           let cached = try? JSONDecoder().decode(HumAccountProfile.self, from: data) {
+           let cached = try? HumAccountProfile.cacheDecoder.decode(HumAccountProfile.self, from: data) {
             profile = cached
             phase = .signedIn
         }
@@ -87,6 +92,9 @@ final class HumAccount: ObservableObject {
 
     var isSignedIn: Bool { phase == .signedIn && profile != nil }
 
+    /// Sign-in got a token but no profile yet (the first `/v1/me` failed). Not signed in.
+    var awaitingProfile: Bool { defaults.bool(forKey: Self.awaitingProfileKey) }
+
     /// Hum Cloud can take the next dictation.
     var canUseCloud: Bool { HumCloudAccess.isUsable(now: now()) }
 
@@ -97,7 +105,8 @@ final class HumAccount: ObservableObject {
         HumCloudAccess.state = HumCloudAccess.State(
             signedIn: isSignedIn,
             planAllowsCloud: profile?.canUseCloud ?? false,
-            suspendedUntil: suspendedUntil
+            suspendedUntil: suspendedUntil,
+            session: session
         )
     }
 
@@ -120,7 +129,7 @@ final class HumAccount: ObservableObject {
 
     /// Coalesces refreshes (several Hum Cloud calls in a row cost one `/v1/me`).
     func refreshSoon(delay: TimeInterval = 2) {
-        guard isSignedIn, refreshTask == nil else { return }
+        guard isSignedIn || awaitingProfile, refreshTask == nil else { return }
         refreshTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             await self?.refresh()
@@ -169,6 +178,7 @@ final class HumAccount: ObservableObject {
 
         guard let pending, value("state") == pending.state else { return true }
         self.pending = nil
+        defaults.removeObject(forKey: Self.awaitingProfileKey)
         if value("error") != nil {
             finishSignIn(problem: value("error") == "cancelled" ? .cancelled : .failed)
             return true
@@ -187,15 +197,38 @@ final class HumAccount: ObservableObject {
                 guard store.save(credential) else { throw HumSignInError.failed }
                 return credential
             }.value
-            let me = try await Task.detached(priority: .userInitiated) { try await api.me(token: credential.token) }.value
-            phase = .signedIn
-            signInProblem = nil
-            apply(me)
-            HumSync.shared.accountChanged()
+            session += 1
+            do {
+                let me = try await Task.detached(priority: .userInitiated) { try await api.me(token: credential.token) }.value
+                await saveRotation(me, used: credential)
+                completeSignIn(me)
+            } catch {
+                // The token is saved; finish on the next refresh (launch, wake, 10 minutes).
+                defaults.set(true, forKey: Self.awaitingProfileKey)
+                finishSignIn(problem: .failed)
+                refreshSoon(delay: 5)
+            }
         } catch {
             finishSignIn(problem: .failed)
         }
         return true
+    }
+
+    private func completeSignIn(_ me: HumAPI.Me) {
+        defaults.removeObject(forKey: Self.awaitingProfileKey)
+        phase = .signedIn
+        signInProblem = nil
+        apply(me)
+        HumSync.shared.accountChanged()
+    }
+
+    /// `/v1/me` may hand back a new token: keep the used one as a fallback until it works.
+    private func saveRotation(_ me: HumAPI.Me, used: HumDeviceCredential) async {
+        guard let rotated = me.rotatedToken else { return }
+        let store = tokenStore
+        await Task.detached(priority: .utility) {
+            if let current = store.read(), current.token == used.token { store.rotate(to: rotated, from: current) }
+        }.value
     }
 
     private func finishSignIn(problem: SignInProblem) {
@@ -217,26 +250,35 @@ final class HumAccount: ObservableObject {
     }
 
     private func performRefresh() async {
-        guard isSignedIn else { return }
+        let finishing = awaitingProfile && !isSignedIn
+        guard isSignedIn || finishing else { return }
+        let generation = session
         let api = makeAPI()
         let store = tokenStore
         do {
-            let me = try await Task.detached(priority: .utility) { () throws -> HumAPI.Me in
+            let (me, used) = try await Task.detached(priority: .utility) { () throws -> (HumAPI.Me, HumDeviceCredential) in
                 // A Keychain hiccup is not a sign-out (noLocalToken): keep the account.
                 var used: String?
                 let me = try await store.withToken { token in
                     used = token
                     return try await api.me(token: token)
                 }
-                if let rotated = me.rotatedToken, let used, let current = store.read(), current.token == used {
-                    store.rotate(to: rotated, from: current)
-                }
-                return me
+                return (me, HumDeviceCredential(token: used ?? "", expiresAt: nil))
             }.value
-            apply(me)
+            // Signed out or into another account meanwhile: this reply is for an old session.
+            guard generation == session else { return }
+            await saveRotation(me, used: used)
+            guard generation == session else { return }
+            if finishing { completeSignIn(me) } else { apply(me) }
         } catch HumAPIError.invalidToken {
             // The server refused the token this Mac holds right now: signed out for real.
-            await clearSession(notice: "Signed out of Hum. Using this Mac's model.")
+            guard generation == session else { return }
+            if finishing {
+                defaults.removeObject(forKey: Self.awaitingProfileKey)
+                _ = await Task.detached(priority: .utility) { store.delete() }.value
+            } else {
+                await clearSession(notice: "Signed out of Hum. Using this Mac's model.")
+            }
         } catch {
             // Offline, server trouble or an unreadable Keychain: keep the last known plan.
         }
@@ -245,7 +287,7 @@ final class HumAccount: ObservableObject {
     private func apply(_ me: HumAPI.Me) {
         let previous = profile
         profile = me.profile
-        if let data = try? JSONEncoder().encode(me.profile) { defaults.set(data, forKey: Self.profileKey) }
+        if let data = try? HumAccountProfile.cacheEncoder.encode(me.profile) { defaults.set(data, forKey: Self.profileKey) }
         // A pause after a 402/403 lifts only when the account really changed (new period,
         // upgrade, new trial), not because `/v1/me` and the relay briefly disagree.
         let accountChanged = previous?.plan != me.profile.plan
@@ -312,8 +354,13 @@ final class HumAccount: ObservableObject {
         refreshSoon()
     }
 
-    nonisolated static func reportCloudResult(_ result: CloudResult) {
-        Task { @MainActor in HumAccount.shared.noteCloudResult(result) }
+    /// `session` is `HumCloudAccess.state.session` from when the request started; a result
+    /// from before a sign-out or account switch is dropped.
+    nonisolated static func reportCloudResult(_ result: CloudResult, session: Int) {
+        Task { @MainActor in
+            guard session == HumAccount.shared.session else { return }
+            HumAccount.shared.noteCloudResult(result)
+        }
     }
 
     /// "Try again" on the can't-reach row.
@@ -413,6 +460,8 @@ final class HumAccount: ObservableObject {
     }
 
     private func clearSession(notice: String?) async {
+        session += 1
+        defaults.removeObject(forKey: Self.awaitingProfileKey)
         let store = tokenStore
         _ = await Task.detached(priority: .userInitiated) { store.delete() }.value
         profile = nil

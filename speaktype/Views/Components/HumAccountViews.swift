@@ -407,7 +407,7 @@ struct HumSyncRows: View {
             }
             .padding(.vertical, 12)
 
-            if sync.historyEnabled {
+            if sync.historyEnabled || sync.hasSyncedHistory {
                 RowDivider()
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -507,5 +507,22 @@ enum HumCloudSelection {
         if let polish, polish != .humCloud, polish.isRemote, let company = polish.aiProvider, !hasKey(company) {
             defaults.set(CleanupProvider.humCloud.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
         }
+    }
+
+    /// Hum Cloud falls back to the Mac's model, so make sure there is one: keep a downloaded
+    /// pick, otherwise pick and download the recommended model for this Mac.
+    @MainActor
+    static func ensureLocalFallback(downloads: ModelDownloadService = .shared, defaults: UserDefaults = .standard) {
+        #if DEBUG
+        if DebugSnapshotRenderer.isActive { return }
+        #endif
+        let selected = defaults.string(forKey: SelectedModelPreference.storageKey) ?? ""
+        if !selected.isEmpty, (downloads.downloadProgress[selected] ?? 0) >= 1.0 || downloads.isDownloading[selected] == true {
+            return
+        }
+        let variant = AIModel.recommendedModel(forDeviceRAMGB: WhisperService.deviceRAMGB).variant
+        defaults.set(variant, forKey: SelectedModelPreference.storageKey)
+        guard (downloads.downloadProgress[variant] ?? 0) < 1.0, downloads.isDownloading[variant] != true else { return }
+        downloads.downloadModel(variant: variant)
     }
 }

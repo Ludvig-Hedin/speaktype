@@ -21,15 +21,17 @@ enum TranscriptionCoordinator {
         var lastError: Error?
         var retryableCloudError: RemoteTranscriptionClient.ClientError?
         var humCloudFailure: HumAccount.CloudResult?
+        // Results count only for the account that was signed in when this dictation started.
+        let session = HumCloudAccess.state.session
         for kind in chain {
             guard let provider = makeProvider(kind) else { continue }
             do {
                 let outcome = try await provider.transcribeDetailed(audioFile: audioFile, language: language)
                 if kind == .humCloud {
-                    HumAccount.reportCloudResult(.success)
+                    HumAccount.reportCloudResult(.success, session: session)
                 } else if let humCloudFailure {
                     // Hum Cloud said no or was unreachable; the Mac's model saved the dictation.
-                    HumAccount.reportCloudResult(humCloudFailure)
+                    HumAccount.reportCloudResult(humCloudFailure, session: session)
                 }
                 return outcome
             } catch is CancellationError {
@@ -46,7 +48,7 @@ enum TranscriptionCoordinator {
             }
         }
         // Refusals (hours used, trial over) matter even when no local model could take over.
-        if case .refused? = humCloudFailure { HumAccount.reportCloudResult(humCloudFailure!) }
+        if case .refused? = humCloudFailure { HumAccount.reportCloudResult(humCloudFailure!, session: session) }
         if let retryableCloudError { throw retryableCloudError }
         throw lastError ?? CoordinatorError.noProviderAvailable
     }

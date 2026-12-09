@@ -8,7 +8,7 @@ import Foundation
 /// entry with its own timestamp so the newest change to that entry wins. Removed words keep a
 /// deletion marker so they stay removed. Never keys, consent, microphone or model choices.
 nonisolated enum HumSyncEngine {
-    enum Kind { case string, bool }
+    enum Kind { case string, bool, hotkey }
 
     struct Field {
         let remoteKey: String
@@ -17,14 +17,16 @@ nonisolated enum HumSyncEngine {
     }
 
     static let allowlist: [Field] = [
-        Field(remoteKey: "hotkey", localKey: "selectedHotkey", kind: .string),
+        Field(remoteKey: "hotkey", localKey: "selectedHotkey", kind: .hotkey),
         Field(remoteKey: "spokenLanguage", localKey: DictationHints.languageKey, kind: .string),
         Field(remoteKey: "polishEnabled", localKey: WritingPolishUserDefaults.enabledKey, kind: .bool),
         Field(remoteKey: "polishStyle", localKey: WritingPolishUserDefaults.presetKey, kind: .string),
         Field(remoteKey: "removeFillerWords", localKey: WritingPolishUserDefaults.removeFillersKey, kind: .bool),
     ]
 
-    static var localKeys: Set<String> { Set(allowlist.map(\.localKey) + [DictationHints.dictionaryKey]) }
+    static var localKeys: Set<String> {
+        Set(allowlist.map(\.localKey) + [DictationHints.dictionaryKey, CustomShortcutStorage.keyCodeKey, CustomShortcutStorage.modifiersKey])
+    }
 
     /// Current values of the allowlisted settings. Unset settings are left out.
     static func readValues(_ defaults: UserDefaults) -> [String: HumSyncValue] {
@@ -36,6 +38,19 @@ nonisolated enum HumSyncEngine {
                 if let s = raw as? String { values[field.remoteKey] = .string(s) }
             case .bool:
                 if let b = raw as? Bool { values[field.remoteKey] = .bool(b) }
+            case .hotkey:
+                guard let preset = raw as? String else { continue }
+                // A custom hotkey travels with its key so the other Mac can use it.
+                if preset == "custom", let keyCode = defaults.object(forKey: CustomShortcutStorage.keyCodeKey) as? Int,
+                   keyCode != CustomShortcutStorage.notSet {
+                    values[field.remoteKey] = .object([
+                        "preset": .string(preset),
+                        "keyCode": .number(Double(keyCode)),
+                        "modifiers": .number(Double(defaults.integer(forKey: CustomShortcutStorage.modifiersKey))),
+                    ])
+                } else {
+                    values[field.remoteKey] = .string(preset)
+                }
             }
         }
         return values
@@ -46,6 +61,20 @@ nonisolated enum HumSyncEngine {
         switch (field.kind, value) {
         case (.string, .string(let s)): defaults.set(s, forKey: field.localKey)
         case (.bool, .bool(let b)): defaults.set(b, forKey: field.localKey)
+        case (.hotkey, .string(let preset)):
+            // "custom" without its key would leave this Mac with a hotkey that never fires.
+            let hasCustom = (defaults.object(forKey: CustomShortcutStorage.keyCodeKey) as? Int).map { $0 != CustomShortcutStorage.notSet } ?? false
+            if preset != "custom" || hasCustom { defaults.set(preset, forKey: field.localKey) }
+        case (.hotkey, .object(let parts)):
+            guard case .string(let preset)? = parts["preset"] else { return }
+            if preset == "custom" {
+                guard case .number(let keyCode)? = parts["keyCode"], keyCode >= 0 else { return }
+                let modifiers: Double
+                if case .number(let m)? = parts["modifiers"] { modifiers = m } else { modifiers = 0 }
+                defaults.set(Int(keyCode), forKey: CustomShortcutStorage.keyCodeKey)
+                defaults.set(Int(modifiers), forKey: CustomShortcutStorage.modifiersKey)
+            }
+            defaults.set(preset, forKey: field.localKey)
         default: break  // A value of the wrong type from another version is ignored.
         }
     }
@@ -102,11 +131,15 @@ nonisolated enum HumSyncEngine {
             default: break
             }
         }
-        for word in Set(local.dictionary.keys).union(remote.dictionary.keys) {
-            switch (local.dictionary[word], remote.dictionary[word]) {
-            case let (l?, r?): out.dictionary[word] = l.updatedAt > r.updatedAt ? l : r
-            case let (l?, nil): out.dictionary[word] = l
-            case let (nil, r?): out.dictionary[word] = r
+        // Words are one entry whatever their capitals ("Polar" and "polar"), as in the editor.
+        let l = byWord(local.dictionary), r = byWord(remote.dictionary)
+        for word in Set(l.keys).union(r.keys) {
+            switch (l[word], r[word]) {
+            case let (a?, b?):
+                let winner = a.entry.updatedAt > b.entry.updatedAt ? a : b
+                out.dictionary[winner.key] = winner.entry
+            case let (a?, nil): out.dictionary[a.key] = a.entry
+            case let (nil, b?): out.dictionary[b.key] = b.entry
             default: break
             }
         }
@@ -120,8 +153,25 @@ nonisolated enum HumSyncEngine {
         for (key, entry) in local.settings where (remote.settings[key]?.updatedAt ?? .distantPast) < entry.updatedAt {
             out.settings[key] = entry
         }
-        for (word, entry) in local.dictionary where (remote.dictionary[word]?.updatedAt ?? .distantPast) < entry.updatedAt {
-            out.dictionary[word] = entry
+        let r = byWord(remote.dictionary)
+        for (lower, mine) in byWord(local.dictionary) where (r[lower]?.entry.updatedAt ?? .distantPast) < mine.entry.updatedAt {
+            out.dictionary[mine.key] = mine.entry
+        }
+        return out
+    }
+
+    /// Dictionary entries keyed by the lowercased word. Two spellings on one side: the newest
+    /// wins, and on a tie the live word wins.
+    static func byWord(_ dictionary: [String: HumSyncWord]) -> [String: (key: String, entry: HumSyncWord)] {
+        var out: [String: (key: String, entry: HumSyncWord)] = [:]
+        for (key, entry) in dictionary {
+            let lower = key.lowercased()
+            if let seen = out[lower] {
+                let newer = entry.updatedAt > seen.entry.updatedAt
+                    || (entry.updatedAt == seen.entry.updatedAt && seen.entry.deleted && !entry.deleted)
+                if !newer { continue }
+            }
+            out[lower] = (key, entry)
         }
         return out
     }
@@ -173,6 +223,9 @@ final class HumSync: ObservableObject {
 
     @Published private(set) var status: Status = .off
     @Published private(set) var historyEnabled: Bool
+    /// This Mac uploaded history that may still be in the account (keeps "Delete synced
+    /// history" available after history sync is turned off, or after a delete that failed).
+    @Published private(set) var hasSyncedHistory: Bool
     @Published private(set) var isDeletingHistory = false
 
     var makeAPI: () -> HumAPI
@@ -221,6 +274,7 @@ final class HumSync: ObservableObject {
         self.accountID = accountID
         self.now = now
         historyEnabled = meta.bool(forKey: Self.historyEnabledKey)
+        hasSyncedHistory = meta.bool(forKey: Self.hasSyncedHistoryKey) || meta.bool(forKey: Self.deletePendingKey)
     }
 
     /// Sync state belongs to one account. Signing out, or into another account, forgets the
@@ -240,10 +294,12 @@ final class HumSync: ObservableObject {
     private func resetState() {
         pushTask?.cancel()
         for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey,
-                    Self.historyUpdatedAtKey, Self.uploadedHistoryKey] {
+                    Self.historyUpdatedAtKey, Self.historyRevisionKey, Self.uploadedHistoryKey,
+                    Self.hasSyncedHistoryKey, Self.deletePendingKey] {
             meta.removeObject(forKey: key)
         }
         historyEnabled = false
+        hasSyncedHistory = false
         lastHistoryRevision = nil
         status = .off
     }
@@ -369,6 +425,7 @@ final class HumSync: ObservableObject {
                     return
                 }
             }
+            if meta.bool(forKey: Self.deletePendingKey) { await retryPendingDelete(api: api) }
             try await exchangeRetryingConflict(local: stamped, remote: remote, api: api, owner: owner)
         } catch HumAPIError.noLocalToken {
             status = .off
@@ -400,7 +457,9 @@ final class HumSync: ObservableObject {
             outgoing.historyEnabled = change.enabled
             outgoing.historyUpdatedAt = change.at
         }
-        outgoing.historyRevision = remote.historyRevision
+        // A pushed "on" carries the revision this Mac saw when the user turned it on, so the
+        // server refuses it (409) if history was deleted since.
+        outgoing.historyRevision = outgoing.historyEnabled == true ? storedHistoryRevision : remote.historyRevision
         apply(merged)
         if !outgoing.isEmpty || outgoing.historyEnabled != nil {
             let changes = outgoing
@@ -414,22 +473,25 @@ final class HumSync: ObservableObject {
         if stillOwned(by: owner) { status = .synced(now()) }
     }
 
-    /// The history switch has its own timestamp and the newest change wins. Adopts the
-    /// account's value when it is newer; returns this Mac's change when this Mac's is newer.
+    /// The history switch has its own timestamp and the newest change wins, with two rules:
+    /// - A deletion on the account since this Mac turned history on (the account's history
+    ///   revision moved) always wins, whatever the clocks say.
+    /// - Another Mac turning history on never starts uploading here: each Mac opts in itself.
+    /// Returns this Mac's change when it is the one to send.
     private func resolveHistory(remote: HumSyncDocument) -> (enabled: Bool, at: Date)? {
         let localAt = historyUpdatedAt
-        if let value = remote.historyEnabled {
-            let remoteAt = remote.historyUpdatedAt ?? .distantPast
-            if localAt == nil || remoteAt >= localAt! {
-                if value != historyEnabled || localAt != remote.historyUpdatedAt {
-                    if !value, historyEnabled { meta.removeObject(forKey: Self.uploadedHistoryKey) }
-                    setHistoryLocally(value, at: remote.historyUpdatedAt)
-                }
-                return nil
+        guard let value = remote.historyEnabled else { return localAt.map { (historyEnabled, $0) } }
+        let deletedSince = historyEnabled && !value && remote.historyRevision != nil
+            && remote.historyRevision != (storedHistoryRevision ?? "0")
+        let accountNewer = localAt == nil || (remote.historyUpdatedAt ?? .distantPast) >= localAt!
+        if accountNewer || deletedSince {
+            if !value, historyEnabled {
+                meta.removeObject(forKey: Self.uploadedHistoryKey)
+                setHistoryLocally(false, at: remote.historyUpdatedAt, revision: remote.historyRevision)
             }
-            return value == historyEnabled ? nil : (historyEnabled, localAt!)
+            return nil
         }
-        return localAt.map { (historyEnabled, $0) }
+        return value == historyEnabled ? nil : (historyEnabled, localAt!)
     }
 
     /// Writes the merged values into the app's settings without treating them as local edits.
@@ -496,7 +558,7 @@ final class HumSync: ObservableObject {
         bindToAccount()
         guard isEligible() else { return }
         let owner = accountID()
-        setHistoryLocally(enabled, at: now())
+        setHistoryLocally(enabled, at: now(), revision: lastHistoryRevision)
         let api = makeAPI()
         do {
             try await pushHistorySwitch(api: api, owner: owner)
@@ -508,27 +570,34 @@ final class HumSync: ObservableObject {
         }
     }
 
-    /// Sends this Mac's history switch with the last known history revision. On 409 (history
-    /// was deleted on another Mac since) pull again: if the account's change is newer it wins,
-    /// otherwise send once more with the fresh revision.
+    /// Sends the user's history switch with the revision this Mac last saw. On 409 (history was
+    /// deleted on another Mac since that pull) pull again: if the account's change is newer it
+    /// wins, otherwise the user's just-made choice is sent again with the fresh revision.
     private func pushHistorySwitch(api: HumAPI, owner: String?) async throws {
         var change = HumSyncDocument(historyEnabled: historyEnabled, historyUpdatedAt: historyUpdatedAt ?? now())
-        change.historyRevision = lastHistoryRevision
+        change.historyRevision = storedHistoryRevision
         do {
             let sent = change
-            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
-            _ = resolveHistory(remote: echoed)
+            _ = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
         } catch HumAPIError.conflict {
             let fresh = try await call(api) { try await $0.getSync(token: $1) }
-            guard stillOwned(by: owner), resolveHistory(remote: fresh) != nil else { return }
+            guard stillOwned(by: owner) else { return }
+            if let at = fresh.historyUpdatedAt, let mine = historyUpdatedAt, at > mine {
+                if fresh.historyEnabled == false, historyEnabled {
+                    meta.removeObject(forKey: Self.uploadedHistoryKey)
+                    setHistoryLocally(false, at: at, revision: fresh.historyRevision)
+                }
+                return
+            }
+            meta.set(fresh.historyRevision, forKey: Self.historyRevisionKey)
             change.historyRevision = fresh.historyRevision
             let sent = change
-            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
-            _ = resolveHistory(remote: echoed)
+            _ = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
         }
     }
 
-    /// Deletes the account's copy and turns history sync off on every Mac.
+    /// Deletes the account's copy and turns history sync off on every Mac. A delete that fails
+    /// is retried on the next sync, and the button stays until it has gone through.
     func deleteSyncedHistory() async {
         bindToAccount()
         guard isEligible(), !isDeletingHistory else { return }
@@ -537,27 +606,47 @@ final class HumSync: ObservableObject {
         let owner = accountID()
         let api = makeAPI()
         // Off everywhere first, so no Mac re-uploads between the two calls.
-        setHistoryLocally(false, at: now())
+        setHistoryLocally(false, at: now(), revision: lastHistoryRevision)
         meta.removeObject(forKey: Self.uploadedHistoryKey)
+        meta.set(true, forKey: Self.deletePendingKey)
+        hasSyncedHistory = true
         do {
             try await pushHistorySwitch(api: api, owner: owner)
-            try await call(api) { try await $0.deleteHistory(token: $1) }
+            try await deleteRemoteHistory(api: api)
         } catch {
             status = .failed
         }
     }
 
+    private func deleteRemoteHistory(api: HumAPI) async throws {
+        try await call(api) { try await $0.deleteHistory(token: $1) }
+        meta.removeObject(forKey: Self.deletePendingKey)
+        meta.removeObject(forKey: Self.hasSyncedHistoryKey)
+        hasSyncedHistory = false
+    }
+
+    private func retryPendingDelete(api: HumAPI) async {
+        try? await deleteRemoteHistory(api: api)
+    }
+
     static let historyUpdatedAtKey = "humSyncHistoryUpdatedAt"
+    static let historyRevisionKey = "humSyncHistoryRevision"
+    static let hasSyncedHistoryKey = "humSyncHasSyncedHistory"
+    static let deletePendingKey = "humSyncHistoryDeletePending"
 
     /// When the history switch last changed (here, or the account's change this Mac adopted).
     private var historyUpdatedAt: Date? {
         meta.object(forKey: Self.historyUpdatedAtKey) as? Date
     }
 
-    private func setHistoryLocally(_ enabled: Bool, at date: Date?) {
+    /// The account's history revision when the switch last changed here.
+    private var storedHistoryRevision: String? { meta.string(forKey: Self.historyRevisionKey) }
+
+    private func setHistoryLocally(_ enabled: Bool, at date: Date?, revision: String? = nil) {
         historyEnabled = enabled
         meta.set(enabled, forKey: Self.historyEnabledKey)
         if let date { meta.set(date, forKey: Self.historyUpdatedAtKey) } else { meta.removeObject(forKey: Self.historyUpdatedAtKey) }
+        if let revision { meta.set(revision, forKey: Self.historyRevisionKey) }
     }
 
     private func uploadHistory(api: HumAPI, owner: String?) async throws {
@@ -587,6 +676,8 @@ final class HumSync: ObservableObject {
             guard stillOwned(by: owner) else { return }
             uploaded.formUnion(batch.map(\.clientId))
             meta.set(Array(uploaded), forKey: Self.uploadedHistoryKey)
+            meta.set(true, forKey: Self.hasSyncedHistoryKey)
+            hasSyncedHistory = true
         }
     }
 
@@ -620,9 +711,10 @@ final class HumSync: ObservableObject {
     // MARK: Previews
 
     #if DEBUG
-    func setPreviewStatus(_ status: Status, history: Bool) {
+    func setPreviewStatus(_ status: Status, history: Bool, syncedHistory: Bool = false) {
         self.status = status
         historyEnabled = history
+        hasSyncedHistory = history || syncedHistory
     }
     #endif
 }

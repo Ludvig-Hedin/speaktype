@@ -75,6 +75,21 @@ nonisolated struct HumAccountProfile: Codable, Equatable {
     }
 }
 
+extension HumAccountProfile {
+    /// The cached profile uses the wire format (dates as Unix milliseconds), so the decoder
+    /// that reads `/v1/me` reads the cache back unchanged.
+    static var cacheEncoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var c = encoder.singleValueContainer()
+            try c.encode((date.timeIntervalSince1970 * 1000).rounded())
+        }
+        return encoder
+    }
+
+    static var cacheDecoder: JSONDecoder { JSONDecoder() }
+}
+
 extension HumAccountProfile.Usage {
     enum CodingKeys: String, CodingKey { case usedSeconds, limitSeconds, resetsAt }
 
@@ -210,16 +225,19 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
 // MARK: - Sync payloads (`/v1/sync`)
 
 /// A synced setting value. Settings are strings or switches today.
-nonisolated enum HumSyncValue: Codable, Equatable {
+nonisolated indirect enum HumSyncValue: Codable, Equatable {
     case string(String)
     case bool(Bool)
     case number(Double)
+    /// A flat object, for example a custom hotkey with its key code and modifiers.
+    case object([String: HumSyncValue])
 
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let b = try? c.decode(Bool.self) { self = .bool(b); return }
         if let n = try? c.decode(Double.self) { self = .number(n); return }
-        self = .string(try c.decode(String.self))
+        if let s = try? c.decode(String.self) { self = .string(s); return }
+        self = .object(try c.decode([String: HumSyncValue].self))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -227,7 +245,9 @@ nonisolated enum HumSyncValue: Codable, Equatable {
         switch self {
         case .string(let s): try c.encode(s)
         case .bool(let b): try c.encode(b)
-        case .number(let n): try c.encode(n)
+        case .number(let n):
+            if n == n.rounded(), abs(n) < 9_007_199_254_740_991 { try c.encode(Int64(n)) } else { try c.encode(n) }
+        case .object(let o): try c.encode(o)
         }
     }
 }
@@ -291,8 +311,8 @@ nonisolated struct HumSyncDocument: Codable, Equatable {
     enum CodingKeys: String, CodingKey { case settings, dictionary, historyEnabled, historyUpdatedAt }
     private struct HistoryEntry: Codable { var value: Bool; var updatedAt: Double? }
 
-    /// Wire shape: `historyEnabled: { value, updatedAt }` (Unix ms), like a setting.
-    /// A plain boolean (older server) is read too.
+    /// Wire shape sent: `historyEnabled: Bool` plus `historyUpdatedAt` (Unix ms) beside it, which
+    /// a server that only knows the boolean accepts. `historyEnabled: { value, updatedAt }` is read too.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = try c.decodeIfPresent([String: HumSyncSetting].self, forKey: .settings) ?? [:]
@@ -311,8 +331,10 @@ nonisolated struct HumSyncDocument: Codable, Equatable {
         try c.encode(settings, forKey: .settings)
         try c.encode(dictionary, forKey: .dictionary)
         if let historyEnabled {
-            let stamp = historyUpdatedAt.map { ($0.timeIntervalSince1970 * 1000).rounded() }
-            try c.encode(HistoryEntry(value: historyEnabled, updatedAt: stamp), forKey: .historyEnabled)
+            try c.encode(historyEnabled, forKey: .historyEnabled)
+            if let historyUpdatedAt {
+                try c.encode((historyUpdatedAt.timeIntervalSince1970 * 1000).rounded(), forKey: .historyUpdatedAt)
+            }
         }
     }
 }

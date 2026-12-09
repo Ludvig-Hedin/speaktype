@@ -130,6 +130,9 @@ nonisolated enum RemoteCleanupClient {
     private static func processViaHumCloud(
         url: URL, transcript: String, instruction: String, wrapInTags: Bool
     ) async throws -> String {
+        // Paused after a refusal, signed out, or no hours left: don't send it; raw text stands.
+        guard HumCloudAccess.isUsable() else { throw CleanupError.humCloud(.noEntitlement) }
+        let session = HumCloudAccess.state.session
         guard let token = HumDeviceTokenStore.live.read()?.token else { throw CleanupError.missingKey }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -149,14 +152,14 @@ nonisolated enum RemoteCleanupClient {
                 try await Task.sleep(for: .milliseconds(Int(min(retryAfter ?? 0.5, 2) * 1000)))
                 text = try await send(request, body: body, provider: .humCloud)
             }
-            HumAccount.reportCloudResult(.success)
+            HumAccount.reportCloudResult(.success, session: session)
             await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(token) }.value
             return text
         } catch CleanupError.humCloud(let error) {
             if error.isEntitlementRefusal || error == .invalidToken {
-                HumAccount.reportCloudResult(.refused(error))
+                HumAccount.reportCloudResult(.refused(error), session: session)
             } else if error == .upstream || error == .offline {
-                HumAccount.reportCloudResult(.unreachable)
+                HumAccount.reportCloudResult(.unreachable, session: session)
             }
             throw CleanupError.humCloud(error)
         }

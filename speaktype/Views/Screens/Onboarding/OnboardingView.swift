@@ -540,15 +540,7 @@ private struct OnboardingVoiceStep: View {
     }
 
     private func ensureLocalFallback() {
-        #if DEBUG
-        if DebugSnapshotRenderer.isActive { return }
-        #endif
-        let variant = recommended.variant
-        guard !localReady, downloadService.isDownloading[variant] != true else { return }
-        if (UserDefaults.standard.string(forKey: SelectedModelPreference.storageKey) ?? "").isEmpty {
-            UserDefaults.standard.set(variant, forKey: SelectedModelPreference.storageKey)
-        }
-        downloadService.downloadModel(variant: variant)
+        HumCloudSelection.ensureLocalFallback(downloads: downloadService)
     }
 
     /// When a key lands, make it the speech-to-text engine, and the polish engine if polish
