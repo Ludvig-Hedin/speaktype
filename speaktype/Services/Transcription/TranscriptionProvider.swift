@@ -7,10 +7,12 @@ enum TranscriptionProviderKind: String, Codable, CaseIterable {
     case openAI
     case groq
     case gemini
+    case humCloud
 
     var displayName: String {
         switch self {
         case .localWhisper: return "On-device"
+        case .humCloud: return "Hum Cloud"
         case .openRouter: return "OpenRouter"
         case .openAI: return "OpenAI"
         case .groq: return "Groq"

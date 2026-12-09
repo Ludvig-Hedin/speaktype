@@ -113,8 +113,106 @@
                         dark: dark, out: out)
                 }
                 defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+
+                humProShots(suffix: suffix, dark: dark, out: out)
             }
             return true
+        }
+
+        // MARK: Hum Pro (account, Hum Cloud, upgrade sheet, sync)
+
+        private static func profile(
+            plan: HumAccountProfile.Plan, used: Double, limit: Double, notice: HumAccountProfile.Notice? = nil,
+            interval: HumAccountProfile.Interval? = .month, method: String = "apple"
+        ) -> HumAccountProfile {
+            let calendar = Calendar(identifier: .gregorian)
+            let jan3 = calendar.date(from: DateComponents(year: 2027, month: 1, day: 3, hour: 12))!
+            let jan10 = calendar.date(from: DateComponents(year: 2027, month: 1, day: 10, hour: 12))!
+            return HumAccountProfile(
+                email: "anna@example.com", signInMethod: method, plan: plan,
+                interval: plan == .trial || plan == .free ? nil : interval,
+                periodEnd: plan == .grace ? jan10 : jan3,
+                trialEndsAt: plan == .trial ? Date().addingTimeInterval(8.5 * 86_400) : nil,
+                usage: .init(usedSeconds: used, limitSeconds: limit, resetsAt: jan3),
+                notice: notice, syncEnabled: plan == .pro)
+        }
+
+        private static func humProShots(suffix: String, dark: Bool, out: URL) {
+            let defaults = UserDefaults.standard
+            let pro = profile(plan: .pro, used: 22_320, limit: 54_000)
+            let states: [(String, HumAccountProfile?, HumAccount.SignInProblem?, Bool, HumSync.Status?, Bool)] = [
+                ("signed-out", nil, nil, false, nil, false),
+                ("signed-out-cancelled", nil, .cancelled, false, nil, false),
+                ("signed-out-failed", nil, .failed, false, nil, false),
+                ("trial", profile(plan: .trial, used: 2_880, limit: 5_400), nil, false, nil, false),
+                ("pro", pro, nil, false, .synced(Date().addingTimeInterval(-120)), false),
+                ("pro-yearly", profile(plan: .pro, used: 3_000, limit: 54_000, interval: .year, method: "google"),
+                 nil, false, .idle, true),
+                ("sync-first-choice", pro, nil, false, .needsFirstChoice, false),
+                ("quota-reached", profile(plan: .pro, used: 54_000, limit: 54_000, notice: .quotaReached), nil, false, .idle, false),
+                ("trial-over", profile(plan: .free, used: 5_400, limit: 5_400, notice: .trialOver, method: "email"), nil, false, nil, false),
+                ("payment-failed", profile(plan: .grace, used: 7_200, limit: 54_000, notice: .paymentFailed), nil, false, .idle, false),
+                ("pro-ended", profile(plan: .free, used: 0, limit: 0, notice: .proEnded), nil, false, nil, false),
+                ("unreachable", pro, nil, true, .idle, false),
+                ("free-signed-in", profile(plan: .free, used: 0, limit: 0, method: "google"), nil, false, nil, false),
+                ("history-off-synced", pro, nil, false, .synced(Date().addingTimeInterval(-120)), false),
+            ]
+            for (name, profile, problem, unreachable, syncStatus, history) in states {
+                let account = HumAccount.preview(profile: profile, problem: problem, unreachable: unreachable)
+                let sync = HumSync(isEligible: { false })
+                if let syncStatus {
+                    sync.setPreviewStatus(syncStatus, history: history, syncedHistory: name == "history-off-synced")
+                }
+                snapshot(
+                    AccountSection(account: account, sync: sync).frame(width: 712).padding(24),
+                    name: "account-\(name)-\(suffix)", size: CGSize(width: 760, height: 560), dark: dark, out: out)
+            }
+
+            // The whole Settings page with Pro active (frame 1).
+            let proAccount = HumAccount.preview(profile: pro)
+            snapshot(
+                SettingsView(account: proAccount),
+                name: "settings-pro-\(suffix)", size: CGSize(width: 1200, height: 1700), dark: dark, out: out)
+
+            // Upgrade sheet (frame 4): signed out (trial offer), and signed in on the free plan.
+            snapshot(
+                UpgradeSheet(account: HumAccount.preview(profile: nil)) { _ in },
+                name: "upgrade-sheet-\(suffix)", size: CGSize(width: 400, height: 330), dark: dark, out: out)
+            snapshot(
+                UpgradeSheet(account: HumAccount.preview(profile: profile(plan: .free, used: 0, limit: 0, notice: .trialOver)),
+                             previewInterval: .year) { _ in },
+                name: "upgrade-sheet-get-pro-\(suffix)", size: CGSize(width: 400, height: 330), dark: dark, out: out)
+
+            // AI Models with Hum Cloud chosen by a Pro user (frame 3, selected).
+            defaults.set(TranscriptionMode.remoteOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+            defaults.set(RemoteProvider.humCloud.rawValue, forKey: TranscriptionModeUserDefaults.remoteProviderKey)
+            defaults.set(RemoteTranscriptionModel.humCloudID, forKey: TranscriptionModeUserDefaults.remoteModelKey)
+            defaults.set(CleanupProvider.humCloud.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
+            defaults.set(true, forKey: TranscriptionModeUserDefaults.consentKey)
+            let cloudAccount = HumAccount.preview(profile: pro)
+            HumCloudAccess.state = .init(signedIn: true, planAllowsCloud: true)
+            snapshot(
+                AIModelsView(account: cloudAccount),
+                name: "ai-hum-cloud-\(suffix)", size: CGSize(width: 1200, height: 3000), dark: dark, out: out)
+
+            // Setup: "No key? Try Hum Cloud free", before and after choosing it.
+            for (stepName, account) in [("free", HumAccount.preview(profile: nil)), ("ready", cloudAccount)] {
+                if stepName == "free" {
+                    defaults.removeObject(forKey: TranscriptionModeUserDefaults.remoteProviderKey)
+                } else {
+                    defaults.set(RemoteProvider.humCloud.rawValue, forKey: TranscriptionModeUserDefaults.remoteProviderKey)
+                    HumCloudAccess.state = .init(signedIn: true, planAllowsCloud: true)
+                }
+                snapshot(
+                    ThemeProvider { OnboardingView(initialStep: .voice, preview: OnboardingPreview(account: account)) },
+                    name: "onboarding-hum-cloud-\(stepName)-\(suffix)", size: CGSize(width: 1000, height: 820),
+                    dark: dark, out: out)
+            }
+            HumCloudAccess.state = .init()
+            defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+            defaults.set(RemoteProvider.openRouter.rawValue, forKey: TranscriptionModeUserDefaults.remoteProviderKey)
+            defaults.set("openai/gpt-transcribe", forKey: TranscriptionModeUserDefaults.remoteModelKey)
+            defaults.set(CleanupProvider.openRouter.rawValue, forKey: WritingPolishUserDefaults.cleanupProviderKey)
         }
 
         private static var keyStates: some View {

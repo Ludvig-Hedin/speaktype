@@ -16,6 +16,9 @@ nonisolated enum AppStorageIsolation {
     static let historyDefaults: UserDefaults =
         isRunningTests ? UserDefaults(suiteName: "com.ludvighedin.speaktype.tests")! : .standard
 
+    /// Account and sync bookkeeping (cached plan, sync timestamps). Tests get their own suite.
+    static var accountDefaults: UserDefaults { historyDefaults }
+
     /// Application Support subfolder for dictation checkpoints.
     static var supportFolderName: String {
         if isRunningTests { return "SpeakType-Tests" }

@@ -8,9 +8,12 @@ import SwiftUI
 struct SettingsView: View {
     /// Opens the AI Models page, where speech to text, polish and API keys now live.
     var openAIModels: () -> Void = {}
+    /// The Hum account shown at the top. Dev snapshots pass a preview account.
+    var account: HumAccount = .shared
 
     var body: some View {
         PageScaffold(title: "Settings", spacing: 16) {
+            if HumBackend.isAvailable { AccountSection(account: account) }
             ShortcutsSection()
             AIModelsLinkSection(open: openAIModels)
             GeneralBehaviorSection()
@@ -53,6 +56,8 @@ private struct AIModelsLinkSection: View {
             polish = "no polish"
         } else if cleanupProviderRaw == CleanupProvider.ollama.rawValue {
             polish = "Ollama polish"
+        } else if cleanupProviderRaw == CleanupProvider.humCloud.rawValue {
+            polish = "Hum Cloud polish"
         } else {
             polish = (CleanupModel.model(id: cleanupModelID)?.label ?? "Cloud") + " polish"
         }

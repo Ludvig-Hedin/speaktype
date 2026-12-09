@@ -23,12 +23,16 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         case settingsChanged
         case emptyResponse
         case network(String, transient: Bool)
+        /// Hum Cloud refused or failed with one of the contract's error codes.
+        case humCloud(HumAPIError)
 
         var allowsBackgroundRetry: Bool {
             switch self {
             case .network(_, let transient): return transient
             case .httpStatus(let code): return (500...599).contains(code)
             case .rateLimited: return true
+            // Hum Cloud down or busy: keep the recording and try again later.
+            case .humCloud(let error): return error.isTemporaryOutage
             default: return false
             }
         }
@@ -44,12 +48,14 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             case .settingsChanged: return "Transcription settings changed — retry from History."
             case .emptyResponse: return "The provider returned no transcript."
             case .network(let msg, _): return "Network error: \(msg)"
+            case .humCloud(let error): return error.errorDescription
             }
         }
     }
 
     func isAvailable() async -> Bool {
-        RemoteAPIKeyStore.hasKey(for: provider)
+        if provider == .humCloud { return HumCloudAccess.isUsable() }
+        return RemoteAPIKeyStore.hasKey(for: provider)
     }
 
     /// Waits before each retry of a transient failure (timeout, 429, 5xx). Two retries max;
@@ -59,8 +65,10 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
     func transcribeDetailed(audioFile: URL, language: String) async throws -> TranscriptionOutcome {
         let account = provider.keychainAccount
         let envVar = provider.envVar
+        let isHumCloud = provider == .humCloud
         let apiKey = await Task.detached(priority: .userInitiated) {
-            RemoteAPIKeyStore.read(account: account, envVar: envVar)
+            // Hum Cloud signs requests with the account's device token, never an API key.
+            isHumCloud ? HumDeviceTokenStore.live.read()?.token : RemoteAPIKeyStore.read(account: account, envVar: envVar)
         }.value
         try Task.checkCancellation()
         guard let key = apiKey else { throw ClientError.missingAPIKey }
@@ -92,6 +100,10 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             }
         }
         let elapsed = Date().timeIntervalSince(start)
+        if isHumCloud {
+            // The token worked: a rotated token's predecessor is no longer needed.
+            await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(key) }.value
+        }
 
         let duration = await Self.audioDuration(url: audioFile)
         return TranscriptionOutcome(
@@ -159,7 +171,8 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            let session = provider == .humCloud ? HumNetwork.session : URLSession.shared
+            (data, response) = try await session.data(for: request)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -178,6 +191,14 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         }
 
         guard let http = response as? HTTPURLResponse else { throw ClientError.emptyResponse }
+        if provider == .humCloud, HumAPIError.humCloudStatuses.contains(http.statusCode) {
+            let error = HumAPIError.from(
+                status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+            // Busy: retry with the usual backoff. Everything else (too large, upstream, offline,
+            // trials paused, refusals) goes straight to the Mac's model; the recording is kept.
+            if case .busy = error { throw RetryableError(finalError: .humCloud(error)) }
+            throw ClientError.humCloud(error)
+        }
         switch http.statusCode {
         case 200...299: return data
         case 401, 403: throw ClientError.unauthorized
@@ -206,10 +227,12 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         request.timeoutInterval = 120
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
 
-        var fields = [("model", model.id), ("response_format", "json")]
+        // Hum Cloud's relay takes exactly the OpenRouter request, minus the key.
+        let format = provider.requestFormat
+        var fields = [("model", model.apiModelID), ("response_format", "json")]
         let languages = model.supportsDictationHints ? DictationHints.languages(for: language) : []
         let keywords = model.supportsDictationHints ? DictationHints.keywords(in: dictionary) : []
-        if model.supportsDictationHints && provider == .openRouter && (!languages.isEmpty || !keywords.isEmpty) {
+        if model.supportsDictationHints && format == .openRouter && (!languages.isEmpty || !keywords.isEmpty) {
             let format = URL(fileURLWithPath: filename).pathExtension.lowercased()
             if ["wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"].contains(format) {
                 // OpenRouter forwards native options on its JSON endpoint under the serving provider's slug.
@@ -218,7 +241,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
                 if !keywords.isEmpty { options["keywords"] = keywords }
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONSerialization.data(withJSONObject: [
-                    "model": model.id,
+                    "model": model.apiModelID,
                     "input_audio": ["data": audioData.base64EncodedString(), "format": format],
                     "provider": ["options": ["openai": options]],
                 ])
@@ -232,7 +255,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             if !keywords.isEmpty { context.append("Possible terms: \(keywords.joined(separator: ", ")).") }
             if !context.isEmpty { fields.append(("prompt", context.joined(separator: " "))) }
             if let single = DictationHints.singleLanguage(language) { fields.append(("language", single)) }
-        } else if model.supportsDictationHints && provider == .openAI {
+        } else if model.supportsDictationHints && format == .openAI {
             fields += languages.map { ("languages[]", $0) }
             fields += keywords.map { ("keywords[]", $0) }
         } else if let single = DictationHints.singleLanguage(language) {

@@ -8,6 +8,7 @@ nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
     case anthropic
     case gemini
     case ollama       // local (existing behavior)
+    case humCloud     // Hum's relay (`/v1/polish`), included with Pro, no key
 
     var id: String { rawValue }
 
@@ -17,12 +18,13 @@ nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
         case .openAI: return .openAI
         case .anthropic: return .anthropic
         case .gemini: return .gemini
-        case .ollama: return nil
+        case .ollama, .humCloud: return nil
         }
     }
 
     var displayName: String {
-        aiProvider?.shortName ?? "Local (Ollama)"
+        if self == .humCloud { return "Hum Cloud" }
+        return aiProvider?.shortName ?? "Local (Ollama)"
     }
 
     var isRemote: Bool { self != .ollama }
@@ -33,12 +35,13 @@ nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
         case .openRouter: return "https://openrouter.ai/api/v1"
         case .openAI: return "https://api.openai.com/v1"
         case .gemini: return GeminiAPI.base + "/openai"
-        case .anthropic, .ollama: return nil
+        case .anthropic, .ollama, .humCloud: return nil
         }
     }
 
     var chatCompletionsURL: URL? {
         if self == .anthropic { return AnthropicAPI.messagesURL }
+        if self == .humCloud { return HumBackend.endpoint("/v1/polish") }
         guard let baseURL else { return nil }
         return URL(string: baseURL + "/chat/completions")
     }
@@ -57,6 +60,7 @@ nonisolated enum CleanupProvider: String, CaseIterable, Codable, Identifiable {
     var apiKeyURL: String? { aiProvider?.apiKeyURL.absoluteString }
 
     func hasKey() -> Bool {
+        if self == .humCloud { return HumCloudAccess.isUsable() }
         guard let aiProvider else { return true }
         return aiProvider.hasKey
     }

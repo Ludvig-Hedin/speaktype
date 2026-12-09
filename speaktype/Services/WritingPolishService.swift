@@ -45,6 +45,8 @@ nonisolated enum WritingPolishService {
     static func configurationSummary(config: WritingPolishConfiguration) -> String {
         let provider = effectiveProvider(config)
         switch provider {
+        case .humCloud:
+            return provider.hasKey() ? "Cleans up via Hum Cloud." : "Sign in to Hum to use Hum Cloud."
         case .openRouter, .openAI, .anthropic, .gemini:
             let model = CleanupModel.model(id: config.cleanupModelID)?.label ?? config.cleanupModelID
             if provider.hasKey() {

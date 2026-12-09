@@ -42,6 +42,7 @@ nonisolated enum RemoteCleanupClient {
         case httpStatus(Int)
         case emptyResponse
         case network(String)
+        case humCloud(HumAPIError)
 
         var errorDescription: String? {
             switch self {
@@ -52,6 +53,7 @@ nonisolated enum RemoteCleanupClient {
             case .httpStatus(let c): return "Cleanup service error (HTTP \(c))."
             case .emptyResponse: return "Cleanup provider returned no text."
             case .network(let m): return "Network error: \(m)"
+            case .humCloud(let e): return e.errorDescription
             }
         }
     }
@@ -83,6 +85,9 @@ nonisolated enum RemoteCleanupClient {
     ) async throws -> String {
         try Task.checkCancellation()
         guard let url = provider.chatCompletionsURL else { throw CleanupError.badURL }
+        if provider == .humCloud {
+            return try await processViaHumCloud(url: url, transcript: transcript, instruction: instruction, wrapInTags: wrapInTags)
+        }
         guard let key = RemoteAPIKeyStore.read(account: provider.keychainAccount, envVar: provider.envVar) else {
             throw CleanupError.missingKey
         }
@@ -120,6 +125,46 @@ nonisolated enum RemoteCleanupClient {
         }
     }
 
+    /// Hum Cloud: the same body the app sends to OpenRouter (the relay forwards it there with
+    /// Hum's key), signed with the device token. The model is Hum's pick, not the user's.
+    private static func processViaHumCloud(
+        url: URL, transcript: String, instruction: String, wrapInTags: Bool
+    ) async throws -> String {
+        // Paused after a refusal, signed out, or no hours left: don't send it; raw text stands.
+        guard HumCloudAccess.isUsable() else { throw CleanupError.humCloud(.noEntitlement) }
+        let session = HumCloudAccess.state.session
+        guard let token = HumDeviceTokenStore.live.read()?.token else { throw CleanupError.missingKey }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        let words = transcript.split(whereSeparator: { $0.isWhitespace }).count
+        request.timeoutInterval = (wrapInTags && words < 400) ? 12 : 45
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body = requestBody(
+            provider: .openRouter, modelID: CleanupModel.defaultModelID, transcript: transcript,
+            instruction: instruction, wrapInTags: wrapInTags)
+        do {
+            let text: String
+            do {
+                text = try await send(request, body: body, provider: .humCloud)
+            } catch CleanupError.humCloud(.busy(let retryAfter)) {
+                // Busy: one short retry, then the raw text stands.
+                try await Task.sleep(for: .milliseconds(Int(min(retryAfter ?? 0.5, 2) * 1000)))
+                text = try await send(request, body: body, provider: .humCloud)
+            }
+            HumAccount.reportCloudResult(.success, session: session)
+            await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(token) }.value
+            return text
+        } catch CleanupError.humCloud(let error) {
+            if error.isEntitlementRefusal || error == .invalidToken {
+                HumAccount.reportCloudResult(.refused(error), session: session)
+            } else if error == .upstream || error == .offline {
+                HumAccount.reportCloudResult(.unreachable, session: session)
+            }
+            throw CleanupError.humCloud(error)
+        }
+    }
+
     private static func send(_ request: URLRequest, body: [String: Any], provider: CleanupProvider) async throws -> String {
         var request = request
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -128,13 +173,18 @@ nonisolated enum RemoteCleanupClient {
         let response: URLResponse
         do {
             try Task.checkCancellation()
-            (data, response) = try await URLSession.shared.data(for: request)
+            let session = provider == .humCloud ? HumNetwork.session : URLSession.shared
+            (data, response) = try await session.data(for: request)
         } catch {
             try Task.checkCancellation()
             throw CleanupError.network(error.localizedDescription)
         }
 
         guard let http = response as? HTTPURLResponse else { throw CleanupError.emptyResponse }
+        if provider == .humCloud, http.statusCode == 400 || HumAPIError.humCloudStatuses.contains(http.statusCode) {
+            throw CleanupError.humCloud(HumAPIError.from(
+                status: http.statusCode, body: data, retryAfter: http.value(forHTTPHeaderField: "Retry-After")))
+        }
         switch http.statusCode {
         case 200...299: break
         case 401, 403: throw CleanupError.unauthorized
@@ -192,7 +242,7 @@ nonisolated enum RemoteCleanupClient {
         case .gemini:
             body["reasoning_effort"] = "none"
             body["temperature"] = 0
-        case .anthropic, .ollama:
+        case .anthropic, .ollama, .humCloud:
             break
         }
         return body

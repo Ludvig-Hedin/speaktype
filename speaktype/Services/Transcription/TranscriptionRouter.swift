@@ -13,6 +13,9 @@ enum TranscriptionRouter {
         let availableRAMGB: Double
         let localFootprintGB: Double      // ModelMemoryPolicy.estimatedFootprintGB(localVariant)
         let cpuLoadPerCore: Double
+        /// Hum Cloud never leaves a dictation without text: if it is refused or unreachable,
+        /// the Mac's model takes over even in Cloud mode.
+        var remoteFallsBackToLocal = false
     }
 
     static func resolveChain(_ i: Inputs) -> [TranscriptionProviderKind] {
@@ -32,7 +35,7 @@ enum TranscriptionRouter {
         case .remoteOnly:
             // Reachability can briefly report offline while the network is usable. In an
             // explicit cloud-only mode, attempt the request and surface its real error.
-            return configuredRemote
+            return i.remoteFallsBackToLocal ? configuredRemote + local : configuredRemote
 
         case .auto:
             // Keep it local when the Mac can comfortably do it; otherwise offload.

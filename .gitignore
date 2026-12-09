@@ -48,3 +48,6 @@ env.example
 
 # Vercel link for the Hum website
 site/.vercel
+
+# Agent evidence (screenshots, recordings)
+output/

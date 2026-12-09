@@ -2,8 +2,10 @@ import Foundation
 
 /// A cloud transcription provider. OpenAI, OpenRouter and Groq expose an OpenAI-compatible
 /// `/v1/audio/transcriptions` endpoint; Gemini is called through its own `generateContent`.
-/// Keys, links and names come from the shared `AIProvider` list.
+/// Hum Cloud is Hum's own relay: no key, the device token from the Hum account instead.
+/// Keys, links and names for the others come from the shared `AIProvider` list.
 enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
+    case humCloud
     case openRouter
     case openAI
     case groq
@@ -11,8 +13,10 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
 
     var id: String { rawValue }
 
-    var aiProvider: AIProvider {
+    /// The company behind a key. `nil` for Hum Cloud, which needs no key.
+    var aiProvider: AIProvider? {
         switch self {
+        case .humCloud: return nil
         case .openRouter: return .openRouter
         case .openAI: return .openAI
         case .groq: return .groq
@@ -30,11 +34,12 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    var displayName: String { aiProvider.shortName }
+    var displayName: String { aiProvider?.shortName ?? "Hum Cloud" }
 
     /// Base URL (no trailing slash). Groq's OpenAI-compatible surface lives under `/openai`.
     var baseURLString: String {
         switch self {
+        case .humCloud: return HumBackend.apiBase.absoluteString
         case .openRouter: return "https://openrouter.ai/api"
         case .openAI: return "https://api.openai.com"
         case .groq: return "https://api.groq.com/openai"
@@ -42,18 +47,20 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    var transcriptionPath: String { "/v1/audio/transcriptions" }
+    var transcriptionPath: String { self == .humCloud ? "/v1/transcribe" : "/v1/audio/transcriptions" }
 
     var transcriptionURL: URL? { URL(string: baseURLString + transcriptionPath) }
 
     /// Keychain account name for this provider's API key (see `RemoteAPIKeyStore`).
-    var keychainAccount: String { aiProvider.keychainAccount }
+    /// Hum Cloud has none: its device token lives in `HumDeviceTokenStore`.
+    var keychainAccount: String { aiProvider?.keychainAccount ?? "" }
 
-    /// Env var checked before the Keychain (dev convenience).
-    var envVar: String { aiProvider.envVar }
+    /// Env var checked before the Keychain (dev convenience). Never used for Hum Cloud.
+    var envVar: String? { aiProvider?.envVar }
 
     var providerKind: TranscriptionProviderKind {
         switch self {
+        case .humCloud: return .humCloud
         case .openRouter: return .openRouter
         case .openAI: return .openAI
         case .groq: return .groq
@@ -62,7 +69,10 @@ enum RemoteProvider: String, CaseIterable, Codable, Identifiable {
     }
 
     /// Where the user creates an API key — shown as a help link in settings.
-    var apiKeyURL: String { aiProvider.apiKeyURL.absoluteString }
+    var apiKeyURL: String? { aiProvider?.apiKeyURL.absoluteString }
+
+    /// Hum Cloud sends the same request body as OpenRouter (the relay forwards it there).
+    var requestFormat: RemoteProvider { self == .humCloud ? .openRouter : self }
 }
 
 /// A remote transcription model + its pricing, used for the picker and cost estimation.
@@ -79,11 +89,17 @@ struct RemoteTranscriptionModel: Identifiable, Equatable, Hashable {
     /// Logo of the company that made the model (may differ from the provider serving it).
     var makerLogo: String? = nil
 
-    var logoAsset: String { makerLogo ?? provider.aiProvider.logoAsset }
+    var logoAsset: String { makerLogo ?? provider.aiProvider?.logoAsset ?? "AppLogo" }
+
+    /// The model id the request names. Hum Cloud runs GPT Transcribe through OpenRouter.
+    var apiModelID: String { provider == .humCloud ? Self.humCloudAPIModelID : id }
 
     var supportsDictationHints: Bool {
-        id == "openai/gpt-transcribe" || id == "gpt-transcribe"
+        apiModelID == "openai/gpt-transcribe" || apiModelID == "gpt-transcribe"
     }
+
+    static let humCloudID = "hum-cloud"
+    static let humCloudAPIModelID = "openai/gpt-transcribe"
 
     /// Estimated USD cost for a clip of the given length.
     func costEstimate(durationSeconds: TimeInterval) -> Double? {
@@ -92,6 +108,12 @@ struct RemoteTranscriptionModel: Identifiable, Equatable, Hashable {
     }
 
     static let catalog: [RemoteTranscriptionModel] = [
+        // Hum Cloud: GPT Transcribe through Hum's relay, included with Pro (no per-use price).
+        RemoteTranscriptionModel(
+            id: humCloudID, provider: .humCloud,
+            name: "Hum Cloud", note: "No key needed. Audio goes to OpenAI to be transcribed. Hum keeps nothing.",
+            pricePerMinuteUSD: nil, rating: .init(quality: 5, speed: 4), makerLogo: "AppLogo"
+        ),
         // OpenRouter. The same key is used by the writing-polish client.
         // Benchmarked 2026-11-23 on 17 real dictations (Swedish, English, mixed). GPT Transcribe
         // was the only one that never translated or dropped a Swedish/English switch.

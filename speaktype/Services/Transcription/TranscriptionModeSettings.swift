@@ -78,9 +78,11 @@ enum TranscriptionModeUserDefaults {
         set { UserDefaults.standard.set(newValue, forKey: consentKey) }
     }
 
-    /// True when a provider is chosen, its key is stored, and the user consented to uploading audio.
+    /// True when a provider is chosen, its key is stored (or, for Hum Cloud, the account can
+    /// use it right now), and the user consented to uploading audio.
     static var isRemoteConfigured: Bool {
         guard let provider = selectedRemoteProvider else { return false }
+        if provider == .humCloud { return HumCloudAccess.isUsable() && hasRemoteConsent }
         return RemoteAPIKeyStore.hasKey(for: provider) && hasRemoteConsent
     }
 }

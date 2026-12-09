@@ -1,8 +1,8 @@
 import Foundation
 
 enum DictationHints {
-    static let dictionaryKey = "dictationDictionary"
-    static let languageKey = "transcriptionLanguage"
+    nonisolated static let dictionaryKey = "dictationDictionary"
+    nonisolated static let languageKey = "transcriptionLanguage"
     /// Old stored value from when "Swedish + English" was one menu item. Still read as sv + en.
     static let swedishEnglish = "sv-en"
     static let maximumTerms = 30

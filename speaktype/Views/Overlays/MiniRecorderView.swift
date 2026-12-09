@@ -165,7 +165,10 @@ struct MiniRecorderView: View {
 
     /// Neutral notes ("No speech detected", the ⌘V hint) vs. real failures.
     private static func isErrorMessage(_ text: String) -> Bool {
-        let neutral = ["No speech detected", "Copied.", "Dictation stopped", "Transcript saved"]
+        let neutral = [
+            "No speech detected", "Copied.", "Dictation stopped", "Transcript saved",
+            "Hum Cloud", "Couldn't reach Hum Cloud", "Pro ended", "Signed out of Hum", "Payment didn't",
+        ]
         return !neutral.contains(where: { text.hasPrefix($0) })
     }
 
@@ -1160,6 +1163,7 @@ struct MiniRecorderView: View {
 
             awaitPasteResult()
             onCommit?(finalText, id, releasedAt, pressReturn)
+            showHumCloudNoticeIfNeeded()
         } catch is CancellationError {
             await history.failDictation(id: id, reason: "Dictation stopped")
         } catch {
@@ -1167,6 +1171,23 @@ struct MiniRecorderView: View {
             let message = await history.recordDictationError(error, id: id, retryRoute: retryRoute)
             guard !Task.isCancelled else { return }
             showMessage(message, seconds: 6)
+        }
+    }
+
+    /// Hum Cloud said no (hours used, trial over) or was unreachable and the Mac's model took
+    /// over: say so once, after the text has been pasted.
+    private func showHumCloudNoticeIfNeeded() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let notice = HumAccount.shared.consumeRecorderNotice() else { return }
+            // Wait for the paste to finish (up to 6 s); a new recording wins over the notice.
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(500))
+                if isListening || recordingStartTask != nil { return }
+                if !awaitingPasteResult && !isShowingMessage { break }
+            }
+            guard !isListening, recordingStartTask == nil, !awaitingPasteResult else { return }
+            showMessage(notice, seconds: 6)
         }
     }
 
