@@ -180,7 +180,7 @@ choices or downloads.
 1.6 Hum Cloud in AI Models, routing, fallback, onboarding path, upgrade sheet, consent text. Proof: real dictation end to end on a test account; forced 402 and offline fall back to local without losing the recording.
 1.7 Remove old license and trial code and their references.
 1.8 Site: copy from section 8, pricing block, account link, deploy, check `/account/` live.
-1.9 Release: signed, notarized GitHub release, reinstall, Mac mini install, per `AGENTS.md`.
+1.9 Release: signed, notarized GitHub release, reinstall, Mac mini install, per `AGENTS.md`. Before every Hum release, run `billing:listOpenOwnerAlerts` on the production deployment and show any open alert (failed refunds) to the owner.
 
 ## 10. Not in this
 
