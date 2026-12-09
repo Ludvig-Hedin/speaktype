@@ -197,12 +197,23 @@ final class HumAccount: ObservableObject {
                 guard store.save(credential) else { throw HumSignInError.failed }
                 return credential
             }.value
+            // A new device token: nothing from an earlier session may act from here on.
             session += 1
+            if profile != nil {
+                profile = nil
+                defaults.removeObject(forKey: Self.profileKey)
+                HumSync.shared.accountChanged()
+            }
+            publishAccess()
+            let generation = session
             do {
                 let me = try await Task.detached(priority: .userInitiated) { try await api.me(token: credential.token) }.value
+                guard generation == session else { return true }
                 await saveRotation(me, used: credential)
+                guard generation == session else { return true }
                 completeSignIn(me)
             } catch {
+                guard generation == session else { return true }
                 // The token is saved; finish on the next refresh (launch, wake, 10 minutes).
                 defaults.set(true, forKey: Self.awaitingProfileKey)
                 finishSignIn(problem: .failed)
@@ -461,6 +472,7 @@ final class HumAccount: ObservableObject {
 
     private func clearSession(notice: String?) async {
         session += 1
+        publishAccess()
         defaults.removeObject(forKey: Self.awaitingProfileKey)
         let store = tokenStore
         _ = await Task.detached(priority: .userInitiated) { store.delete() }.value

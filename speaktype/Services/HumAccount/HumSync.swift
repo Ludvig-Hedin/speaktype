@@ -68,11 +68,17 @@ nonisolated enum HumSyncEngine {
         case (.hotkey, .object(let parts)):
             guard case .string(let preset)? = parts["preset"] else { return }
             if preset == "custom" {
-                guard case .number(let keyCode)? = parts["keyCode"], keyCode >= 0 else { return }
-                let modifiers: Double
-                if case .number(let m)? = parts["modifiers"] { modifiers = m } else { modifiers = 0 }
-                defaults.set(Int(keyCode), forKey: CustomShortcutStorage.keyCodeKey)
-                defaults.set(Int(modifiers), forKey: CustomShortcutStorage.modifiersKey)
+                // Values from another Mac are checked before they reach the hotkey monitor.
+                guard case .number(let rawKey)? = parts["keyCode"], let keyCode = Int(exactly: rawKey),
+                      (0...0xFFFF).contains(keyCode) else { return }
+                var modifiers = 0
+                if case .number(let rawMods)? = parts["modifiers"] {
+                    guard let mods = UInt(exactly: rawMods), mods <= UInt(UInt32.max) else { return }
+                    modifiers = Int(NSEvent.ModifierFlags(rawValue: mods)
+                        .intersection(CustomShortcutStorage.relevantModifiers).rawValue)
+                }
+                defaults.set(keyCode, forKey: CustomShortcutStorage.keyCodeKey)
+                defaults.set(modifiers, forKey: CustomShortcutStorage.modifiersKey)
             }
             defaults.set(preset, forKey: field.localKey)
         default: break  // A value of the wrong type from another version is ignored.
@@ -274,7 +280,7 @@ final class HumSync: ObservableObject {
         self.accountID = accountID
         self.now = now
         historyEnabled = meta.bool(forKey: Self.historyEnabledKey)
-        hasSyncedHistory = meta.bool(forKey: Self.hasSyncedHistoryKey) || meta.bool(forKey: Self.deletePendingKey)
+        hasSyncedHistory = meta.bool(forKey: Self.hasSyncedHistoryKey)
     }
 
     /// Sync state belongs to one account. Signing out, or into another account, forgets the
@@ -295,7 +301,7 @@ final class HumSync: ObservableObject {
         pushTask?.cancel()
         for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey,
                     Self.historyUpdatedAtKey, Self.historyRevisionKey, Self.uploadedHistoryKey,
-                    Self.hasSyncedHistoryKey, Self.deletePendingKey] {
+                    Self.hasSyncedHistoryKey] {
             meta.removeObject(forKey: key)
         }
         historyEnabled = false
@@ -425,7 +431,9 @@ final class HumSync: ObservableObject {
                     return
                 }
             }
-            if meta.bool(forKey: Self.deletePendingKey) { await retryPendingDelete(api: api) }
+            if let pending = meta.string(forKey: Self.deletePendingKey), pending == owner {
+                await retryPendingDelete(api: api)
+            }
             try await exchangeRetryingConflict(local: stamped, remote: remote, api: api, owner: owner)
         } catch HumAPIError.noLocalToken {
             status = .off
@@ -559,6 +567,8 @@ final class HumSync: ObservableObject {
         guard isEligible() else { return }
         let owner = accountID()
         setHistoryLocally(enabled, at: now(), revision: lastHistoryRevision)
+        // Turning history back on cancels an earlier delete that hadn't gone through yet.
+        if enabled { meta.removeObject(forKey: Self.deletePendingKey) }
         let api = makeAPI()
         do {
             try await pushHistorySwitch(api: api, owner: owner)
@@ -608,7 +618,8 @@ final class HumSync: ObservableObject {
         // Off everywhere first, so no Mac re-uploads between the two calls.
         setHistoryLocally(false, at: now(), revision: lastHistoryRevision)
         meta.removeObject(forKey: Self.uploadedHistoryKey)
-        meta.set(true, forKey: Self.deletePendingKey)
+        // Kept per account through sign-out, and retried when that account syncs again.
+        meta.set(owner, forKey: Self.deletePendingKey)
         hasSyncedHistory = true
         do {
             try await pushHistorySwitch(api: api, owner: owner)

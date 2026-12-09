@@ -930,6 +930,16 @@ final class HumSyncEngineTests: XCTestCase {
         XCTAssertEqual(other.string(forKey: "selectedHotkey"), "custom")
         XCTAssertEqual(other.integer(forKey: CustomShortcutStorage.keyCodeKey), 50)
         XCTAssertEqual(other.integer(forKey: CustomShortcutStorage.modifiersKey), 1_048_576)
+
+        // Security review: out-of-range or fractional values from another Mac are ignored, and
+        // only the shortcut modifiers are kept.
+        for bad in [-1.0, 70_000, 1.5, .infinity] {
+            HumSyncEngine.writeValue(.object(["preset": .string("custom"), "keyCode": .number(bad)]), remoteKey: "hotkey", to: other)
+            XCTAssertEqual(other.integer(forKey: CustomShortcutStorage.keyCodeKey), 50, "\(bad) ignored")
+        }
+        HumSyncEngine.writeValue(.object(["preset": .string("custom"), "keyCode": .number(12), "modifiers": .number(Double(1_048_576 | 65_536))]),
+                                 remoteKey: "hotkey", to: other)
+        XCTAssertEqual(other.integer(forKey: CustomShortcutStorage.modifiersKey), 1_048_576, "Caps Lock bit dropped")
     }
 
     func testWireFormatUsesEpochMilliseconds() throws {
@@ -1136,7 +1146,7 @@ final class HumSyncServiceTests: XCTestCase {
         // Sent as a boolean the pushed backend accepts, with its time beside it.
         let raw = try JSONSerialization.jsonObject(with: put.body) as! [String: Any]
         XCTAssertEqual(raw["historyEnabled"] as? Bool, true)
-        XCTAssertEqual(raw["historyUpdatedAt"] as? Double, 5_000_000)
+        XCTAssertEqual(raw["historyEnabledUpdatedAt"] as? Double, 5_000_000, "the backend's field name")
     }
 
     /// Backend review: 409 means pull again. This Mac's change is newer, so send it again
@@ -1238,6 +1248,54 @@ final class HumSyncServiceTests: XCTestCase {
         XCTAssertFalse(sync.historyEnabled)
         XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "PUT" }, "no 'on' sent back")
         XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "POST" }, "nothing uploaded")
+    }
+
+    /// Code review, backend as pushed: the account's off with a newer `historyEnabledUpdatedAt`
+    /// (a deletion) wins over this Mac's older on, with no revision header at all.
+    func testDeletionTimeFromTheBackendWins() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        meta.set(Date(timeIntervalSince1970: 4_000), forKey: HumSync.historyUpdatedAtKey)
+        HumStubProtocol.handler = { request, body in
+            request.httpMethod == "GET"
+                ? (200, json(["settings": [:], "dictionary": [:], "historyEnabled": false, "historyEnabledUpdatedAt": 4_500_000]))
+                : (200, body)
+        }
+        let sync = makeSync(history: [HumHistoryUpload(clientId: "1", text: "x", createdAt: 1, appName: nil, wordCount: 1)])
+        await sync.syncNow()
+        XCTAssertFalse(sync.historyEnabled)
+        XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "POST" })
+    }
+
+    /// Code review: turning history back on cancels a delete that hadn't gone through.
+    func testTurningHistoryOnCancelsAPendingDelete() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        HumStubProtocol.handler = { request, body in
+            switch request.httpMethod ?? "" {
+            case "DELETE": return (503, json(["error": "offline"]))
+            case "GET": return (200, json(["settings": [:], "dictionary": [:], "historyEnabled": true, "historyEnabledUpdatedAt": 5_000_000]))
+            case "PUT": return (200, body)
+            default: return (204, Data())
+            }
+        }
+        let sync = makeSync(history: [HumHistoryUpload(clientId: "1", text: "x", createdAt: 1, appName: nil, wordCount: 1)])
+        await sync.deleteSyncedHistory()
+        XCTAssertEqual(meta.string(forKey: HumSync.deletePendingKey), "anna@example.com")
+        await sync.setHistoryEnabled(true)
+        XCTAssertNil(meta.string(forKey: HumSync.deletePendingKey))
+        let deletesBefore = HumStubProtocol.requests.filter { $0.method == "DELETE" }.count
+        await sync.syncNow()
+        XCTAssertEqual(HumStubProtocol.requests.filter { $0.method == "DELETE" }.count, deletesBefore, "no stale delete")
+        XCTAssertTrue(sync.historyEnabled)
+    }
+
+    /// Security review: a pending delete is kept for its account through sign-out.
+    func testPendingDeleteSurvivesSignOutForItsAccount() async {
+        meta.set("anna@example.com", forKey: HumSync.deletePendingKey)
+        let sync = makeSync()
+        currentAccount = nil
+        sync.accountChanged()
+        XCTAssertEqual(meta.string(forKey: HumSync.deletePendingKey), "anna@example.com")
     }
 
     /// Code review (privacy): another Mac turning history on never starts uploading here.

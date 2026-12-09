@@ -293,6 +293,7 @@ nonisolated struct HumSyncDocument: Codable, Equatable {
     var dictionary: [String: HumSyncWord] = [:]
     /// History sync on or off for the account, with when it last changed. Newest wins.
     var historyEnabled: Bool?
+    /// Wire name `historyEnabledUpdatedAt` (Unix ms).
     var historyUpdatedAt: Date?
     /// `X-Hum-History-Revision` from the last pull; sent back with a change so the server can
     /// refuse a stale "history on" after a deletion (409). Not part of the body.
@@ -308,11 +309,15 @@ nonisolated struct HumSyncDocument: Codable, Equatable {
         self.historyUpdatedAt = historyUpdatedAt
     }
 
-    enum CodingKeys: String, CodingKey { case settings, dictionary, historyEnabled, historyUpdatedAt }
+    enum CodingKeys: String, CodingKey {
+        case settings, dictionary, historyEnabled
+        case historyUpdatedAt = "historyEnabledUpdatedAt"
+        case legacyHistoryUpdatedAt = "historyUpdatedAt"
+    }
     private struct HistoryEntry: Codable { var value: Bool; var updatedAt: Double? }
 
-    /// Wire shape sent: `historyEnabled: Bool` plus `historyUpdatedAt` (Unix ms) beside it, which
-    /// a server that only knows the boolean accepts. `historyEnabled: { value, updatedAt }` is read too.
+    /// Wire shape: `historyEnabled: Bool` plus `historyEnabledUpdatedAt` (Unix ms) beside it.
+    /// `historyEnabled: { value, updatedAt }` and `historyUpdatedAt` are read too.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = try c.decodeIfPresent([String: HumSyncSetting].self, forKey: .settings) ?? [:]
@@ -322,7 +327,7 @@ nonisolated struct HumSyncDocument: Codable, Equatable {
             historyUpdatedAt = entry.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         } else {
             historyEnabled = try? c.decodeIfPresent(Bool.self, forKey: .historyEnabled)
-            historyUpdatedAt = try c.decodeFlexibleDate(.historyUpdatedAt)
+            historyUpdatedAt = try c.decodeFlexibleDate(.historyUpdatedAt) ?? c.decodeFlexibleDate(.legacyHistoryUpdatedAt)
         }
     }
 
