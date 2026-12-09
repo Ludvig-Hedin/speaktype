@@ -1,17 +1,25 @@
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
-import { loadAccess } from "./lib/access";
+import { internalMutation, internalQuery } from "./_generated/server";
+import { day, loadAccess } from "./lib/access";
 import { interval, planStatus } from "./schema";
 
 export const beginReconciliation = internalMutation({
-  args: { userId: v.string(), eventId: v.string() },
-  handler: async (ctx, { userId, eventId }) => {
+  args: { userId: v.string(), eventId: v.string(), refresh: v.optional(v.boolean()) },
+  handler: async (ctx, { userId, eventId, refresh }) => {
     const event = await ctx.db.query("webhookEvents").withIndex("by_provider_event",
       (q) => q.eq("provider", "polar").eq("eventId", eventId)).unique();
     if (event) return null;
     const id = ctx.db.normalizeId("users", userId);
     const user = id ? await ctx.db.get(id) : null;
     if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined) return null;
+    if (refresh) {
+      const now = Date.now();
+      const row = await ctx.db.query("entitlements").withIndex("by_user_source",
+        (q) => q.eq("userId", user._id).eq("source", "polar")).unique();
+      if (!row || row.status === "none" || row.periodEnd <= now - 7 * day || row.periodEnd > now ||
+        now - (user.billingCheckedAt ?? 0) < 5 * 60_000) return null;
+      await ctx.db.patch(user._id, { billingCheckedAt: now });
+    }
     const revision = (user.billingRevision ?? 0) + 1;
     await ctx.db.patch(user._id, { billingRevision: revision });
     return { userId: user._id, revision };
@@ -55,7 +63,10 @@ export const applyReconciliation = internalMutation({
     } else if (row) {
       await ctx.db.patch(row._id, { status: "none", graceEndsAt: undefined });
     }
-    await ctx.db.patch(userId, { appliedBillingRevision: revision, checkoutUntil: undefined });
+    await ctx.db.patch(userId, {
+      appliedBillingRevision: revision,
+      ...(plan?.status === "active" ? { checkoutUntil: undefined, checkoutId: undefined, trialCandidate: undefined } : {}),
+    });
   },
 });
 
@@ -68,5 +79,79 @@ export const beginCheckout = internalMutation({
     if ((user.checkoutUntil ?? 0) > now || (await loadAccess(ctx, user, now)).snapshot.syncEnabled) return false;
     await ctx.db.patch(userId, { checkoutUntil: now + 60_000 });
     return true;
+  },
+});
+
+export const finishCheckout = internalMutation({
+  args: { userId: v.id("users"), id: v.string(), expiresAt: v.number() },
+  handler: async (ctx, { userId, id, expiresAt }) => {
+    const user = await ctx.db.get(userId);
+    if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined) return false;
+    await ctx.db.patch(userId, { checkoutId: id, checkoutUntil: expiresAt });
+    return true;
+  },
+});
+
+export const accountStatus = internalQuery({
+  args: { externalId: v.string() },
+  handler: async (ctx, { externalId }) => {
+    const id = ctx.db.normalizeId("users", externalId);
+    const user = id ? await ctx.db.get(id) : null;
+    if (user && user.deletionStartedAt === undefined && user.deletedAt === null) return { active: true };
+    const deleted = await ctx.db.query("deletedBillingAccounts").withIndex("by_external",
+      (q) => q.eq("externalId", externalId)).unique();
+    return { active: false, deletedAt: deleted?.deletedAt ?? user?.deletionStartedAt ?? user?.deletedAt ?? null };
+  },
+});
+
+export const leaseRefund = internalMutation({
+  args: { orderId: v.string() },
+  handler: async (ctx, { orderId }) => {
+    const now = Date.now();
+    const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
+    if (row?.refunded) return "done" as const;
+    if (row && row.leaseUntil > now) return "busy" as const;
+    if (row) await ctx.db.patch(row._id, { leaseUntil: now + 60_000 });
+    else await ctx.db.insert("rejectedOrders", { orderId, leaseUntil: now + 60_000, refunded: false });
+    return "leased" as const;
+  },
+});
+
+export const markRefund = internalMutation({
+  args: { orderId: v.string(), refunded: v.boolean() },
+  handler: async (ctx, { orderId, refunded }) => {
+    const row = await ctx.db.query("rejectedOrders").withIndex("by_order", (q) => q.eq("orderId", orderId)).unique();
+    if (row) await ctx.db.patch(row._id, { refunded, leaseUntil: 0 });
+  },
+});
+
+export const expiredAccounts = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()), now: v.number() },
+  handler: async (ctx, { cursor, now }) => {
+    const { page, continueCursor, isDone } = await ctx.db.query("entitlements")
+      .withIndex("by_source_end", (q) => q.eq("source", "polar").gt("periodEnd", now - 7 * day).lte("periodEnd", now))
+      .paginate({ cursor, numItems: 40 });
+    return { userIds: page.filter((entry) => entry.status !== "none").map((entry) => entry.userId),
+      cursor: isDone ? null : continueCursor };
+  },
+});
+
+export const pruneDeletedAccounts = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const rows = await ctx.db.query("deletedBillingAccounts").withIndex("by_deleted_at",
+      (q) => q.lt("deletedAt", Date.now() - 90 * day)).take(250);
+    for (const row of rows) await ctx.db.delete(row._id);
+  },
+});
+
+export const previousPeriodEnd = internalQuery({
+  args: { userId: v.string(), externalId: v.string() },
+  handler: async (ctx, { userId, externalId }) => {
+    const id = ctx.db.normalizeId("users", userId);
+    if (!id) return null;
+    const row = await ctx.db.query("entitlements").withIndex("by_user_source",
+      (q) => q.eq("userId", id).eq("source", "polar")).unique();
+    return row?.externalId === externalId ? row.periodEnd : null;
   },
 });

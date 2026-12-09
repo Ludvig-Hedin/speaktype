@@ -59,6 +59,7 @@ def main():
                 "clerkPublishableKey": "pk_test_fixture",
             }))
             errors = []
+            link_requests = []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             def handle(route):
@@ -76,6 +77,7 @@ def main():
                     assert route.request.post_data_json == {"confirm": True}
                     route.fulfill(status=204, headers=headers)
                 elif url.endswith("/web/devices/link"):
+                    link_requests.append(url)
                     assert route.request.post_data_json["challenge"] == "a" * 43
                     route.fulfill(json={"code": "b" * 43}, headers=headers)
                 elif url.startswith(host + "/"):
@@ -100,16 +102,22 @@ def main():
             page.get_by_role("dialog").get_by_role("button", name="Delete account").click()
             expect(page.get_by_role("status")).to_have_text("Your account was deleted.")
 
-            start = host + "/account/connect/?state=state-fixture-123456&challenge=" + "a" * 43
+            start = host + "/account/connect/?state=state-fixture-123456&device=Design%20Mac&challenge=" + "a" * 43
             page.goto(start + "&signed_out=1")
             expect(page.get_by_role("button", name="Continue with Google")).to_be_visible()
             expect(page.get_by_role("link", name="Cancel")).to_have_attribute(
                 "href", "speaktype://connected?error=cancelled&state=state-fixture-123456")
             page.screenshot(path=output / f"connect-{width}-{theme}.png")
-            # The custom-protocol handoff can interrupt the document's load event.
             page.goto(start, wait_until="commit")
+            expect(page.get_by_text("Connect Hum on Design Mac.")).to_be_visible()
+            connect = page.get_by_role("button", name="Connect this Mac")
+            expect(connect).to_be_visible()
+            assert not link_requests
+            page.screenshot(path=output / f"confirm-{width}-{theme}.png")
+            connect.click()
             expect(page.get_by_role("link", name="Open Hum")).to_have_attribute(
                 "href", "speaktype://connected?code=" + "b" * 43 + "&state=state-fixture-123456")
+            assert len(link_requests) == 1
             page.goto(host + "/account/connect/")
             expect(page.get_by_role("alert")).to_have_text("Start sign-in again from Hum on your Mac.")
             assert not errors, errors

@@ -6,7 +6,7 @@ import { internal } from "../convex/_generated/api";
 import { day } from "../convex/lib/access";
 import { clerkIssuer, clerkSecret, humDevSite, openRouterKey } from "../convex/lib/config";
 import { digest } from "../convex/lib/crypto";
-import { devConfig } from "../../site/account/config.js";
+import { accountConfig, devConfig } from "../../site/account/config.js";
 
 const modules = import.meta.glob("../convex/**/*.ts");
 const origin = "http://localhost:8765";
@@ -123,9 +123,22 @@ describe("device and browser authentication", () => {
     expect([plan, notice, syncEnabled]).toEqual(["free", "trial_over", false]);
     const device = await t.run((ctx) => ctx.db.query("devices").first());
     expect(device?.expiresAt).toBe(Date.now() + 90 * day);
+    const retried = await t.fetch("/v1/me", request("GET", undefined, token));
+    expect(await retried.json()).toMatchObject({ rotatedToken });
+    expect((await t.fetch("/v1/me", request("GET", undefined, rotatedToken))).status).toBe(200);
     await error(await t.fetch("/v1/me", request("GET", undefined, token)), 401, "invalid_token");
     expect((await t.fetch("/v1/devices/signout", request("POST", undefined, rotatedToken))).status).toBe(204);
     await error(await t.fetch("/v1/me", request("GET", undefined, rotatedToken)), 401, "invalid_token");
+  });
+
+  it("expires an unconfirmed rotation after 24 hours", async () => {
+    const { t, token } = await account();
+    vi.setSystemTime(Date.now() + 30 * day + 1_000);
+    const rotated = await (await t.fetch("/v1/me", request("GET", undefined, token))).json();
+    expect(rotated.rotatedToken).toBeTruthy();
+    vi.setSystemTime(Date.now() + day + 1_000);
+    await error(await t.fetch("/v1/me", request("GET", undefined, token)), 401, "invalid_token");
+    expect((await t.fetch("/v1/me", request("GET", undefined, rotated.rotatedToken))).status).toBe(200);
   });
 
   it("shows devices, checks ownership, and supports revocation on the web", async () => {
@@ -199,6 +212,72 @@ describe("relay, trial and usage", () => {
     expect(month?.spentUsd).toBeCloseTo(0.0015);
   });
 
+  it("caps polish output and fails over without consuming audio on an upstream 5xx", async () => {
+    const { t, token } = await account();
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+      if (typeof init.body === "string" && JSON.parse(init.body).messages) {
+        expect(JSON.parse(init.body).max_tokens).toBe(256);
+      }
+      return Response.json({}, { status: 503 });
+    });
+    vi.stubGlobal("fetch", upstream);
+    await error(await t.fetch("/v1/polish", request("POST", polish, token)), 502, "upstream");
+    const audio = { model: "openai/gpt-transcribe", input_audio: { format: "wav", data: fixtureWav().toString("base64") } };
+    await error(await t.fetch("/v1/transcribe", request("POST", audio, token)), 502, "upstream");
+    const usage = await t.run((ctx) => ctx.db.query("usage").first());
+    expect(usage).toMatchObject({ audioSeconds: 0, pendingAudioSeconds: 0, costUsd: 0 });
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds audio reservation by payload size even if the format declares a very short duration", async () => {
+    const a = await account();
+    const periodStart = Date.now() - day;
+    await paid(a, periodStart);
+    await a.t.run((ctx) => ctx.db.insert("usage", {
+      userId: a.userId, periodStart, audioSeconds: 53_999, pendingAudioSeconds: 0, costUsd: 0,
+      polishTokensIn: 0, polishTokensOut: 0,
+    }));
+    const wave = fixtureWav();
+    wave.writeUInt32LE(192_000, 24);
+    wave.writeUInt32LE(384_000, 28);
+    const payload = { model: "openai/gpt-transcribe", input_audio: { format: "wav", data: wave.toString("base64") } };
+    await error(await a.t.fetch("/v1/transcribe", request("POST", payload, a.token)), 402, "quota_reached");
+    expect(noNetwork).not.toHaveBeenCalled();
+  });
+
+  it("rejects polish after paid spending, in-flight reservations, or trial ledger spending reach the cap", async () => {
+    const a = await account();
+    const claim = await a.t.run((ctx) => ctx.db.query("trialLedger").first());
+    await a.t.run((ctx) => ctx.db.patch(claim!._id, { spentUsd: 0.65 }));
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, a.token)), 402, "trial_over");
+    const periodStart = Date.now() - day;
+    await paid(a, periodStart);
+    const usageId = await a.t.run((ctx) => ctx.db.insert("usage", {
+      userId: a.userId, periodStart, audioSeconds: 0, pendingAudioSeconds: 0, costUsd: 5.9,
+      polishTokensIn: 0, polishTokensOut: 0,
+    }));
+    await a.t.run((ctx) => ctx.db.insert("relayReservations", {
+      userId: a.userId, usageId, audioSeconds: 0, reservedUsd: 0.099,
+    }));
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, a.token)), 402, "quota_reached");
+    await a.t.run((ctx) => ctx.db.patch(usageId, { costUsd: 6 }));
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, a.token)), 402, "quota_reached");
+    expect(noNetwork).not.toHaveBeenCalled();
+  });
+
+  it("blocks Gmail aliases, Apple relay bursts and a sixth trial from one address in a day", async () => {
+    const a = await account(create(), "gmail", "1".repeat(64), "a.b+first@gmail.com");
+    const alias = await account(a.t, "alias", "2".repeat(64), "ab+second@googlemail.com");
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, alias.token)), 403, "no_entitlement");
+    await account(a.t, "apple1", "3".repeat(64), "one@privaterelay.appleid.com");
+    const apple2 = await account(a.t, "apple2", "4".repeat(64), "two@privaterelay.appleid.com");
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, apple2.token)), 503, "trial_paused");
+    for (const index of [5, 6, 7]) await account(a.t, "normal" + index, String(index).repeat(64));
+    const next = await account(a.t, "normal8", "8".repeat(64));
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, next.token)), 503, "trial_paused");
+    expect(await a.t.run((ctx) => ctx.db.query("trialLedger").collect())).toHaveLength(5);
+  });
+
   it("blocks unauthenticated, unentitled, disposable, reused Mac and reused account trials", async () => {
     const a = await account();
     await error(await a.t.fetch("/v1/polish", request("POST", polish)), 401, "invalid_token");
@@ -213,7 +292,7 @@ describe("relay, trial and usage", () => {
     expect(noNetwork).not.toHaveBeenCalled();
   });
 
-  it("returns 402 at trial usage, trial time, paid quota and monthly trial budget", async () => {
+  it("distinguishes usage exhaustion from a temporary global budget pause", async () => {
     const a = await account();
     const trial = await a.t.run((ctx) => ctx.db.query("entitlements").first());
     await a.t.run((ctx) => ctx.db.insert("usage", {
@@ -223,9 +302,12 @@ describe("relay, trial and usage", () => {
     await error(await a.t.fetch("/v1/polish", request("POST", polish, a.token)), 402, "trial_over");
     const b = await account(a.t, "new", "b".repeat(64));
     await a.t.run((ctx) => ctx.db.insert("trialMonths", { month: "2026-12", spentUsd: 5, reservedUsd: 0 }));
-    await error(await a.t.fetch("/v1/polish", request("POST", polish, b.token)), 402, "trial_over");
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, b.token)), 503, "trial_paused");
     const c = await account(a.t, "cap-blocked", "c".repeat(64));
-    await error(await a.t.fetch("/v1/polish", request("POST", polish, c.token)), 403, "no_entitlement");
+    await error(await a.t.fetch("/v1/polish", request("POST", polish, c.token)), 503, "trial_paused");
+    expect(await (await a.t.fetch("/v1/me", request("GET", undefined, c.token))).json()).toMatchObject({ plan: "free" });
+    vi.setSystemTime(new Date("2027-01-02T12:00:00Z"));
+    expect(await (await a.t.fetch("/v1/me", request("GET", undefined, c.token))).json()).toMatchObject({ plan: "trial" });
     vi.setSystemTime(Date.now() + 14 * day);
     await error(await a.t.fetch("/v1/polish", request("POST", polish, b.token)), 402, "trial_over");
     const periodStart = Date.now() - day;
@@ -240,6 +322,27 @@ describe("relay, trial and usage", () => {
 });
 
 describe("sync", () => {
+  it("counts active words separately and prunes deletion markers after 90 days", async () => {
+    const a = await account();
+    await paid(a);
+    for (let start = 0; start < 2_000; start += 250) {
+      await a.t.run(async (ctx) => {
+        for (let index = start; index < start + 250; index++) {
+          await ctx.db.insert("dictionary", {
+            userId: a.userId, word: "old-" + index, deleted: true, updatedAt: Date.now() - 91 * day,
+          });
+        }
+      });
+    }
+    const response = await a.t.fetch("/v1/sync", request("PUT", {
+      dictionary: { new: { deleted: false, updatedAt: Date.now() } },
+    }, a.token));
+    expect(response.status).toBe(200);
+    await a.t.mutation(internal.sync.pruneDictionaryMarkers, {});
+    await a.t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await a.t.run((ctx) => ctx.db.query("dictionary").collect())).toMatchObject([{ word: "new", deleted: false }]);
+  });
+
   it("allows paid accounts, merges entries, and retains per-word deletion markers", async () => {
     const a = await account();
     await error(await a.t.fetch("/v1/sync", request("GET", undefined, a.token)), 403, "no_entitlement");
@@ -260,7 +363,7 @@ describe("sync", () => {
     expect(await result.json()).toEqual({
       settings: { polishEnabled: { value: true, updatedAt: now }, spokenLanguage: { value: "sv", updatedAt: now } },
       dictionary: { "smörgås": { deleted: true, updatedAt: now + 1 } },
-      historyEnabled: false,
+      historyEnabled: false, historyEnabledUpdatedAt: 0,
     });
   });
 
@@ -269,7 +372,9 @@ describe("sync", () => {
     await paid(a);
     const entry = { clientId: "123", text: "Hello Hum.", createdAt: Date.now() - 1, appName: "Notes", wordCount: 2 };
     const upload = (items: object[]) => a.t.fetch("/v1/sync/history", request("POST", { items }, a.token));
-    const change = (headers?: HeadersInit) => a.t.fetch("/v1/sync", request("PUT", { historyEnabled: true }, a.token, headers));
+    const change = (updatedAt?: number) => a.t.fetch("/v1/sync", request("PUT", {
+      historyEnabled: true, historyEnabledUpdatedAt: updatedAt,
+    }, a.token));
     await error(await upload([entry]), 403, "history_disabled");
     expect((await change()).status).toBe(200);
     await error(await upload([{ ...entry, audio: "never accepted" }]), 400, "invalid_request");
@@ -277,12 +382,12 @@ describe("sync", () => {
     const read = () => a.t.fetch("/v1/sync/history", request("GET", undefined, a.token));
     expect(await (await read()).json()).toEqual({ items: [entry], cursor: null });
     expect((await a.t.fetch("/v1/sync/history", request("DELETE", undefined, a.token))).status).toBe(204);
-    await error(await change(), 409, "conflict");
+    expect(await (await change(entry.createdAt)).json()).toMatchObject({ historyEnabled: false });
     const state = await a.t.fetch("/v1/sync", request("GET", undefined, a.token));
-    expect((await state.json()).historyEnabled).toBe(false);
-    expect((await change({ "X-Hum-History-Revision": state.headers.get("X-Hum-History-Revision")! })).status).toBe(200);
-    const revision = Number(state.headers.get("X-Hum-History-Revision"));
-    vi.setSystemTime(Math.ceil(revision) + 1_000);
+    const { historyEnabled, historyEnabledUpdatedAt } = await state.json();
+    expect(historyEnabled).toBe(false);
+    vi.setSystemTime(Math.ceil(historyEnabledUpdatedAt) + 1_000);
+    expect(await (await change()).json()).toMatchObject({ historyEnabled: true });
     const fresh = { ...entry, clientId: "456", createdAt: Date.now() };
     expect((await upload([entry, fresh])).status).toBe(204);
     await a.t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -296,6 +401,56 @@ const org = "fixture-org";
 const webHeaders = { Origin: origin };
 
 describe("sandbox billing", () => {
+  it("blocks a remotely active subscription before checkout and keeps one open checkout", async () => {
+    const a = await account();
+    let active: object[] = [{ id: "active-without-webhook" }];
+    const remote = vi.fn(async (url: string) => {
+      if (url.endsWith("/products/fixture-month")) return Response.json({ organization_id: org, recurring_interval: "month" });
+      if (url.endsWith("/state")) return Response.json({
+        organization_id: org, external_id: a.userId, id: "buyer", active_subscriptions: active,
+      });
+      if (url.endsWith("/checkouts/")) return Response.json({
+        id: "checkout", organization_id: org, expires_at: new Date(Date.now() + day).toISOString(),
+        url: polarFront + "/checkout/1",
+      });
+      throw new Error("Unmocked Polar route");
+    });
+    vi.stubGlobal("fetch", remote);
+    const checkout = () => a.t.fetch("/v1/checkout", request("POST", { interval: "month" }, a.token));
+    await error(await checkout(), 409, "conflict");
+    expect(remote.mock.calls.some(([url]) => url.endsWith("/checkouts/"))).toBe(false);
+    active = [];
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await checkout()).status).toBe(200);
+    vi.setSystemTime(Date.now() + 61_000);
+    await error(await checkout(), 409, "conflict");
+    expect(remote.mock.calls.filter(([url]) => url.endsWith("/checkouts/"))).toHaveLength(1);
+  });
+
+  it.each(["profile", "cron"])("recovers a missed renewal through %s", async (path) => {
+    const a = await account();
+    const ended = Date.now() - day;
+    await paid(a, ended - 30 * day, ended);
+    const nextEnd = ended + 30 * day;
+    const remote = vi.fn(async (url: string) => {
+      if (url.endsWith("/state")) return Response.json({
+        organization_id: org, external_id: a.userId, id: "buyer", active_subscriptions: [{
+          product_id: "fixture-month", status: "active", id: "subscription",
+          current_period_start: new Date(ended).toISOString(), current_period_end: new Date(nextEnd).toISOString(),
+        }],
+      });
+      if (url.includes("/subscriptions/?")) return Response.json({ items: [] });
+      if (url.includes("/orders/?")) return Response.json({ items: [{ status: "paid" }] });
+      throw new Error("Unmocked Polar route");
+    });
+    vi.stubGlobal("fetch", remote);
+    if (path === "cron") await a.t.action(internal.billingRefresh.daily, {});
+    const profile = () => a.t.fetch("/v1/me", request("GET", undefined, a.token));
+    expect(await (await profile()).json()).toMatchObject({ plan: "pro", periodEnd: nextEnd });
+    expect(await (await profile()).json()).toMatchObject({ plan: "pro" });
+    expect(remote.mock.calls.filter(([url]) => url.endsWith("/state"))).toHaveLength(1);
+  });
+
   it("binds a server-side checkout to the verified account and creates both portal sessions", async () => {
     const a = await account();
     const remote = vi.fn(async (url: string, init: RequestInit) => {
@@ -307,9 +462,9 @@ describe("sandbox billing", () => {
         expect(JSON.parse(String(init.body))).toMatchObject({
           products: ["fixture-month"], external_customer_id: a.userId, customer_email: "clerk-fixture@example.com",
         });
-        return Response.json({ organization_id: org, url: polarFront + "/checkout/1" });
+        return Response.json({ organization_id: org, id: "checkout", expires_at: new Date(Date.now() + day).toISOString(), url: polarFront + "/checkout/1" });
       }
-      if (path.endsWith("/state")) return Response.json({ organization_id: org, external_id: a.userId, id: "buyer" });
+      if (path.endsWith("/state")) return Response.json({ organization_id: org, external_id: a.userId, id: "buyer", active_subscriptions: [] });
       if (path === "/customer-sessions/") {
         expect(JSON.parse(String(init.body)).customer_id).toBe("buyer");
         return Response.json({ customer_id: "buyer", customer_portal_url: polarFront + "/portal/1" });
@@ -338,6 +493,38 @@ describe("sandbox billing", () => {
       headers: { "webhook-id": id, "webhook-timestamp": timestamp, "webhook-signature": "v1," + Buffer.from(bytes).toString("base64") },
     };
   }
+
+  it.each(["deleted", "unknown"])("revokes and refunds a late paid checkout for a %s account once", async (kind) => {
+    const a = await account();
+    const externalId = kind === "deleted" ? a.userId : "unknown-hum-account";
+    if (kind === "deleted") {
+      await a.t.run((ctx) => ctx.db.patch(a.userId, { checkoutId: "open-checkout", checkoutUntil: Date.now() + day }));
+      expect(await a.t.mutation(internal.accounts.beginDeletion, { clerkUserId: "clerk-fixture" })).toEqual({ userId: a.userId });
+      const deleted = await a.t.run((ctx) => ctx.db.get(a.userId));
+      expect(deleted).not.toHaveProperty("checkoutUntil");
+    }
+    const vendor = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === polarApi + "/orders/late-order") return Response.json({
+        organization_id: org, product_id: "fixture-month", subscription_id: "late-subscription", status: "paid",
+        metadata: { hum_account: externalId }, net_amount: 800, customer: { external_id: null },
+      });
+      if (url === polarApi + "/subscriptions/late-subscription" && init.method === "DELETE") return Response.json({ status: "canceled" });
+      if (url.includes("/refunds/?")) return Response.json({ items: [] });
+      if (url === polarApi + "/refunds/" && init.method === "POST") {
+        expect(JSON.parse(String(init.body))).toMatchObject({ order_id: "late-order", amount: 800 });
+        return Response.json({ status: "succeeded" });
+      }
+      throw new Error("Unmocked Polar route");
+    });
+    vi.stubGlobal("fetch", vendor);
+    vi.setSystemTime(Date.now() + 1_000);
+    const body = JSON.stringify({ type: "order.paid", timestamp: new Date().toISOString(), data: {
+      organization_id: org, id: "late-order", customer: { external_id: null }, metadata: { hum_account: externalId },
+    } });
+    for (const id of ["late-paid", "retry-paid"]) expect((await a.t.fetch("/polar/webhook", await signed(body, id))).status).toBe(204);
+    expect(vendor.mock.calls.filter(([url]) => url.endsWith("/refunds/"))).toHaveLength(1);
+    expect(vendor.mock.calls.filter(([url]) => url.endsWith("/subscriptions/late-subscription"))).toHaveLength(1);
+  });
 
   it("verifies signatures, deduplicates events, and reconciles cancel, grace, reactivation and refund from current Polar state", async () => {
     const a = await account();
@@ -375,10 +562,14 @@ describe("sandbox billing", () => {
     expect((await send("first")).status).toBe(204);
     expect(remote).toHaveBeenCalledTimes(calls);
 
+    orders = [{ status: "partially_refunded" }];
+    expect((await send("partial-refund")).status).toBe(204);
+    expect(await me()).toMatchObject({ plan: "pro" });
+    orders = [{ status: "paid" }];
     vi.setSystemTime(periodEnd);
     active = [];
     due = [{
-      ...subscription, status: "past_due", past_due_at: new Date(periodEnd).toISOString(),
+      ...subscription, status: "past_due", past_due_at: null,
       current_period_start: new Date(periodEnd).toISOString(), current_period_end: new Date(periodEnd + 30 * day).toISOString(),
     }];
     expect((await send("renewal-failed")).status).toBe(204);
@@ -433,7 +624,7 @@ it("deletes a confirmed account, revokes tokens immediately, and preserves indep
   const a = await account();
   const remote = vi.fn(async (url: string, init: RequestInit) => {
     if (url.startsWith(polarApi) && url.endsWith("/state")) {
-      return Response.json({ id: "buyer", organization_id: org, external_id: a.userId });
+      return Response.json({ id: "buyer", organization_id: org, external_id: a.userId, active_subscriptions: [] });
     }
     if (url === polarApi + "/customers/buyer" && init.method === "DELETE") return new Response(null, { status: 204 });
     if (url === "https://api.clerk.com/v1/users/clerk-fixture" && init.method === "DELETE") {
@@ -467,6 +658,15 @@ it("isolates web and relay dev/test configuration from production URLs and crede
   expect(() => devConfig("https://hum.example.com", { backendUrl: humDevSite, clerkPublishableKey: "pk_test_example" })).toThrow();
   expect(() => devConfig(origin, { backendUrl: production.CONVEX_SITE_URL, clerkPublishableKey: "pk_test_example" })).toThrow();
   expect(() => devConfig(origin, { backendUrl: humDevSite, clerkPublishableKey: "pk_live_example" })).toThrow();
+  const live = { ...production, HUM_ENV: "production", HUM_PROD_SITE_URL: production.CONVEX_SITE_URL,
+    CLERK_PROD_ISSUER: "https://clerk.hum.example.com", CLERK_PROD_SECRET: "sk_live_fixture",
+    OPENROUTER_PROD_KEY: "fixture-live", ACCOUNT_PROD_ORIGIN: "https://hum.example.com" };
+  expect(clerkSecret(live)).toBe("sk_live_fixture");
+  expect(openRouterKey(live)).toBe("fixture-live");
+  expect(openRouterKey({ ...live, CONVEX_SITE_URL: humDevSite })).toBeUndefined();
+  expect(accountConfig(live.ACCOUNT_PROD_ORIGIN, {
+    siteOrigin: live.ACCOUNT_PROD_ORIGIN, backendUrl: live.HUM_PROD_SITE_URL, clerkPublishableKey: "pk_live_fixture",
+  })).toMatchObject({ polarOrigin: "https://polar.sh" });
   const a = await account();
   vi.stubEnv("CONVEX_SITE_URL", production.CONVEX_SITE_URL);
   await error(await a.t.fetch("/v1/polish", request("POST", {}, a.token)), 503, "offline");

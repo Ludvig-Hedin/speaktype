@@ -5,6 +5,7 @@ const errors = {
   invalid_code: [400, "This link expired. Start again in Hum."],
   invalid_request: [400, "The request was not valid."],
   quota_reached: [402, "You have used your Hum Cloud hours for this month."],
+  trial_paused: [503, "New trial usage is temporarily paused. Try again later."],
   trial_over: [402, "Your Hum Cloud trial has ended or reached its limit."],
   no_entitlement: [403, "Hum Pro is required."],
   history_disabled: [403, "Turn on history sync before uploading entries."],

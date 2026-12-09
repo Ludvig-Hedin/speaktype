@@ -4,6 +4,8 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 export const day = 86_400_000;
 export const trialSeconds = 90 * 60;
 export const proSeconds = 15 * 3600;
+export const trialSpendCapUsd = 0.65;
+export const proSpendCapUsd = 6;
 
 function anniversary(start: number, months: number) {
   const date = new Date(start);
@@ -41,10 +43,12 @@ export async function loadAccess(ctx: QueryCtx, user: Doc<"users">, now: number)
   const usedSeconds = usageRow?.audioSeconds ?? 0;
   const limitSeconds = paid ? proSeconds : effective ? trialSeconds : 0;
   const formerPaid = rows.some((row) => row.source !== "trial");
-  const trialOver = !paid && !formerPaid && (effective ? usedSeconds >= limitSeconds : Boolean(trial));
+  const spent = usageRow?.costUsd ?? 0;
+  const trialOver = !paid && !formerPaid &&
+    (effective ? usedSeconds >= limitSeconds || spent >= trialSpendCapUsd : Boolean(trial));
   const plan = paid ? paid.status === "grace" ? "grace" : "pro" : effective && !trialOver ? "trial" : "free";
   const notice = paid?.status === "grace" ? "payment_failed"
-    : paid && usedSeconds >= limitSeconds ? "quota_reached"
+    : paid && (usedSeconds >= limitSeconds || spent >= proSpendCapUsd) ? "quota_reached"
     : !paid && formerPaid && plan === "free" ? "pro_ended"
     : trialOver ? "trial_over" : null;
 
@@ -65,14 +69,20 @@ export async function loadAccess(ctx: QueryCtx, user: Doc<"users">, now: number)
 }
 
 export async function deviceAccount(ctx: QueryCtx, tokenHash: string, now: number) {
-  const device = await ctx.db.query("devices").withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash)).unique();
+  const current = await ctx.db.query("devices").withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash)).unique();
+  const device = current ?? await ctx.db.query("devices").withIndex("by_previousHash", (q) => q.eq("previousHash", tokenHash)).unique();
+  if (!current && (device?.previousUntil ?? 0) <= now) return null;
   if (!device || device.revokedAt !== null || device.expiresAt <= now) return null;
   const user = await ctx.db.get(device.userId);
   return user && user.deletedAt === null && user.deletionStartedAt === undefined ? { user, device } : null;
 }
 
-export async function touchDevice(ctx: MutationCtx, device: Doc<"devices">, now: number) {
-  if (now - device.lastSeenAt >= day || device.expiresAt - now < day) {
-    await ctx.db.patch(device._id, { lastSeenAt: now, expiresAt: now + 90 * day });
+export async function touchDevice(ctx: MutationCtx, device: Doc<"devices">, now: number, tokenHash: string) {
+  const confirmRotation = device.previousHash !== undefined && device.tokenHash === tokenHash;
+  if (confirmRotation || now - device.lastSeenAt >= day || device.expiresAt - now < day) {
+    await ctx.db.patch(device._id, {
+      lastSeenAt: now, expiresAt: now + 90 * day,
+      ...(confirmRotation ? { previousHash: undefined, previousUntil: undefined } : {}),
+    });
   }
 }

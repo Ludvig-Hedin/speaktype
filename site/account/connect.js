@@ -3,7 +3,9 @@ import { byId, connectClerk, mountSignIn, requestAccount, showMessage } from "./
 const params = new URLSearchParams(location.search);
 const state = params.get("state");
 const challenge = params.get("challenge");
+const deviceName = params.get("device")?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 120);
 const cancel = byId("cancel");
+const connectMac = byId("connect-mac");
 const retry = byId("retry");
 const status = byId("status");
 const error = byId("error");
@@ -22,6 +24,7 @@ function displaySignInMethod(clerk) {
 }
 
 async function link(session) {
+  connectMac.hidden = true;
   retry.hidden = true;
   showMessage(error, "");
   showMessage(status, "Connecting to Hum…");
@@ -59,7 +62,10 @@ async function start() {
     mountSignIn(session.clerk);
     return;
   }
-  await link(session);
+  showMessage(status, "");
+  byId("device-prompt").textContent = deviceName ? "Connect Hum on " + deviceName + "." : "Connect Hum on your Mac.";
+  connectMac.hidden = false;
+  connectMac.onclick = () => link(session);
 }
 
 start().catch((issue) => {

@@ -1,10 +1,10 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
-import { accountOrigin, clerkIssuer, devSetting, isDev, trialCap } from "./lib/config";
-import { digest, opaque32, pkceVerifier, randomToken, trialAccountHash } from "./lib/crypto";
+import { accountOrigin, clerkIssuer, setting, isDev, isProduction, trialCap } from "./lib/config";
+import { canonicalTrialEmail, digest, keyedHash, opaque32, pkceVerifier, randomToken } from "./lib/crypto";
 import { deviceHash, failure, HttpError, json, readJson, record } from "./lib/http";
-import { createCheckout, createPortal, webhook } from "./lib/polar";
+import { createCheckout, createPortal, refreshBilling, webhook } from "./lib/polar";
 import { relay } from "./relay";
 
 const http = httpRouter();
@@ -28,7 +28,7 @@ function route(method: Method, path: string, handler: Handler, browser = false) 
     }),
   });
   http.route({ method, path, handler: httpAction(async (ctx, request) => {
-    if (!isDev(process.env)) return failure("offline");
+    if (!isDev(process.env) && !isProduction(process.env)) return failure("offline");
     const headers = browser ? cors(request) : null;
     if (browser && !headers) return failure("invalid_token");
     let response: Response;
@@ -91,12 +91,20 @@ route("POST", "/v1/devices/redeem", async (ctx, request) => {
   const codeHash = await digest(code);
   const link = await ctx.runQuery(internal.devices.accountForLink, { codeHash });
   if (!link) return failure("invalid_code");
-  const pepper = devSetting(process.env, "TRIAL_ACCOUNT_PEPPER");
+  const pepper = setting(process.env, "TRIAL_ACCOUNT_PEPPER");
+  const ip = pepper ? (await ctx.meta.getRequestMetadata()).ip : null;
+  const normalizedMac = macHash.length === 64 ? macHash.toLowerCase() : macHash;
+  const candidate = pepper ? {
+    macHash: normalizedMac,
+    accountHash: await keyedHash(pepper, canonicalTrialEmail(link.email)),
+    legacyHash: await keyedHash(pepper, link.email),
+    ipHash: await keyedHash(pepper, "trial-ip:" + (ip ?? "unknown")),
+    apple: link.email.endsWith("@privaterelay.appleid.com"),
+  } : undefined;
   const token = randomToken();
   const result = await ctx.runMutation(internal.devices.redeem, {
     codeHash, challenge: await digest(verifier), tokenHash: await digest(token), name: deviceName.trim(),
-    macHash: macHash.length === 64 ? macHash.toLowerCase() : macHash,
-    email: link.email, accountHash: pepper ? await trialAccountHash(pepper, link.email) : "",
+    macHash: normalizedMac, email: link.email, candidate,
     trialCap: pepper ? trialCap(process.env) : 0,
   });
   return result ? json({ token, expiresAt: result.expiresAt }) : failure("invalid_code");
@@ -109,8 +117,14 @@ route("POST", "/v1/devices/signout", async (ctx, request) => {
 
 route("GET", "/v1/me", async (ctx, request) => {
   const tokenHash = await deviceHash(request);
-  const rotatedToken = randomToken();
-  const result = await ctx.runMutation(internal.devices.me, { tokenHash, nextHash: await digest(rotatedToken) });
+  const user = await ctx.runQuery(internal.devices.deviceUser, { tokenHash });
+  if (!user) return failure("invalid_token");
+  await refreshBilling(ctx, user._id);
+  const secret = setting(process.env, "DEVICE_ROTATION_SECRET") ?? setting(process.env, "TRIAL_ACCOUNT_PEPPER");
+  const rotatedToken = secret ? await keyedHash(secret, "rotate-device:" + tokenHash) : undefined;
+  const result = await ctx.runMutation(internal.devices.me, {
+    tokenHash, nextHash: rotatedToken ? await digest(rotatedToken) : undefined, trialCap: trialCap(process.env),
+  });
   if (!result) return failure("invalid_token");
   const { rotated, ...snapshot } = result;
   return json({ ...snapshot, ...(rotated ? { rotatedToken } : {}) });
@@ -132,7 +146,7 @@ type SyncSnapshot = {
   settings: { key: string; value: unknown; updatedAt: number }[];
   dictionary: { word: string; deleted: boolean; updatedAt: number }[];
   historyEnabled: boolean;
-  historyRevision: number;
+  historyEnabledUpdatedAt: number;
 };
 
 function syncResponse(result: SyncSnapshot) {
@@ -140,7 +154,8 @@ function syncResponse(result: SyncSnapshot) {
     settings: Object.fromEntries(result.settings.map(({ key, ...entry }) => [key, entry])),
     dictionary: Object.fromEntries(result.dictionary.map(({ word, ...entry }) => [word, entry])),
     historyEnabled: result.historyEnabled,
-  }, 200, { "X-Hum-History-Revision": String(result.historyRevision) });
+    historyEnabledUpdatedAt: result.historyEnabledUpdatedAt,
+  });
 }
 
 route("GET", "/v1/sync", async (ctx, request) => {
@@ -167,9 +182,9 @@ route("PUT", "/v1/sync", async (ctx, request) => {
   });
   const { historyEnabled } = body;
   if (historyEnabled !== undefined && typeof historyEnabled !== "boolean") return failure("invalid_request");
-  const historyRevision = Number(request.headers.get("X-Hum-History-Revision") ?? "0");
-  if (!Number.isSafeInteger(historyRevision) || historyRevision < 0) return failure("invalid_request");
-  const result = await ctx.runMutation(internal.sync.merge, { tokenHash, settings, dictionary, historyEnabled, historyRevision });
+  const { historyEnabledUpdatedAt } = body;
+  if (historyEnabledUpdatedAt !== undefined && typeof historyEnabledUpdatedAt !== "number") return failure("invalid_request");
+  const result = await ctx.runMutation(internal.sync.merge, { tokenHash, settings, dictionary, historyEnabled, historyEnabledUpdatedAt });
   return "error" in result ? failure(result.error) : syncResponse(result);
 });
 
@@ -223,7 +238,6 @@ route("DELETE", "/web/account/delete", async (ctx, request) => {
   if (confirm !== true) return failure("invalid_request");
   const job = await ctx.runMutation(internal.accounts.beginDeletion, { clerkUserId: identity.clerkUserId });
   if (!job) return empty();
-  if (job.error) return failure(job.error);
   return await ctx.runAction(internal.accounts.finishDeletion, { userId: job.userId, attempt: 0 })
     ? empty() : json({ deletionPending: true }, 202);
 }, true);

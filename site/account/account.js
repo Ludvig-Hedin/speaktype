@@ -83,7 +83,7 @@ async function start() {
   byId("manage").onclick = (event) => run(event.currentTarget, async () => {
     const { url } = await requestAccount(session, "/web/account/portal", "POST");
     const target = new URL(url);
-    if (target.origin !== "https://sandbox.polar.sh") throw new Error("Could not open your subscription.");
+    if (target.origin !== session.polarOrigin) throw new Error("Could not open your subscription.");
     location.assign(target.href);
   });
   byId("sign-out").onclick = (event) => run(event.currentTarget, async () => {

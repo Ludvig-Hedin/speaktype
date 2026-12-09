@@ -14,9 +14,17 @@ export async function digest(value: string) {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
 }
 
-export async function trialAccountHash(secret: string, email: string) {
+export async function keyedHash(secret: string, value: string) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return base64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(email.toLowerCase()))));
+  return base64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(value))));
+}
+
+export function canonicalTrialEmail(email: string) {
+  const [local, domain] = email.toLowerCase().split("@");
+  const base = local.split("+")[0];
+  return domain === "gmail.com" || domain === "googlemail.com"
+    ? base.replaceAll(".", "") + "@gmail.com"
+    : base + "@" + domain;
 }
 
 export async function verifyPolar(headers: Headers, body: Uint8Array, secret: string, now: number) {

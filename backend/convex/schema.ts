@@ -16,13 +16,18 @@ export default defineSchema({
     deletionStartedAt: v.optional(v.number()),
     billingRevision: v.optional(v.number()),
     appliedBillingRevision: v.optional(v.number()),
-    checkoutUntil: v.optional(v.number()),
+    checkoutUntil: v.optional(v.number()), checkoutId: v.optional(v.string()),
+    billingCheckedAt: v.optional(v.number()),
+    trialCandidate: v.optional(v.object({
+      macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.string(), apple: v.boolean(),
+    })),
   }).index("by_clerk", ["clerkUserId"]),
   devices: defineTable({
     userId: v.id("users"), tokenHash: v.string(), name: v.string(),
     platform: v.literal("macos"), macHash: v.string(), createdAt: v.number(),
     lastSeenAt: v.number(), rotatedAt: v.number(), expiresAt: v.number(), revokedAt: nullableTime,
-  }).index("by_tokenHash", ["tokenHash"]).index("by_user", ["userId"]),
+    previousHash: v.optional(v.string()), previousUntil: v.optional(v.number()),
+  }).index("by_tokenHash", ["tokenHash"]).index("by_previousHash", ["previousHash"]).index("by_user", ["userId"]),
   linkCodes: defineTable({
     codeHash: v.string(), userId: v.id("users"), challenge: v.string(),
     expiresAt: v.number(), usedAt: nullableTime,
@@ -32,7 +37,7 @@ export default defineSchema({
     status: planStatus, periodStart: v.number(), periodEnd: v.number(),
     externalId: v.union(v.string(), v.null()), interval: v.optional(interval),
     graceEndsAt: v.optional(v.number()),
-  }).index("by_user", ["userId"]).index("by_user_source", ["userId", "source"]),
+  }).index("by_user", ["userId"]).index("by_user_source", ["userId", "source"]).index("by_source_end", ["source", "periodEnd"]),
   usage: defineTable({
     userId: v.id("users"), periodStart: v.number(), audioSeconds: v.number(),
     polishTokensIn: v.number(), polishTokensOut: v.number(), costUsd: v.number(),
@@ -42,6 +47,8 @@ export default defineSchema({
     macHash: v.string(), accountHash: v.string(), userId: v.optional(v.id("users")),
     month: v.string(), spentUsd: v.number(),
   }).index("by_mac", ["macHash"]).index("by_account", ["accountHash"]).index("by_user", ["userId"]),
+  trialRate: defineTable({ day: v.string(), key: v.string(), count: v.number() })
+    .index("by_day_key", ["day", "key"]),
   trialMonths: defineTable({
     month: v.string(), spentUsd: v.number(), reservedUsd: v.number(),
   }).index("by_month", ["month"]),
@@ -50,18 +57,21 @@ export default defineSchema({
     trialMonthId: v.optional(v.id("trialMonths")), reservedUsd: v.number(),
     trialId: v.optional(v.id("trialLedger")),
   }).index("by_user", ["userId"]),
+  deletedBillingAccounts: defineTable({ externalId: v.string(), deletedAt: v.number() })
+    .index("by_external", ["externalId"]).index("by_deleted_at", ["deletedAt"]),
+  rejectedOrders: defineTable({ orderId: v.string(), leaseUntil: v.number(), refunded: v.boolean() }).index("by_order", ["orderId"]),
   webhookEvents: defineTable({
     provider: v.literal("polar"), eventId: v.string(), receivedAt: v.number(),
   }).index("by_provider_event", ["provider", "eventId"]),
   syncState: defineTable({
-    userId: v.id("users"), historyEnabled: v.boolean(), historyDeletedAt: v.number(),
+    userId: v.id("users"), historyEnabled: v.boolean(), historyDeletedAt: v.number(), historyUpdatedAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
   settings: defineTable({
     userId: v.id("users"), key: v.string(), value: v.any(), updatedAt: v.number(),
   }).index("by_user_key", ["userId", "key"]),
   dictionary: defineTable({
     userId: v.id("users"), word: v.string(), deleted: v.boolean(), updatedAt: v.number(),
-  }).index("by_user_word", ["userId", "word"]),
+  }).index("by_user_word", ["userId", "word"]).index("by_deleted_update", ["deleted", "updatedAt"]),
   history: defineTable({
     userId: v.id("users"), clientId: v.string(), text: v.string(),
     createdAt: v.number(), appName: v.string(), wordCount: v.number(),

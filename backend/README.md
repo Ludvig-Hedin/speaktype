@@ -36,8 +36,12 @@ All timestamps are Unix milliseconds. The connect page keeps the app’s state t
 
 The annual plan’s monthly quota resets on the subscription’s UTC monthly anniversary. Shorter months use their final day. A failed renewal keeps the last paid usage allocation for seven days. The global trial spend cap uses UTC calendar months.
 
-Settings and dictionary sync use per-entry timestamps. History starts off. To re-enable history after deletion, send `X-Hum-History-Revision` from a fresh `GET /v1/sync` in the opt-in `PUT`. The server discards entries dated on or before the deletion cutoff. `GET /v1/sync/history` returns `{ items, cursor }`. Pass `?cursor=<cursor>` for another page. A null cursor indicates the last page.
+Settings and dictionary sync use per-entry timestamps. Deletion markers stay for 90 days. History starts off. Include the Unix-millisecond `historyEnabledUpdatedAt` when changing the opt-in. The server timestamps a boolean-only change from an older client and discards entries dated on or before the deletion cutoff. `GET /v1/sync/history` returns `{ items, cursor }`. Pass `?cursor=<cursor>` for another page. A null cursor indicates the last page.
 
 ## Production handoff
+
+Set `HUM_ENV=production` and `HUM_PROD_SITE_URL` to the production Convex HTTP URL. Supply `ACCOUNT_PROD_ORIGIN`, `CLERK_PROD_ISSUER`, `CLERK_PROD_SECRET`, `OPENROUTER_PROD_KEY` and the matching `POLAR_PROD_*` values. Set `TRIAL_ACCOUNT_PEPPER` and `DEVICE_ROTATION_SECRET` to separate stable random secrets. The public `site/account/production-config.json` contains `siteOrigin`, `backendUrl` and the live Clerk publishable key. Git ignores it. Verify the domains and credential isolation during release.
+
+Disable **Allow Multiple Subscriptions** in Polar and enable subscription and refund access for billing reconciliation. Polar's public checkout API exposes a fixed expiration date. Deletion clears the local checkout and revokes existing subscriptions. A signed late-payment event for a deleted or unknown Hum account triggers revocation and a refund of the remaining charge. Verify this flow in the sandbox before release. [Polar checkout update reference](https://polar.sh/docs/api-reference/checkouts/update-session)
 
 The production Clerk instance, Apple OAuth credentials, Polar approval and products, and domain are separate setup. Before publishing the site's privacy copy, confirm OpenRouter’s route-specific policy. [OpenAI’s current API data controls](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring) list `/v1/audio/transcriptions` with no default abuse-monitoring or application-state retention. The plan’s 30-day claim requires route-specific confirmation.

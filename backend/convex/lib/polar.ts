@@ -2,22 +2,24 @@ import type { ActionCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { day } from "./access";
-import { accountOrigin, devSetting, polarOrigin } from "./config";
-import { verifyPolar } from "./crypto";
+import { accountOrigin, polarOrigins, setting } from "./config";
+import { randomToken, verifyPolar } from "./crypto";
 import { failure, HttpError, parseObject, readBody, record } from "./http";
 
 function config() {
-  const org = devSetting(process.env, "POLAR_SANDBOX_ORGANIZATION");
-  const token = devSetting(process.env, "POLAR_SANDBOX_ACCESS_TOKEN");
-  const month = devSetting(process.env, "POLAR_SANDBOX_MONTH_PRODUCT");
-  const year = devSetting(process.env, "POLAR_SANDBOX_YEAR_PRODUCT");
+  const org = setting(process.env, "POLAR_SANDBOX_ORGANIZATION", "POLAR_PROD_ORGANIZATION");
+  const token = setting(process.env, "POLAR_SANDBOX_ACCESS_TOKEN", "POLAR_PROD_ACCESS_TOKEN");
+  const month = setting(process.env, "POLAR_SANDBOX_MONTH_PRODUCT", "POLAR_PROD_MONTH_PRODUCT");
+  const year = setting(process.env, "POLAR_SANDBOX_YEAR_PRODUCT", "POLAR_PROD_YEAR_PRODUCT");
   if (!org || !token || !month || !year) throw new HttpError("offline");
   return { org, token, products: { month, year } };
 }
 
 async function callPolar(path: string, method = "GET", data?: object) {
   const { token } = config();
-  const response = await fetch(polarOrigin + "/v1" + path, {
+  const polar = polarOrigins(process.env);
+  if (!polar) throw new HttpError("offline");
+  const response = await fetch(polar.api + "/v1" + path, {
     method,
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
@@ -32,7 +34,7 @@ async function callPolar(path: string, method = "GET", data?: object) {
 function polarURL(value: unknown) {
   if (typeof value !== "string") throw new HttpError("upstream");
   const url = new URL(value);
-  if (url.protocol !== "https:" || url.hostname !== "sandbox.polar.sh" || url.username || url.password) {
+  if (url.origin !== polarOrigins(process.env)?.web || url.username || url.password) {
     throw new HttpError("upstream");
   }
   return url.href;
@@ -52,12 +54,20 @@ export async function createCheckout(ctx: ActionCtx, user: Doc<"users">, interva
     throw new HttpError("offline");
   }
   if (!await ctx.runMutation(internal.billing.beginCheckout, { userId: user._id })) throw new HttpError("conflict");
+  const existing = await customerState(user._id);
+  if (existing && list(existing.active_subscriptions).length) throw new HttpError("conflict");
   const checkout = await callPolar("/checkouts/", "POST", {
     products: [products[interval]], external_customer_id: user._id, customer_email: user.email,
-    success_url: back, return_url: back,
+    success_url: back, return_url: back, metadata: { hum_account: user._id },
   });
-  if (checkout?.organization_id !== org) throw new HttpError("upstream");
-  return { url: polarURL(checkout.url) };
+  const expiresAt = time(checkout?.expires_at);
+  if (checkout?.organization_id !== org || typeof checkout.id !== "string" ||
+    !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new HttpError("upstream");
+  const url = polarURL(checkout.url);
+  if (!await ctx.runMutation(internal.billing.finishCheckout, { userId: user._id, id: checkout.id, expiresAt })) {
+    throw new HttpError("conflict");
+  }
+  return { url };
 }
 
 async function customerState(userId: string) {
@@ -77,6 +87,9 @@ export async function createPortal(user: Doc<"users">) {
 export async function closeCustomer(userId: string) {
   const state = await customerState(userId);
   if (!state || typeof state.id !== "string") return;
+  for (const subscription of list(state.active_subscriptions)) {
+    if (typeof subscription.id === "string") await revokeSubscription(subscription.id);
+  }
   await callPolar("/customers/" + encodeURIComponent(state.id), "DELETE");
 }
 
@@ -89,7 +102,7 @@ function list(value: unknown) {
   return value.map(record);
 }
 
-async function reconcile(userId: string) {
+async function reconcile(ctx: ActionCtx, userId: string) {
   const state = await customerState(userId);
   if (!state) return null;
   const { products, org } = config();
@@ -116,39 +129,118 @@ async function reconcile(userId: string) {
       order.billing_reason !== "subscription_update");
     const plan = { externalId, periodStart, periodEnd, interval } as const;
     if (!newest) return null;
-    if (newest.status === "refunded" || newest.status === "partially_refunded") return { ...plan, status: "none" } as const;
+    if (newest.status === "refunded") return { ...plan, status: "none" } as const;
     if (row.status === "active" && periodEnd > now) return { ...plan, status: "active" } as const;
     if (row.status !== "past_due") return null;
 
     // Polar exposes when the first renewal attempt moved the subscription past due.
     const pastDueAt = time(row.past_due_at);
-    if (!Number.isFinite(pastDueAt)) throw new HttpError("upstream");
-    return { ...plan, status: "grace", graceEndsAt: pastDueAt + 7 * day } as const;
+    const previousEnd = Number.isFinite(pastDueAt) ? null
+      : await ctx.runQuery(internal.billing.previousPeriodEnd, { userId, externalId });
+    const renewal = Number.isFinite(pastDueAt) ? pastDueAt : Math.min(previousEnd ?? periodEnd, now);
+    return { ...plan, status: "grace", graceEndsAt: renewal + 7 * day } as const;
   }));
   const priority = { active: 3, grace: 2, none: 1 };
   return plans.filter((plan) => plan !== null)
     .sort((a, b) => priority[b.status] - priority[a.status] || b.periodEnd - a.periodEnd)[0] ?? null;
 }
 
+export async function refreshBilling(ctx: ActionCtx, userId: string) {
+  try {
+    config();
+    const eventId = "refresh:" + randomToken();
+    const job = await ctx.runMutation(internal.billing.beginReconciliation, { userId, eventId, refresh: true });
+    if (job) {
+      const plan = await reconcile(ctx, job.userId);
+      if (plan) await ctx.runMutation(internal.billing.applyReconciliation, { ...job, eventId, plan });
+    }
+  } catch {
+    // Continue using the last verified state during provider outages.
+  }
+}
+
+function metadataAccount(row: Record<string, unknown>) {
+  const metadata = row.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  const account = (metadata as Record<string, unknown>).hum_account;
+  return typeof account === "string" ? account : undefined;
+}
+
+function isHumProduct(row: Record<string, unknown>) {
+  const { products } = config();
+  return row.product_id === products.month || row.product_id === products.year;
+}
+
+async function revokeSubscription(id: string) {
+  await callPolar("/subscriptions/" + encodeURIComponent(id), "DELETE");
+}
+
+async function rejectOrder(ctx: ActionCtx, orderId: string, accountId: string, deletedAt: number | null, eventAt: number) {
+  const { org } = config();
+  const order = await callPolar("/orders/" + encodeURIComponent(orderId));
+  if (!order || order.organization_id !== org || !isHumProduct(order) ||
+    typeof order.subscription_id !== "string" || !["paid", "partially_refunded"].includes(String(order.status))) return;
+  if ((metadataAccount(order) ?? record(order.customer).external_id) !== accountId ||
+    (deletedAt !== null && eventAt < deletedAt)) return;
+
+  // Polar's refunds API takes the remaining amount before tax.
+  const amount = Number(order.net_amount) + Number(order.applied_balance_amount ?? 0) - Number(order.refunded_amount ?? 0);
+  if (!Number.isSafeInteger(amount) || amount <= 0) return;
+  const lease = await ctx.runMutation(internal.billing.leaseRefund, { orderId });
+  if (lease === "done") return;
+  if (lease === "busy") throw new HttpError("busy");
+  if (order.subscription) {
+    const subscription = record(order.subscription);
+    if (subscription.status !== "canceled" || !subscription.ended_at) await revokeSubscription(order.subscription_id);
+  } else await revokeSubscription(order.subscription_id);
+  const refunds = await callPolar("/refunds/?" + new URLSearchParams({ organization_id: org, order_id: orderId }));
+  const prior = list(refunds?.items).find((refund) =>
+    ["pending", "succeeded"].includes(String(refund.status)) &&
+    refund.metadata && record(refund.metadata).hum_closed_account === true);
+  const refund = prior ?? await callPolar("/refunds/", "POST", {
+      order_id: orderId, amount, reason: "service_disruption", metadata: { hum_closed_account: true },
+  });
+  if (refund?.status !== "succeeded") throw new HttpError("upstream");
+  await ctx.runMutation(internal.billing.markRefund, { orderId, refunded: true });
+}
+
 export async function webhook(ctx: ActionCtx, request: Request) {
-  const secret = devSetting(process.env, "POLAR_SANDBOX_WEBHOOK_SECRET");
+  const secret = setting(process.env, "POLAR_SANDBOX_WEBHOOK_SECRET", "POLAR_PROD_WEBHOOK_SECRET");
   if (!secret) return failure("offline");
   const raw = new Uint8Array(await readBody(request, 300_000));
   const eventId = await verifyPolar(request.headers, raw, secret, Date.now());
   if (!eventId) return failure("invalid_token");
-  const { type, data } = parseObject(new TextDecoder().decode(raw));
+  const { type, data, timestamp } = parseObject(new TextDecoder().decode(raw));
   if (typeof type !== "string") throw new HttpError("invalid_request");
   if (!(type.startsWith("subscription.") || type === "customer.state_changed" ||
     type === "order.paid" || type === "order.refunded")) return new Response(null, { status: 204 });
   const row = record(data);
   const customer = type === "customer.state_changed" ? row : record(row.customer);
   const { org } = config();
-  if ((row.organization_id ?? customer.organization_id) !== org || typeof customer.external_id !== "string") {
+  const externalId = metadataAccount(row) ?? customer.external_id;
+  if ((row.organization_id ?? customer.organization_id) !== org || typeof externalId !== "string") {
     return new Response(null, { status: 204 });
   }
-  const job = await ctx.runMutation(internal.billing.beginReconciliation, { userId: customer.external_id, eventId });
+
+  const account = await ctx.runQuery(internal.billing.accountStatus, { externalId });
+  if (!account.active) {
+    const eventAt = time(timestamp);
+    const paidAt = Number.isFinite(eventAt) ? eventAt : time(row.modified_at ?? row.created_at);
+    if (type === "order.paid" && typeof row.id === "string" && Number.isFinite(paidAt)) {
+      await rejectOrder(ctx, row.id, externalId, account.deletedAt ?? null, paidAt);
+    } else if (type === "subscription.active" && isHumProduct(row) && typeof row.id === "string" &&
+      (account.deletedAt == null || (Number.isFinite(paidAt) && paidAt >= account.deletedAt))) {
+      const current = await callPolar("/subscriptions/" + encodeURIComponent(row.id));
+      if (current && isHumProduct(current) && current.status === "active" &&
+        (metadataAccount(current) ?? record(current.customer).external_id) === externalId &&
+        record(current.product).organization_id === org) await revokeSubscription(row.id);
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  const job = await ctx.runMutation(internal.billing.beginReconciliation, { userId: externalId, eventId });
   if (job) {
-    const plan = await reconcile(job.userId);
+    const plan = await reconcile(ctx, job.userId);
     await ctx.runMutation(internal.billing.applyReconciliation, { ...job, eventId, plan });
   }
   return new Response(null, { status: 204 });

@@ -57,9 +57,10 @@ export const beginDeletion = internalMutation({
   handler: async (ctx, { clerkUserId }) => {
     const user = await ctx.db.query("users").withIndex("by_clerk", (q) => q.eq("clerkUserId", clerkUserId)).unique();
     if (!user || user.deletedAt !== null) return null;
-    if ((user.checkoutUntil ?? 0) > Date.now()) return { error: "conflict" } as const;
     if (user.deletionStartedAt === undefined) {
-      await ctx.db.patch(user._id, { deletionStartedAt: Date.now() });
+      const deletedAt = Date.now();
+      await ctx.db.patch(user._id, { deletionStartedAt: deletedAt, checkoutUntil: undefined, checkoutId: undefined, trialCandidate: undefined });
+      await ctx.db.insert("deletedBillingAccounts", { externalId: user._id, deletedAt });
       await ctx.scheduler.runAfter(60_000, internal.accounts.finishDeletion, { userId: user._id, attempt: 1 });
     }
     return { userId: user._id };

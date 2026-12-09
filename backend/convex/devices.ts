@@ -1,9 +1,51 @@
 import { v } from "convex/values";
 import disposableDomains from "disposable-email-domains/index.json";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { day, deviceAccount, loadAccess, touchDevice } from "./lib/access";
 
 const throwaway = new Set(disposableDomains);
+
+const trialCandidate = v.object({
+  macHash: v.string(), accountHash: v.string(), legacyHash: v.string(), ipHash: v.string(), apple: v.boolean(),
+});
+
+async function grantTrial(ctx: MutationCtx, user: Doc<"users">, candidate: Doc<"users">["trialCandidate"], cap: number, now: number) {
+  if (!candidate || user.trialUsedAt !== null || cap <= 0) return;
+  const paid = await ctx.db.query("entitlements").withIndex("by_user",
+    (q) => q.eq("userId", user._id)).filter((q) => q.neq(q.field("source"), "trial")).first();
+  if (paid) {
+    await ctx.db.patch(user._id, { trialCandidate: undefined });
+    return;
+  }
+  const { macHash, accountHash, legacyHash, ipHash, apple } = candidate;
+  const macClaim = await ctx.db.query("trialLedger").withIndex("by_mac", (q) => q.eq("macHash", macHash)).first();
+  const accountClaim = async (hash: string) => ctx.db.query("trialLedger")
+    .withIndex("by_account", (q) => q.eq("accountHash", hash)).first();
+  if (macClaim || await accountClaim(accountHash) || (legacyHash !== accountHash && await accountClaim(legacyHash))) {
+    await ctx.db.patch(user._id, { trialCandidate: undefined });
+    return;
+  }
+  const today = new Date(now).toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const budget = await ctx.db.query("trialMonths").withIndex("by_month", (q) => q.eq("month", month)).unique();
+  if ((budget?.spentUsd ?? 0) + (budget?.reservedUsd ?? 0) + 0.003 > cap) return;
+  const limits = [{ key: "ip:" + ipHash, max: 5 }];
+  if (apple) limits.push({ key: "apple:" + ipHash, max: 1 }, { key: "apple", max: 25 });
+  const counters = await Promise.all(limits.map(async ({ key, max }) => ({
+    key, max, row: await ctx.db.query("trialRate").withIndex("by_day_key", (q) => q.eq("day", today).eq("key", key)).unique(),
+  })));
+  if (counters.some(({ max, row }) => (row?.count ?? 0) >= max)) return;
+  for (const { key, row } of counters) {
+    if (row) await ctx.db.patch(row._id, { count: row.count + 1 });
+    else await ctx.db.insert("trialRate", { day: today, key, count: 1 });
+  }
+  await ctx.db.insert("trialLedger", { macHash, accountHash, userId: user._id, month, spentUsd: 0 });
+  await ctx.db.patch(user._id, { trialUsedAt: now, trialCandidate: undefined });
+  await ctx.db.insert("entitlements", {
+    userId: user._id, source: "trial", status: "active", periodStart: now, periodEnd: now + 14 * day, externalId: null,
+  });
+}
 
 export const startLink = internalMutation({
   args: {
@@ -29,7 +71,7 @@ export const startLink = internalMutation({
 export const redeem = internalMutation({
   args: {
     codeHash: v.string(), challenge: v.string(), tokenHash: v.string(), name: v.string(),
-    macHash: v.string(), email: v.string(), accountHash: v.string(), trialCap: v.number(),
+    macHash: v.string(), email: v.string(), candidate: v.optional(trialCandidate), trialCap: v.number(),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -46,22 +88,9 @@ export const redeem = internalMutation({
 
     const domainParts = user.email.split("@").at(-1)?.toLowerCase().split(".") ?? [];
     const disposable = domainParts.some((_, index) => throwaway.has(domainParts.slice(index).join(".")));
-    const month = new Date(now).toISOString().slice(0, 7);
-    // Keep only an HMAC of the verified email in trial records so revoking the
-    // account does not let the same address start another trial.
-    const { accountHash } = args;
-    if (args.trialCap > 0 && user.trialUsedAt === null && !disposable &&
-      !(await loadAccess(ctx, user, now)).snapshot.syncEnabled) {
-      const macClaim = await ctx.db.query("trialLedger").withIndex("by_mac", (q) => q.eq("macHash", args.macHash)).first();
-      const emailClaim = await ctx.db.query("trialLedger").withIndex("by_account", (q) => q.eq("accountHash", accountHash)).first();
-      const budget = await ctx.db.query("trialMonths").withIndex("by_month", (q) => q.eq("month", month)).unique();
-      if (!macClaim && !emailClaim && (budget ? budget.spentUsd + budget.reservedUsd : 0) < args.trialCap) {
-        await ctx.db.insert("trialLedger", { macHash: args.macHash, accountHash, userId: user._id, month, spentUsd: 0 });
-        await ctx.db.patch(user._id, { trialUsedAt: now });
-        await ctx.db.insert("entitlements", {
-          userId: user._id, source: "trial", status: "active", periodStart: now, periodEnd: now + 14 * day, externalId: null,
-        });
-      }
+    if (!disposable && args.candidate && user.trialUsedAt === null && !user.trialCandidate) {
+      await ctx.db.patch(user._id, { trialCandidate: args.candidate });
+      await grantTrial(ctx, user, args.candidate, args.trialCap, now);
     }
     return { expiresAt };
   },
@@ -83,17 +112,24 @@ export const deviceUser = internalQuery({
 });
 
 export const me = internalMutation({
-  args: { tokenHash: v.string(), nextHash: v.string() },
-  handler: async (ctx, { tokenHash, nextHash }) => {
+  args: { tokenHash: v.string(), nextHash: v.optional(v.string()), trialCap: v.number() },
+  handler: async (ctx, { tokenHash, nextHash, trialCap }) => {
     const now = Date.now();
     const account = await deviceAccount(ctx, tokenHash, now);
     if (!account) return null;
     const { user, device } = account;
-    const rotated = now - device.rotatedAt >= 30 * day;
+    if (device.previousHash === tokenHash) {
+      const snapshot = (await loadAccess(ctx, user, now)).snapshot;
+      return { ...snapshot, rotated: nextHash === device.tokenHash };
+    }
+    const rotated = Boolean(nextHash && now - device.rotatedAt >= 30 * day);
     await ctx.db.patch(device._id, {
       lastSeenAt: now, expiresAt: now + 90 * day,
+      previousHash: rotated ? tokenHash : undefined,
+      previousUntil: rotated ? now + day : undefined,
       ...(rotated ? { tokenHash: nextHash, rotatedAt: now } : {}),
     });
+    await grantTrial(ctx, user, user.trialCandidate, trialCap, now);
     return { ...(await loadAccess(ctx, user, now)).snapshot, rotated };
   },
 });
@@ -123,7 +159,16 @@ export const useToken = internalMutation({
     const now = Date.now();
     const account = await deviceAccount(ctx, tokenHash, now);
     if (!account) return null;
-    await touchDevice(ctx, account.device, now);
+    await touchDevice(ctx, account.device, now, tokenHash);
     return account.user;
+  },
+});
+
+export const pruneTrialRate = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const entries = await ctx.db.query("trialRate").withIndex("by_day_key", (q) => q.lt("day", today)).take(1_000);
+    for (const entry of entries) await ctx.db.delete(entry._id);
   },
 });

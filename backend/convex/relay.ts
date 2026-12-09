@@ -18,12 +18,16 @@ function safeHints(value: unknown, maxCount: number, maxLength: number) {
   return value as string[];
 }
 
+const minBytesPerSecond: Record<string, number> = {
+  wav: 8_000, m4a: 1_000, mp3: 1_000, flac: 128, ogg: 750, webm: 750, aac: 1_000,
+};
+
 async function duration(bytes: Uint8Array, extension: string) {
   if (!Object.hasOwn(audioMime, extension) || bytes.byteLength === 0) throw new HttpError("invalid_request");
   try {
     const metadata = await parseBuffer(bytes, { mimeType: audioMime[extension] }, { duration: true, skipCovers: true });
     const seconds = metadata.format.duration;
-    if (seconds && Number.isFinite(seconds)) return seconds;
+    if (seconds && Number.isFinite(seconds)) return Math.max(seconds, bytes.byteLength / minBytesPerSecond[extension]);
   } catch {
     // All parser errors share the same public error.
   }
@@ -98,14 +102,16 @@ async function polish(request: Request) {
   });
   const inputBytes = new TextEncoder().encode(cleanMessages.map(({ content }) => content).join("")).length;
   if (inputBytes > 96_000) throw new HttpError("too_large");
+  const dictationBytes = new TextEncoder().encode(cleanMessages[1].content).length;
+  const outputLimit = Math.min(maxTokens, 4_096, Math.max(256, Math.ceil(dictationBytes / 2)));
   return {
     body: JSON.stringify({
-      model, messages: cleanMessages, max_tokens: maxTokens,
+      model, messages: cleanMessages, max_tokens: outputLimit,
       reasoning: { enabled: false }, provider: { data_collection: "deny" },
     }),
     headers: { "Content-Type": "application/json" },
     audioSeconds: 0,
-    upperUsd: (inputBytes + 2_000) * 0.000002 + maxTokens * 0.00001 + 0.001,
+    upperUsd: (inputBytes + 2_000) * 0.000002 + outputLimit * 0.00001 + 0.001,
   };
 }
 
@@ -139,15 +145,12 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
       redirect: "error",
       signal: AbortSignal.timeout(105_000),
     });
-    const bytes = await upstream.arrayBuffer();
-    let usage: Record<string, unknown> = {};
     if (upstream.ok) {
+      const bytes = await upstream.arrayBuffer();
       const payload = JSON.parse(new TextDecoder().decode(bytes));
-      usage = record(payload.usage ?? {});
-    }
-    const tokensIn = kind === "polish" ? quantity(usage.prompt_tokens, true) : 0;
-    const tokensOut = kind === "polish" ? quantity(usage.completion_tokens, true) : 0;
-    if (upstream.ok) {
+      const usage = record(payload.usage ?? {});
+      const tokensIn = kind === "polish" ? quantity(usage.prompt_tokens, true) : 0;
+      const tokensOut = kind === "polish" ? quantity(usage.completion_tokens, true) : 0;
       const audioSeconds = kind === "transcribe"
         ? quantity(usage.seconds ?? usage.audio_seconds) ?? input.audioSeconds : 0;
       result = { audioSeconds, tokensIn: tokensIn ?? 0, tokensOut: tokensOut ?? 0, costUsd: quantity(usage.cost) ?? upperUsd };
@@ -157,7 +160,7 @@ export async function relay(ctx: ActionCtx, request: Request, kind: "transcribe"
           "Content-Type": upstream.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store",
         } });
     } else {
-      if (upstream.status < 500) result = { audioSeconds: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 };
+      result = { audioSeconds: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 };
       response = failure("upstream");
     }
   } catch {

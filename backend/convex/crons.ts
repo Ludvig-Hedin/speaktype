@@ -3,4 +3,8 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 crons.interval("prune expired link codes", { minutes: 5 }, internal.devices.pruneLinkCodes);
+crons.daily("reconcile recent Polar renewals", { hourUTC: 2, minuteUTC: 0 }, internal.billingRefresh.daily, {});
+crons.daily("prune dictionary deletion markers", { hourUTC: 3, minuteUTC: 0 }, internal.sync.pruneDictionaryMarkers);
+crons.daily("prune expired trial rate counters", { hourUTC: 3, minuteUTC: 5 }, internal.devices.pruneTrialRate);
+crons.daily("prune deleted billing accounts", { hourUTC: 3, minuteUTC: 10 }, internal.billing.pruneDeletedAccounts);
 export default crons;

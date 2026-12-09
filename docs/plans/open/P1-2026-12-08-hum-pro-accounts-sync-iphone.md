@@ -137,24 +137,27 @@ $20 of OpenRouter credit with auto top-up and a monthly ceiling.
 Base URL: the Convex HTTP actions site URL (`https://<deployment>.convex.site`).
 DEBUG and test builds use the dev deployment only (compile-time constant);
 Release uses prod. Every call except `redeem` sends
-`Authorization: Bearer <deviceToken>`. Errors are JSON `{ "error": "<code>", "message": "<plain English>" }`.
+`Authorization: Bearer <deviceToken>`. Wire timestamps are Unix milliseconds. Errors are JSON `{ "error": "<code>", "message": "<plain English>" }`.
 
 | Method and path | Body | Response |
 |---|---|---|
 | `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash }` | `{ token, expiresAt }` (200) or `invalid_code` (400) |
 | `POST /v1/devices/signout` | none | 204; token revoked |
-| `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`; may return `rotatedToken` to replace the stored token |
-| `POST /v1/transcribe` | exactly what `RemoteTranscriptionClient` sends to OpenRouter today, minus the API key | the OpenRouter response body unchanged; `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `401 invalid_token` |
-| `POST /v1/polish` | exactly what `CleanupProvider` sends to OpenRouter today | OpenRouter response unchanged; same error codes |
-| `POST /v1/checkout` | `{ interval: "month" \| "year" }` | `{ url }` (Polar checkout) |
-| `POST /v1/portal` | none | `{ url }` (Polar customer portal) |
-| `GET /v1/sync` | none | `{ settings: { <key>: { value, updatedAt } }, dictionary: { <word>: { deleted, updatedAt } }, historyEnabled }` |
-| `PUT /v1/sync` | same shape, only changed entries | merged result, same shape; per-entry newest `updatedAt` wins |
-| `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204 |
+| `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`. If it includes `rotatedToken`, save the new token. The previous token stays valid until the new token is used or 24 hours pass. |
+| `POST /v1/transcribe` | The existing OpenRouter transcription request without the API key | OpenRouter success response body. Can return `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `429 busy` or `503 trial_paused`. |
+| `POST /v1/polish` | The existing OpenRouter polish request | OpenRouter success response body. Same errors as transcription. |
+| `POST /v1/checkout` | `{ interval: "month" \| "year" }` | `{ url }` (Polar checkout) or `409 conflict` when an active subscription or open checkout already exists. |
+| `POST /v1/portal` | none | `{ url }` (Polar customer portal) or `404 no_subscription`. |
+| `GET /v1/sync` | none | `{ settings: { <key>: { value, updatedAt } }, dictionary: { <word>: { deleted, updatedAt } }, historyEnabled, historyEnabledUpdatedAt }` |
+| `PUT /v1/sync` | Changed entries. Include `historyEnabledUpdatedAt` when the user changes `historyEnabled`. The server timestamps a boolean-only change from older clients. | Merged result in the GET shape. The newest timestamp for each entry or history preference wins. Disabling history wins ties. |
+| `GET /v1/sync/history?cursor=<cursor>` | none | `{ items: [{ clientId, text, createdAt, appName, wordCount }], cursor }`. Omit the cursor for the first page. A null cursor marks the final page. |
+| `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204. Uploads require opt-in and return `403 history_disabled` when history sync is off. |
+| Shared errors | | `400 invalid_request` for invalid input, `401 invalid_token` for invalid credentials, `403 no_entitlement` for a paid-only operation, `413 too_large` for oversized requests, `502 upstream` after a service failure, and `503 offline` when the service is unconfigured or unavailable. |
 
-Sign-in page: `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>`,
-which ends at `speaktype://connected?code=<code>&state=<nonce>`, or
-`speaktype://connected?error=cancelled&state=<nonce>`.
+The sign-in page is `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>`.
+After sign-in, the user confirms the displayed Mac before the page requests a link code.
+It opens `speaktype://connected?code=<code>&state=<nonce>` on confirmation or
+`speaktype://connected?error=cancelled&state=<nonce>` on cancellation.
 
 Synced settings allowlist (keys): `hotkey`, `spokenLanguage`, `polishEnabled`,
 `polishStyle`, `removeFillerWords`. Never keys, consent, microphone, model

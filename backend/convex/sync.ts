@@ -2,10 +2,12 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { deviceAccount, loadAccess, touchDevice } from "./lib/access";
+import { day, deviceAccount, loadAccess, touchDevice } from "./lib/access";
 
 const MAX_ENTRIES = 100;
 const MAX_WORDS = 2_000;
+const MAX_DELETION_MARKERS = 4_000;
+const markerRetention = 90 * day;
 const PAGE_SIZE = 30;
 const allowed = new Set(["hotkey", "spokenLanguage", "polishEnabled", "polishStyle", "removeFillerWords"]);
 
@@ -38,7 +40,7 @@ async function snapshot(ctx: QueryCtx, userId: Id<"users">) {
     settings: settings.map(({ key, value, updatedAt }) => ({ key, value, updatedAt })),
     dictionary: dictionary.map(({ word, deleted, updatedAt }) => ({ word, deleted, updatedAt })),
     historyEnabled: profile?.historyEnabled ?? false,
-    historyRevision: profile?.historyDeletedAt ?? 0,
+    historyEnabledUpdatedAt: profile?.historyUpdatedAt ?? profile?.historyDeletedAt ?? 0,
   };
 }
 
@@ -59,13 +61,13 @@ export const read = internalMutation({
     const now = Date.now();
     const auth = await authorize(ctx, tokenHash, now);
     if (!auth.account) return auth;
-    await touchDevice(ctx, auth.account.device, now);
+    await touchDevice(ctx, auth.account.device, now, tokenHash);
     return snapshot(ctx, auth.account.user._id);
   },
 });
 
 export const merge = internalMutation({
-  args: { tokenHash: v.string(), settings: settingsChanges, dictionary: dictionaryChanges, historyEnabled: v.optional(v.boolean()), historyRevision: v.optional(v.number()) },
+  args: { tokenHash: v.string(), settings: settingsChanges, dictionary: dictionaryChanges, historyEnabled: v.optional(v.boolean()), historyEnabledUpdatedAt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = Date.now();
     const auth = await authorize(ctx, args.tokenHash, now);
@@ -73,8 +75,9 @@ export const merge = internalMutation({
     const userId = auth.account.user._id;
     const { settings, dictionary } = args;
     const profile = await syncProfile(ctx, userId);
-    if (args.historyEnabled && profile?.historyDeletedAt && args.historyRevision !== profile.historyDeletedAt) {
-      return { error: "conflict" } as const;
+    if (args.historyEnabledUpdatedAt !== undefined &&
+      (args.historyEnabled === undefined || !timestamp(args.historyEnabledUpdatedAt, now))) {
+      return { error: "invalid_request" } as const;
     }
     if (settings.length + dictionary.length > MAX_ENTRIES ||
       settings.some(({ key, value, updatedAt }) => !settingValue(key, value) || !timestamp(updatedAt, now)) ||
@@ -84,25 +87,40 @@ export const merge = internalMutation({
     }
     const existing = await ctx.db.query("dictionary").withIndex("by_user_word", (q) => q.eq("userId", userId)).collect();
     const byWord = new Map(existing.map((entry) => [entry.word, entry]));
-    if (existing.length + dictionary.filter(({ word }) => !byWord.has(word)).length > MAX_WORDS) {
+    const changes = dictionary.filter(({ word, deleted, updatedAt }) => {
+      const old = byWord.get(word);
+      if (!old) return updatedAt > now - markerRetention;
+      return updatedAt > old.updatedAt || (updatedAt === old.updatedAt && deleted && !old.deleted);
+    });
+    let activeWords = existing.filter((row) => !row.deleted).length;
+    let markers = existing.length - activeWords;
+    for (const { word, deleted } of changes) {
+      const old = byWord.get(word);
+      activeWords += Number(!deleted) - Number(old?.deleted === false);
+      markers += Number(deleted) - Number(old?.deleted === true);
+    }
+    if (activeWords > MAX_WORDS || markers > MAX_DELETION_MARKERS) {
       return { error: "invalid_request" } as const;
     }
-    await touchDevice(ctx, auth.account.device, now);
+    await touchDevice(ctx, auth.account.device, now, args.tokenHash);
     for (const { key, ...entry } of settings) {
       const row = await ctx.db.query("settings").withIndex("by_user_key", (q) => q.eq("userId", userId).eq("key", key)).unique();
       if (!row) await ctx.db.insert("settings", { userId, key, ...entry });
       else if (entry.updatedAt > row.updatedAt) await ctx.db.patch(row._id, entry);
     }
-    for (const { word, ...entry } of dictionary) {
+    for (const { word, ...entry } of changes) {
       const row = byWord.get(word);
-      if (!row) await ctx.db.insert("dictionary", { userId, word, ...entry });
-      else if (entry.updatedAt > row.updatedAt || (entry.updatedAt === row.updatedAt && entry.deleted && !row.deleted)) {
-        await ctx.db.patch(row._id, entry);
-      }
+      if (row) await ctx.db.patch(row._id, entry);
+      else await ctx.db.insert("dictionary", { userId, word, ...entry });
     }
     if (args.historyEnabled !== undefined) {
-      if (profile) await ctx.db.patch(profile._id, { historyEnabled: args.historyEnabled });
-      else await ctx.db.insert("syncState", { userId, historyEnabled: args.historyEnabled, historyDeletedAt: 0 });
+      const historyUpdatedAt = args.historyEnabledUpdatedAt ?? now;
+      const previous = profile?.historyUpdatedAt ?? profile?.historyDeletedAt ?? 0;
+      if (!profile) {
+        await ctx.db.insert("syncState", { userId, historyEnabled: args.historyEnabled, historyDeletedAt: 0, historyUpdatedAt });
+      } else if (historyUpdatedAt > previous || (historyUpdatedAt === previous && !args.historyEnabled)) {
+        await ctx.db.patch(profile._id, { historyEnabled: args.historyEnabled, historyUpdatedAt });
+      }
     }
     return snapshot(ctx, userId);
   },
@@ -121,7 +139,7 @@ export const uploadHistory = internalMutation({
       !item.clientId || !item.text.trim() || item.text.length > 24_000 || item.appName.length > 180 ||
       !Number.isSafeInteger(item.wordCount) || item.wordCount < 0)) return { error: "invalid_request" } as const;
 
-    await touchDevice(ctx, auth.account.device, now);
+    await touchDevice(ctx, auth.account.device, now, tokenHash);
     for (const item of items) {
       if (item.createdAt <= profile.historyDeletedAt) continue;
       const older = await ctx.db.query("history").withIndex("by_user_client",
@@ -139,7 +157,7 @@ export const readHistory = internalMutation({
     const auth = await authorize(ctx, tokenHash, now);
     if (!auth.account) return auth;
     const userId = auth.account.user._id;
-    await touchDevice(ctx, auth.account.device, now);
+    await touchDevice(ctx, auth.account.device, now, tokenHash);
     const profile = await syncProfile(ctx, userId);
     if (!profile?.historyEnabled) return { items: [], cursor: null };
     const result = await ctx.db.query("history").withIndex("by_user_created",
@@ -162,9 +180,9 @@ export const deleteHistory = internalMutation({
     const userId = account.user._id;
     const profile = await syncProfile(ctx, userId);
     const latest = await ctx.db.query("history").withIndex("by_user_created", (q) => q.eq("userId", userId)).order("desc").first();
-    const cutoff = Math.max(now, latest?.createdAt ?? 0, profile?.historyDeletedAt ?? 0);
-    if (profile) await ctx.db.patch(profile._id, { historyEnabled: false, historyDeletedAt: cutoff });
-    else await ctx.db.insert("syncState", { userId, historyEnabled: false, historyDeletedAt: cutoff });
+    const cutoff = Math.max(now, latest?.createdAt ?? 0, profile?.historyDeletedAt ?? 0, profile?.historyUpdatedAt ?? 0);
+    if (profile) await ctx.db.patch(profile._id, { historyEnabled: false, historyDeletedAt: cutoff, historyUpdatedAt: cutoff });
+    else await ctx.db.insert("syncState", { userId, historyEnabled: false, historyDeletedAt: cutoff, historyUpdatedAt: cutoff });
     await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
     return {};
   },
@@ -177,5 +195,16 @@ export const purgeHistory = internalMutation({
       (q) => q.eq("userId", userId).lte("createdAt", cutoff)).take(100);
     for (const row of rows) await ctx.db.delete(row._id);
     if (rows.length === 100) await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
+  },
+});
+
+export const pruneDictionaryMarkers = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const cutoff = Date.now() - markerRetention;
+    const markers = await ctx.db.query("dictionary")
+      .withIndex("by_deleted_update", (q) => q.eq("deleted", true).lte("updatedAt", cutoff)).take(250);
+    for (const marker of markers) await ctx.db.delete(marker._id);
+    if (markers.length === 250) await ctx.scheduler.runAfter(0, internal.sync.pruneDictionaryMarkers, {});
   },
 });

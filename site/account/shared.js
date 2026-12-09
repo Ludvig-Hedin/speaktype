@@ -1,4 +1,4 @@
-import { devConfig } from "./config.js";
+import { accountConfig, isLocalAccount } from "./config.js";
 
 const clerkScript = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6.50.1/dist/clerk.browser.js";
 const clerkIntegrity = "sha384-FOH7cdZIV6ebgeOsyb95clnUv/7kx8Ty2jumQt6nsaavVQsCE3IAt23czf/27Ota";
@@ -11,13 +11,10 @@ export function showMessage(element, message) {
 }
 
 export async function connectClerk() {
-  // Validate the page origin before making any auth or backend request.
-  if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(location.origin)) {
-    throw new Error("Hum account is unavailable here.");
-  }
-  const response = await fetch("/account/dev-config.json", { cache: "no-store" });
+  const file = isLocalAccount(location.origin) ? "dev-config.json" : "production-config.json";
+  const response = await fetch("/account/" + file, { cache: "no-store", redirect: "error" });
   if (!response.ok) throw new Error("Hum sign-in is unavailable.");
-  const { backendUrl, clerkPublishableKey } = devConfig(location.origin, await response.json());
+  const { backendUrl, clerkPublishableKey, polarOrigin } = accountConfig(location.origin, await response.json());
   await new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = clerkScript;
@@ -48,7 +45,7 @@ export async function connectClerk() {
     },
     elements: { rootBox: { width: "100%" }, cardBox: { marginInline: "auto", maxWidth: "100%" } },
   } });
-  return { clerk, backendUrl };
+  return { clerk, backendUrl, polarOrigin };
 }
 
 export function mountSignIn(clerk) {
