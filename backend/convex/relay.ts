@@ -42,7 +42,8 @@ async function duration(bytes: Uint8Array, extension: string) {
 }
 
 // Convex actions get 64 MB. Measured live: a 12 MB body fits on both routes with headroom,
-// while 17.5 MB ran out of memory. The Mac app compresses audio, so 12 MB is about 50 minutes.
+// while 17.5 MB ran out of memory. That is about 50 minutes of the app's compressed m4a, but only
+// about 4.5 minutes of WAV (its fallback when the encoder fails). Larger gets 413 and the Mac model takes over.
 export const maxTranscriptionBytes = 12_000_000;
 
 // Decode Base64 in slices into one buffer, so the audio never also exists as a binary string.
