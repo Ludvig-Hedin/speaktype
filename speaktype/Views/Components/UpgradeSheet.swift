@@ -105,14 +105,9 @@ struct UpgradeSheet: View {
     private var busy: Bool { account.phase == .signingIn || account.isOpeningBilling }
 
     private func benefit(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "checkmark")
-                .font(.app(size: 11, weight: .semibold))
-                .foregroundStyle(Color.textSecondary)
-            Text(text)
-                .font(Typography.bodyMedium)
-                .foregroundStyle(Color.textPrimary)
-        }
+        Text(text)
+            .font(Typography.bodyMedium)
+            .foregroundStyle(Color.textPrimary)
     }
 
     private func primary() {

@@ -183,8 +183,11 @@ final class HumSync: ObservableObject {
     let meta: UserDefaults
     var isEligible: @MainActor () -> Bool
     var historyItems: @MainActor () -> [HumHistoryUpload]
+    /// Which account the stored sync state belongs to (nil when signed out).
+    var accountID: @MainActor () -> String?
     var now: () -> Date
 
+    static let accountKey = "humSyncAccount"
     static let documentKey = "humSyncDocument"
     static let firstChoiceKey = "humSyncFirstChoiceDone"
     static let historyEnabledKey = "humSyncHistoryEnabled"
@@ -204,6 +207,9 @@ final class HumSync: ObservableObject {
         meta: UserDefaults = AppStorageIsolation.accountDefaults,
         isEligible: @escaping @MainActor () -> Bool = { HumAccount.shared.isSignedIn && HumAccount.shared.profile?.hasPro == true },
         historyItems: @escaping @MainActor () -> [HumHistoryUpload] = { HumSync.completedHistory() },
+        accountID: @escaping @MainActor () -> String? = {
+            HumAccount.shared.isSignedIn ? HumAccount.shared.profile?.email.lowercased() : nil
+        },
         now: @escaping () -> Date = { .now }
     ) {
         self.makeAPI = makeAPI
@@ -212,8 +218,32 @@ final class HumSync: ObservableObject {
         self.meta = meta
         self.isEligible = isEligible
         self.historyItems = historyItems
+        self.accountID = accountID
         self.now = now
         historyEnabled = meta.bool(forKey: Self.historyEnabledKey)
+    }
+
+    /// Sync state belongs to one account. Signing out, or into another account, forgets the
+    /// timestamps, the first-sync choice and the history opt-in, so nothing from one account
+    /// is ever uploaded to another.
+    func bindToAccount() {
+        let current = accountID()
+        let stored = meta.string(forKey: Self.accountKey)
+        if let current {
+            if let stored, stored != current { resetState() }
+            meta.set(current, forKey: Self.accountKey)
+        } else if stored != nil {
+            resetState()
+        }
+    }
+
+    private func resetState() {
+        pushTask?.cancel()
+        for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey, Self.uploadedHistoryKey] {
+            meta.removeObject(forKey: key)
+        }
+        historyEnabled = false
+        status = .off
     }
 
     var localDocument: HumSyncDocument {
@@ -249,6 +279,7 @@ final class HumSync: ObservableObject {
 
     /// Signed in, signed out or the plan changed.
     func accountChanged() {
+        bindToAccount()
         if !isEligible() {
             status = .off
             pushTask?.cancel()
@@ -289,6 +320,7 @@ final class HumSync: ObservableObject {
     // MARK: Sync
 
     func syncNow() async {
+        bindToAccount()
         guard isEligible() else { status = .off; return }
         guard status != .needsFirstChoice else { return }
         let (stamped, _) = stampedLocal()
@@ -352,6 +384,7 @@ final class HumSync: ObservableObject {
 
     /// The first-sync question: keep this Mac's settings, or use the account's.
     func chooseFirstSync(keepThisMac: Bool) async {
+        bindToAccount()
         guard isEligible() else { return }
         let api = makeAPI()
         let store = tokenStore
@@ -379,6 +412,7 @@ final class HumSync: ObservableObject {
     // MARK: History (opt-in, text only)
 
     func setHistoryEnabled(_ enabled: Bool) async {
+        bindToAccount()
         guard isEligible() else { return }
         setHistoryLocally(enabled)
         let api = makeAPI()
@@ -396,6 +430,7 @@ final class HumSync: ObservableObject {
 
     /// Deletes the account's copy and turns history sync off on every Mac.
     func deleteSyncedHistory() async {
+        bindToAccount()
         guard isEligible(), !isDeletingHistory else { return }
         isDeletingHistory = true
         defer { isDeletingHistory = false }

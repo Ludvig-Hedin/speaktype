@@ -220,7 +220,8 @@ final class HumAccountTests: XCTestCase {
         XCTAssertEqual(account.signInProblem, .failed)
         XCTAssertTrue(HumStubProtocol.requests.isEmpty, "a forged callback must not redeem anything")
         // The same forged reply arriving through the app's URL handler is ignored too.
-        XCTAssertTrue(await account.handleCallback(URL(string: "speaktype://connected?code=x&state=forged")!))
+        let handled = await account.handleCallback(URL(string: "speaktype://connected?code=x&state=forged")!)
+        XCTAssertTrue(handled)
         XCTAssertEqual(account.phase, .signedOut)
         XCTAssertNil(store.read())
     }
@@ -657,12 +658,39 @@ final class HumSyncServiceTests: XCTestCase {
         HumStubProtocol.reset()
     }
 
+    private var currentAccount: String? = "anna@example.com"
+
     private func makeSync(history: [HumHistoryUpload] = []) -> HumSync {
         let session = HumStubProtocol.session
         return HumSync(
             makeAPI: { HumAPI(session: session, baseURL: devBase) }, tokenStore: store,
-            settings: settings, meta: meta, isEligible: { true }, historyItems: { history },
+            settings: settings, meta: meta, isEligible: { [unowned self] in currentAccount != nil },
+            historyItems: { history }, accountID: { [unowned self] in currentAccount },
             now: { Date(timeIntervalSince1970: 5_000) })
+    }
+
+    /// Security review: history opt-in and sync state must never carry over to another account.
+    func testSignOutOrOtherAccountForgetsSyncState() {
+        let sync = makeSync()
+        sync.bindToAccount()
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        meta.set(["1"], forKey: HumSync.uploadedHistoryKey)
+        sync.bindToAccount()
+        XCTAssertTrue(meta.bool(forKey: HumSync.firstChoiceKey), "same account keeps its state")
+
+        currentAccount = "bo@example.com"
+        sync.accountChanged()
+        XCTAssertFalse(meta.bool(forKey: HumSync.firstChoiceKey))
+        XCTAssertFalse(meta.bool(forKey: HumSync.historyEnabledKey))
+        XCTAssertNil(meta.stringArray(forKey: HumSync.uploadedHistoryKey))
+        XCTAssertFalse(sync.historyEnabled)
+
+        meta.set(true, forKey: HumSync.historyEnabledKey)
+        currentAccount = nil
+        sync.accountChanged()
+        XCTAssertFalse(meta.bool(forKey: HumSync.historyEnabledKey), "signing out forgets it too")
+        XCTAssertNil(meta.string(forKey: HumSync.accountKey))
     }
 
     private func remoteJSON(hotkey: String, at ms: Double, words: [String: Bool] = [:], history: Bool? = nil) -> Data {

@@ -169,8 +169,10 @@ struct AccountSection: View {
             RowDivider()
             usageRow(title: "Hum Cloud this period", fraction: fraction(profile.usage), detail: proUsageText(profile))
         }
-        RowDivider()
-        actionsRow(profile)
+        if showsActionsRow(profile) {
+            RowDivider()
+            actionsRow(profile)
+        }
         if profile.hasPro {
             RowDivider()
             HumSyncRows(sync: sync)
@@ -202,8 +204,17 @@ struct AccountSection: View {
             case .trial: HumBadge(text: "Trial")
             case .free: EmptyView()
             }
+            // Trial over or Pro ended: the problem row holds Get Pro, so Sign out sits here.
+            if !showsActionsRow(profile) {
+                Button("Sign out") { Task { await account.signOut() } }
+                    .buttonStyle(.stGhost)
+            }
         }
         .padding(.vertical, 12)
+    }
+
+    private func showsActionsRow(_ profile: HumAccountProfile) -> Bool {
+        profile.plan == .pro || profile.plan == .grace || visibleNotice(profile) == nil
     }
 
     private func identityDetail(_ profile: HumAccountProfile) -> String {
@@ -261,15 +272,16 @@ struct AccountSection: View {
                 Button("Manage") { Task { await account.openPortal() } }
                     .buttonStyle(.stSecondary)
                     .disabled(account.isOpeningBilling)
-            } else if visibleNotice(profile) == nil {
+                Button("Sign out") { Task { await account.signOut() } }
+                    .buttonStyle(.stGhost)
+            } else {
+                // Trial and free: Get Pro and Sign out side by side (frame 2).
                 Button("Get Pro") { showUpgrade = true }
                     .buttonStyle(.stAction)
-                Spacer(minLength: 0)
-            } else {
+                Button("Sign out") { Task { await account.signOut() } }
+                    .buttonStyle(.stGhost)
                 Spacer(minLength: 0)
             }
-            Button("Sign out") { Task { await account.signOut() } }
-                .buttonStyle(.stGhost)
         }
         .padding(.vertical, 10)
     }
