@@ -28,6 +28,18 @@ keeps everything Wispr does not have.
 - 2026-12-10: One cloud bot hour uses two of Pro's 15 hours (up to 7.5 bot hours a month).
 - 2026-12-10: Cloud recordings are kept 90 days; transcripts and summaries until the user deletes them.
 
+## Progress
+
+- 2026-12-10, **v1.0.51 released** (GitHub, this Mac, Mac mini): slice 1a. Meetings
+  page (Upcoming from macOS Calendar, Past, Folders, search), meeting page (Summary,
+  Transcript, My notes, rename, move, export, delete), Ollama summaries, Dashboard
+  "Next meeting", Calendar row in Permissions. Reviewed by fresh Opus 5.5 code and
+  visual reviewers; 133 unit tests; real prefs byte-identical before/after tests.
+  Not checked by hand (needs the visible app): the calendar prompt, a real Join and
+  record, notes saving on quit, a long Ollama summary.
+- Next: slice 1b. Call detection with "Ask me / Record / Do nothing", reminder before
+  meetings, menu bar countdown, dictation during a meeting, Settings › Meetings.
+
 ## 1. Summary
 
 | | |
