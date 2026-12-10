@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Account · Hum</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/account/account.css">
+  <script type="module" src="/account/account.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><img src="/app-icon.webp" width="25" height="25" alt="">Hum</a></header>
+  <main>
+    <h1>Your Hum account</h1>
+    <p id="email" class="lead email" hidden></p>
+    <p id="status" role="status">Loading your account…</p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <noscript><p>Turn on JavaScript to sign in.</p></noscript>
+    <div id="sign-in"></div>
+    <div id="account" hidden>
+      <section class="panel" aria-labelledby="plan-heading">
+        <h2 id="plan-heading">Hum Cloud</h2>
+        <dl>
+          <div><dt>Plan</dt><dd id="plan"></dd></div>
+          <div id="usage-row" hidden><dt>Usage</dt><dd id="usage"></dd></div>
+          <div id="reset-row" hidden><dt id="reset-label">Resets</dt><dd id="resets"></dd></div>
+        </dl>
+        <p id="notice" class="notice" hidden></p>
+        <div class="actions" id="manage-actions" hidden>
+          <button type="button" class="button primary" id="manage">Manage subscription</button>
+        </div>
+      </section>
+      <section class="panel" id="devices-panel" aria-labelledby="devices-heading">
+        <h2 id="devices-heading">Connected Macs</h2>
+        <p id="no-devices" hidden>No Macs connected.</p>
+        <ul id="devices"></ul>
+      </section>
+      <div class="actions">
+        <button type="button" class="button" id="sign-out">Sign out</button>
+        <button type="button" class="button danger" id="delete-account">Delete account</button>
+      </div>
+    </div>
+    <dialog class="panel" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+      <h2 id="delete-title">Delete your Hum account?</h2>
+      <p id="delete-description">This signs out all your Macs and deletes your cloud usage and synced data. Your subscription ends immediately. There is no refund for the current period.</p>
+      <div class="actions">
+        <form method="dialog"><button class="button" id="keep-account" autofocus>Keep account</button></form>
+        <button type="button" class="button danger" id="confirm-delete">Delete account</button>
+      </div>
+      <p class="error" id="delete-error" role="alert" hidden></p>
+    </dialog>
+  </main>
+</body>
+</html>
