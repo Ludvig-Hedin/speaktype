@@ -27,8 +27,8 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         var allowsBackgroundRetry: Bool {
             switch self {
             case .network(_, let transient): return transient
-            case .httpStatus(let code): return (500...599).contains(code)
-            case .rateLimited: return true
+            case .httpStatus(let code): return code == 408 || (500...599).contains(code)
+            case .rateLimited, .emptyResponse: return true
             default: return false
             }
         }
@@ -54,7 +54,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
 
     /// Waits before each retry of a transient failure (timeout, 429, 5xx). Two retries max;
     /// 400/401/403 and other client errors fail immediately.
-    private static let retryDelays: [Duration] = [.milliseconds(500), .milliseconds(1500)]
+    nonisolated private static let retryDelays: [Duration] = [.milliseconds(500), .milliseconds(1500)]
 
     func transcribeDetailed(audioFile: URL, language: String) async throws -> TranscriptionOutcome {
         let account = provider.keychainAccount
@@ -82,7 +82,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         if let compressed {
             do {
                 text = try await upload(compressed, key: key, language: language)
-            } catch ClientError.httpStatus(let code) where (400...499).contains(code) {
+            } catch ClientError.httpStatus(let code) where [400, 415, 422].contains(code) {
                 print("Compressed upload rejected (\(code)); retrying with WAV")
                 text = try await upload(audioFile, key: key, language: language)
             }
@@ -129,32 +129,39 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             dictionary: UserDefaults.standard.string(forKey: DictationHints.dictionaryKey) ?? ""
         )
 
+        return try await Self.retryingUpload {
+            if let requiredRetryRoute, requiredRetryRoute != DictationRetryRoute.current {
+                throw ClientError.settingsChanged
+            }
+            return try await send(request)
+        }
+    }
+
+    /// Missing/malformed response data can be a transient gateway failure.
+    /// A valid blank transcript (silence) is different and must not loop.
+    static func retryingUpload(
+        delays: [Duration] = retryDelays, send: () async throws -> Data
+    ) async throws -> String {
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             do {
+                let data = try await send()
                 try Task.checkCancellation()
-                if let requiredRetryRoute, requiredRetryRoute != DictationRetryRoute.current {
-                    throw ClientError.settingsChanged
-                }
-                let data = try await send(request)
-                guard let text = Self.parseText(from: data) else {
-                    throw ClientError.emptyResponse
-                }
+                guard let text = parseText(from: data) else { throw ClientError.emptyResponse }
                 return text
-            } catch let error as RetryableError {
-                guard attempt < Self.retryDelays.count else { throw error.finalError }
-                try await Task.sleep(for: Self.retryDelays[attempt])
+            } catch let error as ClientError {
+                guard error.allowsBackgroundRetry, attempt < delays.count else { throw error }
+                if case .network(_, transient: true) = error, !NetworkReachability.shared.isOnline {
+                    throw error
+                }
+                try await Task.sleep(for: delays[attempt])
                 attempt += 1
             }
         }
     }
 
-    /// A transient failure worth retrying, with the error to surface if retries run out.
-    private struct RetryableError: Error {
-        let finalError: ClientError
-    }
-
-    /// One HTTP attempt. Throws `RetryableError` for timeouts, 429 and 5xx.
+    /// One HTTP attempt. Returns scrubbed, classified failures for the retry loop.
     private func send(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
@@ -171,9 +178,6 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             ]
             let clientError = ClientError.network(
                 error.localizedDescription, transient: code.map(transientCodes.contains) ?? false)
-            if code == .timedOut || code == .networkConnectionLost {
-                throw RetryableError(finalError: clientError)
-            }
             throw clientError
         }
 
@@ -181,8 +185,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         switch http.statusCode {
         case 200...299: return data
         case 401, 403: throw ClientError.unauthorized
-        case 429: throw RetryableError(finalError: .rateLimited)
-        case 500...599: throw RetryableError(finalError: .httpStatus(http.statusCode))
+        case 429: throw ClientError.rateLimited
         default: throw ClientError.httpStatus(http.statusCode)
         }
     }

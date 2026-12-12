@@ -404,8 +404,11 @@ struct MiniRecorderView: View {
                         .multilineTextAlignment(.leading)
                     if let copyText {
                         Button("Copy") {
-                            ClipboardService.shared.copy(text: copyText)
-                            showMessage("Copied. Press ⌘V to paste.", seconds: 3)
+                            if ClipboardService.shared.copy(text: copyText) {
+                                showMessage("Copied. Press ⌘V to paste.", seconds: 3)
+                            } else {
+                                showMessage("Couldn’t copy. Try again.", seconds: 8, copyText: copyText)
+                            }
                         }
                         .buttonStyle(.stPlain)
                         .font(.app(size: 12, weight: .semibold))
@@ -935,11 +938,13 @@ struct MiniRecorderView: View {
         isShowingMessage = true
         awaitingPasteResult = true
         showsPasted = false
-        // Fallback if no paste result ever arrives: close quietly.
+        // No callback must not look like a successful paste.
         dismissTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            dismissAfterFade()
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, awaitingPasteResult else { return }
+            onCancelPaste?()
+            showMessage(savedTranscript == nil ? "Couldn’t confirm send." : "Couldn’t confirm paste.",
+                        seconds: 8, copyText: savedTranscript)
         }
     }
 

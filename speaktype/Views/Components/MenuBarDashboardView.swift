@@ -264,7 +264,7 @@ struct MenuBarDashboardView: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(recentItems) { item in
-                        MenuBarTranscriptRow(item: item)
+                        MenuBarTranscriptRow(item: item, processing: historyService.retryingItemIDs.contains(item.id))
                     }
                 }
             }
@@ -477,6 +477,8 @@ private struct MenuBarStatCard: View {
 
 private struct MenuBarTranscriptRow: View {
     let item: HistoryItem
+    let processing: Bool
+    @State private var copyFailed = false
 
     private var wordCount: Int {
         item.transcript.components(separatedBy: .whitespacesAndNewlines)
@@ -493,9 +495,9 @@ private struct MenuBarTranscriptRow: View {
                     .frame(width: 24, height: 24)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(item.isFailed ? "Transcription failed" : (item.transcript.isEmpty ? "Empty transcription" : item.transcript))
+                    Text(copyFailed ? "Couldn’t copy. Try again." : item.recentText(processing: processing))
                         .font(Typography.bodySmall)
-                        .foregroundStyle(item.isFailed ? Color.textSecondary : Color.textPrimary)
+                        .foregroundStyle(item.canCopy ? Color.textPrimary : Color.textSecondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -504,11 +506,13 @@ private struct MenuBarTranscriptRow: View {
                         Label(relativeDateText(item.date), systemImage: "clock")
                             .labelStyle(.titleAndIcon)
 
-                        Text("\(wordCount) words")
+                        if item.canCopy { Text("\(wordCount) words") }
 
                         Spacer(minLength: 0)
 
-                        Image(systemName: "doc.on.doc")
+                        if item.canCopy {
+                            Image(systemName: "doc.on.doc")
+                        }
                     }
                     .font(Typography.captionSmall)
                     .foregroundStyle(Color.textSecondary)
@@ -524,12 +528,11 @@ private struct MenuBarTranscriptRow: View {
             }
         }
         .buttonStyle(.stPlain)
+        .disabled(!item.canCopy)
     }
 
     private func copyTranscript() {
-        guard !item.isFailed else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.transcript, forType: .string)
+        copyFailed = !ClipboardService.shared.copy(text: item.transcript)
     }
 
     private func relativeDateText(_ date: Date) -> String {

@@ -23,6 +23,33 @@
             TranscriptionModeUserDefaults.registerDefaults()
             UserDefaults.standard.register(defaults: ["showDockIcon": true])
             let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "uiSnapshotRecovery") {
+                let history = HistoryService.shared
+                let deadline = Date().addingTimeInterval(10)
+                while !history.hasLoaded, Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                }
+                var item = HistoryItem(id: UUID(), date: .now, transcript: "", duration: 172.53,
+                    audioFileURL: out.appendingPathComponent("sample.wav"),
+                    failureReason: "Recording saved — retry to transcribe", recordingLanguage: "sv")
+                item.prepareForDisplay(audioExists: true)
+                var failed = HistoryItem(id: UUID(), date: .now, transcript: "", duration: 32,
+                    audioFileURL: item.audioFileURL, failureReason: "Invalid or expired API key.", recordingLanguage: "sv")
+                failed.prepareForDisplay(audioExists: true)
+                for dark in [false, true] {
+                    let suffix = dark ? "dark" : "light"
+                    history.showPreviewItems([item, failed], processing: [item.id])
+                    var ready = item
+                    ready.failureReason = nil
+                    ready.transcript = "Vi ses på torsdag klockan tio. Jag tar med ritningarna."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                        history.showPreviewItems([ready, failed])
+                    }
+                    snapshot(RecoveryRows(), name: "working-\(suffix)", size: .init(width: 580, height: 165),
+                        dark: dark, out: out, secondName: "ready-\(suffix)")
+                }
+                return true
+            }
             // Built at runtime so they never look like real keys to secret scanners.
             let filler = String(repeating: "x", count: 40)
             let fakeKeys: [AIProvider: String] = [
@@ -245,7 +272,19 @@
                 name: name, size: CGSize(width: 1200, height: item == .aiModels ? 3000 : 1500), dark: dark, out: out)
         }
 
-        private static func snapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL) {
+        private struct RecoveryRows: View {
+            @ObservedObject var history = HistoryService.shared
+            var body: some View {
+                VStack(spacing: 0) {
+                    ForEach(Array(history.items.enumerated()), id: \.element.id) { index, item in
+                        RecentTranscriptionRow(item: item, processing: history.retryingItemIDs.contains(item.id))
+                        if index == 0 { RowDivider().padding(.horizontal, 16) }
+                    }
+                }.themedCard(padding: 0).padding(10)
+            }
+        }
+
+        private static func snapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL, secondName: String? = nil) {
             let root = view
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
                 .background(Color.bgContent)
@@ -271,6 +310,12 @@
             host.cacheDisplay(in: host.bounds, to: rep)
             if let data = rep.representation(using: .png, properties: [:]) {
                 try? data.write(to: out.appendingPathComponent("\(name).png"))
+            }
+            if let secondName {
+                RunLoop.main.run(until: Date().addingTimeInterval(1))
+                host.layoutSubtreeIfNeeded()
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("\(secondName).png"))
             }
             window.orderOut(nil)
             window.contentView = nil

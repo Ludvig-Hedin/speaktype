@@ -74,9 +74,20 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
     }
-    
-    static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
-        lhs.id == rhs.id
+
+    // Keep synthesized value equality. SwiftUI uses id for row identity but needs to
+    // distinguish the initial audio checkpoint from later text for that same id.
+    var canCopy: Bool { !transcript.isEmpty }
+
+    func recentText(processing: Bool) -> String {
+        if canCopy { return transcript }
+        if processing { return "Transcribing…" }
+        if queuedRetry != nil { return "Waiting to retry" }
+        return failureReason ?? "Empty transcription"
+    }
+
+    func canRetry(processing: Bool) -> Bool {
+        isFailed && !processing && (hasAudio || isMeeting == true)
     }
 }
 

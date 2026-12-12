@@ -11,6 +11,7 @@ class MiniRecorderWindowController: NSObject {
     private var startCandidateApp: NSRunningApplication?
     private var lastActiveApp: NSRunningApplication?
     private(set) var capturesEscape = false
+    private var latestCommitID: UUID?
     private var pasteTask: Task<Void, Never>?
     private var pendingPasteTarget: NSRunningApplication?
 
@@ -141,6 +142,7 @@ class MiniRecorderWindowController: NSObject {
                 guard let self else { return }
                 // The previous paste finishes on its own (about a second). Cancelling it here
                 // dropped text or restored the old clipboard before a slow app read the paste.
+                self.latestCommitID = nil
                 self.pendingPasteTarget = nil
                 self.lastActiveApp = self.startCandidateApp
             },
@@ -218,6 +220,7 @@ class MiniRecorderWindowController: NSObject {
         let pasteStarted = ContinuousClock.now
         let pasteTarget = pendingPasteTarget ?? lastActiveApp
         pendingPasteTarget = nil
+        latestCommitID = id
         pasteTask = Task { @MainActor in
             let result = await ClipboardService.shared.pasteText(
                 text,
@@ -225,42 +228,34 @@ class MiniRecorderWindowController: NSObject {
                 pressReturn: pressReturn,
                 // The pill stays up to show the checkmark. It is a non-activating panel, but
                 // make sure it can't hold key focus while ⌘V is sent to the target app.
-                beforePaste: { [weak self] in self?.panel?.resignKey() },
-                afterPaste: {
-                    MiniRecorderView.logStage("paste", id: id, startedAt: pasteStarted)
-                    MiniRecorderView.logStage("release_to_paste", id: id, startedAt: releasedAt)
-                    NotificationCenter.default.post(name: .recordingPasteSucceeded, object: nil)
-                }
+                beforePaste: { [weak self] in self?.panel?.resignKey() }
             )
-
-            if result == .returnNotSent && !Task.isCancelled {
-                NotificationCenter.default.post(
-                    name: .recordingShowMessageRequested,
-                    object: nil,
-                    userInfo: ["message": PermissionService.shared.isAccessibilityGranted
-                        ? "Not sent. Press Return to send."
-                        : "Turn on Accessibility so Hum can press Return."]
-                )
+            guard !Task.isCancelled, self.latestCommitID == id else { return }
+            let message: String
+            switch result {
+            case .pasted:
+                MiniRecorderView.logStage("paste", id: id, startedAt: pasteStarted)
+                MiniRecorderView.logStage("release_to_paste", id: id, startedAt: releasedAt)
+                NotificationCenter.default.post(name: .recordingPasteSucceeded, object: nil)
+                return
+            case .cancelled:
+                return
+            case .returnNotSent:
+                message = PermissionService.shared.isAccessibilityGranted
+                    ? "Not sent. Press Return to send."
+                    : "Turn on Accessibility so Hum can press Return."
+            case .notDelivered:
+                message = "Copied. Press ⌘V to paste."
+            case .copiedOnly:
+                message = Self.accessibilityPasteMessage
+            case .unconfirmed:
+                message = pressReturn ? "Paste unconfirmed. Not sent." : "Couldn’t confirm paste."
+            case .copyFailed:
+                message = "Paste failed. Copy from History."
             }
-            if result == .notDelivered && !Task.isCancelled {
-                MiniRecorderView.logStage("not_delivered", id: id, startedAt: pasteStarted)
-                NotificationCenter.default.post(
-                    name: .recordingShowMessageRequested,
-                    object: nil,
-                    userInfo: ["message": "Copied. Press ⌘V to paste."]
-                )
-            }
-            if result == .copiedOnly && !Task.isCancelled {
-                MiniRecorderView.logStage("clipboard_only", id: id, startedAt: pasteStarted)
-                MiniRecorderView.logStage("release_to_clipboard", id: id, startedAt: releasedAt)
-                // No Accessibility: say so in the panel instead of failing silently. The text
-                // stays on the clipboard for a manual ⌘V.
-                NotificationCenter.default.post(
-                    name: .recordingShowMessageRequested,
-                    object: nil,
-                    userInfo: ["message": Self.accessibilityPasteMessage]
-                )
-            }
+            MiniRecorderView.logStage("paste_\(result)", id: id, startedAt: pasteStarted)
+            NotificationCenter.default.post(
+                name: .recordingShowMessageRequested, object: nil, userInfo: ["message": message])
         }
     }
 

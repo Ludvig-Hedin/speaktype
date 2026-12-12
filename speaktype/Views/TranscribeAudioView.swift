@@ -238,9 +238,6 @@ struct TranscribeAudioView: View {
                     await MainActor.run { transcribingStatusText = "Polishing..." }
                 }
                 let rawTranscript = outcome.text
-                guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw RemoteTranscriptionClient.ClientError.emptyResponse
-                }
                 if let recordingID {
                     let raw = HistoryService.cleanedTranscript(rawTranscript)
                     guard !raw.isEmpty else {
@@ -257,6 +254,9 @@ struct TranscribeAudioView: View {
                     }
                     if !saved { actionError = "Could not save the transcript" }
                     return
+                }
+                guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw RemoteTranscriptionClient.ClientError.emptyResponse
                 }
                 transcribedText = polishNewTranscripts
                     ? await TranscriptionFinalizer.polishTranscriptOnDemand(rawTranscript)
