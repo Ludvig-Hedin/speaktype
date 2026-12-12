@@ -24,11 +24,20 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         case emptyResponse
         case network(String, transient: Bool)
 
+        // A bad gateway response can clear immediately, but a consistently
+        // unsupported response must not enqueue repeated background uploads.
+        var allowsImmediateRetry: Bool {
+            switch self {
+            case .emptyResponse, .httpStatus(408): return true
+            default: return allowsBackgroundRetry
+            }
+        }
+
         var allowsBackgroundRetry: Bool {
             switch self {
             case .network(_, let transient): return transient
-            case .httpStatus(let code): return code == 408 || (500...599).contains(code)
-            case .rateLimited, .emptyResponse: return true
+            case .httpStatus(let code): return (500...599).contains(code)
+            case .rateLimited: return true
             default: return false
             }
         }
@@ -129,8 +138,12 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
             dictionary: UserDefaults.standard.string(forKey: DictationHints.dictionaryKey) ?? ""
         )
 
-        return try await Self.retryingUpload {
-            if let requiredRetryRoute, requiredRetryRoute != DictationRetryRoute.current {
+        // History already backs off between queued attempts. Do not multiply
+        // that budget by starting an inline retry loop on each wake-up.
+        let delays = requiredRetryRoute == nil ? Self.retryDelays : []
+        return try await Self.retryingUpload(delays: delays) {
+            guard let route = DictationRetryRoute.current, route.provider == provider.rawValue,
+                  route.model == model.id, requiredRetryRoute == nil || requiredRetryRoute == route else {
                 throw ClientError.settingsChanged
             }
             return try await send(request)
@@ -151,7 +164,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
                 guard let text = parseText(from: data) else { throw ClientError.emptyResponse }
                 return text
             } catch let error as ClientError {
-                guard error.allowsBackgroundRetry, attempt < delays.count else { throw error }
+                guard error.allowsImmediateRetry, attempt < delays.count else { throw error }
                 if case .network(_, transient: true) = error, !NetworkReachability.shared.isOnline {
                     throw error
                 }

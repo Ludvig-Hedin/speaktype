@@ -17,8 +17,10 @@ final class DictationDeliveryTests: XCTestCase {
 
     func testTimeoutAndBrokenResponseAreRetryable() {
         typealias Failure = RemoteTranscriptionClient.ClientError
-        XCTAssertTrue(Failure.httpStatus(408).allowsBackgroundRetry)
-        XCTAssertTrue(Failure.emptyResponse.allowsBackgroundRetry)
+        XCTAssertTrue(Failure.httpStatus(408).allowsImmediateRetry)
+        XCTAssertFalse(Failure.httpStatus(408).allowsBackgroundRetry)
+        XCTAssertTrue(Failure.emptyResponse.allowsImmediateRetry)
+        XCTAssertFalse(Failure.emptyResponse.allowsBackgroundRetry)
         XCTAssertFalse(Failure.httpStatus(413).allowsBackgroundRetry)
         XCTAssertFalse(Failure.settingsChanged.allowsBackgroundRetry)
     }
@@ -61,6 +63,22 @@ extension DictationDeliveryTests {
         }
         XCTAssertEqual(silence, "")
         XCTAssertEqual(calls, 4)
+    }
+
+    func testMalformedResponsesStopAndQueuedAttemptsRunOnce() async {
+        for delays: [Duration] in [[.zero, .zero], []] {
+            var calls = 0
+            do {
+                _ = try await RemoteTranscriptionClient.retryingUpload(delays: delays) {
+                    calls += 1
+                    return Data("invalid".utf8)
+                }
+                XCTFail("Expected failure")
+            } catch let error as RemoteTranscriptionClient.ClientError {
+                XCTAssertFalse(error.allowsBackgroundRetry)
+                XCTAssertEqual(calls, delays.count + 1)
+            } catch { XCTFail("Unexpected error") }
+        }
     }
 
     func testRateLimitStopsAndPermanentErrorsDoNotRetry() async {

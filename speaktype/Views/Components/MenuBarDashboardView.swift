@@ -529,6 +529,11 @@ private struct MenuBarTranscriptRow: View {
         }
         .buttonStyle(.stPlain)
         .disabled(!item.canCopy)
+        .task(id: copyFailed) {
+            guard copyFailed else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copyFailed = false }
+        }
     }
 
     private func copyTranscript() {

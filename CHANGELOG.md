@@ -7,6 +7,10 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.53] - 2026-12-12
+- A malformed response or HTTP 408 now stops after two quick retries. Background retries for network outages no longer start their own retry loops.
+- Hum checks the selected provider and model before each upload attempt. A failed copy in the menu bar returns to the saved preview.
+
 ## [1.0.52] - 2026-12-12
 - Dictations now update in place as soon as the text is saved. Copy stays available while Hum polishes the text.
 - The Dashboard shows when transcription is still running, when Hum will retry and why a recording failed. Retry directly from the recording.
