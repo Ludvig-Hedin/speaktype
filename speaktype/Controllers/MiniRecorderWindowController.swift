@@ -214,6 +214,14 @@ class MiniRecorderWindowController: NSObject {
         })
     }
 
+    // Chat editors can accept ⌘V without exposing a readable value. Only
+    // acknowledge the saved transcript. Never retry the paste or assume Return.
+    static let savedTranscriptMessage = "Transcript saved in History"
+
+    static func unconfirmedPasteMessage(pressReturn: Bool) -> String {
+        pressReturn ? "Not sent. Check the text before sending." : savedTranscriptMessage
+    }
+
     private func handleCommit(
         text: String, id: UUID, releasedAt: ContinuousClock.Instant, pressReturn: Bool
     ) {
@@ -249,7 +257,7 @@ class MiniRecorderWindowController: NSObject {
             case .copiedOnly:
                 message = Self.accessibilityPasteMessage
             case .unconfirmed:
-                message = pressReturn ? "Paste unconfirmed. Not sent." : "Couldn’t confirm paste."
+                message = Self.unconfirmedPasteMessage(pressReturn: pressReturn)
             case .copyFailed:
                 message = "Paste failed. Copy from History."
             }

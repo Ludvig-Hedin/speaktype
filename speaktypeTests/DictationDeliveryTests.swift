@@ -118,6 +118,29 @@ extension DictationDeliveryTests {
     }
 
     @MainActor
+    func testUnreadableChatCanAcceptPasteWithoutAnErrorOrAutomaticReturn() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let text = "Hallå hallå, test test."
+        let field = NSTextView(frame: .init(x: 0, y: 0, width: 400, height: 100))
+        XCTAssertTrue(ClipboardService(pasteboard: board).copy(text: text))
+        XCTAssertTrue(field.readSelection(from: board, type: .string))
+        XCTAssertEqual(field.string, text)
+        // The text is visible, but the chat editor exposes no value via Accessibility.
+        for before: String? in [nil, ""] {
+            let result = await ClipboardService.checkDelivery(
+                text: text, before: before, pressReturn: false, timeout: .zero,
+                read: { nil }, sendReturn: { XCTFail("Unexpected Return"); return false })
+            XCTAssertEqual(result, .unconfirmed)
+        }
+        let message = MiniRecorderWindowController.unconfirmedPasteMessage(pressReturn: false)
+        XCTAssertEqual(message, "Transcript saved in History")
+        XCTAssertFalse(MiniRecorderView.isErrorMessage(message))
+        XCTAssertTrue(MiniRecorderView.isErrorMessage("Paste failed. Copy from History."))
+        XCTAssertTrue(MiniRecorderWindowController.unconfirmedPasteMessage(pressReturn: true).contains("Not sent"))
+    }
+
+    @MainActor
     func testUnknownUnchangedOrUnrelatedEditsCannotSendOrShowSuccess() async {
         for after in [nil, "Utkast", "Utkast med annan text", "Utkast bara slutet"] {
             let result = await ClipboardService.checkDelivery(

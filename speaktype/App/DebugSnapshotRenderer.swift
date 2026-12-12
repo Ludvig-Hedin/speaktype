@@ -23,6 +23,14 @@
             TranscriptionModeUserDefaults.registerDefaults()
             UserDefaults.standard.register(defaults: ["showDockIcon": true])
             let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "uiSnapshotPaste") {
+                for dark in [false, true] {
+                    snapshot(MiniRecorderView.pastePreview().background(Color(white: dark ? 0.1 : 0.96)),
+                             name: dark ? "paste-dark" : "paste-light", size: MiniRecorderView.canvasSize,
+                             dark: dark, out: out)
+                }
+                return true
+            }
             if defaults.bool(forKey: "uiSnapshotRecovery") {
                 let history = HistoryService.shared
                 let deadline = Date().addingTimeInterval(10)
