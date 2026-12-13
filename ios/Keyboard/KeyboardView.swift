@@ -225,7 +225,7 @@ struct KeyboardView: View {
                 .disabled(typing.search != nil)
                 .opacity(typing.search == nil ? 1 : 0.4)
                 .frame(width: unit * (model.showsGlobe ? 1.08 : 1.22))
-            CharacterKey(label: "", accessibility: "Space") { typing.space() }
+            SpaceKey(typing: typing)
             CharacterTouchKey(key: ".", label: ".", typing: typing, isLetter: false)
                 .accessibilityLabel("Full stop")
                 .frame(width: unit)
@@ -402,21 +402,6 @@ struct KeyFace<Label: View>: View {
 private struct KeyPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         KeyFace(pressed: configuration.isPressed) { configuration.label }
-    }
-}
-
-private struct CharacterKey: View {
-    let label: String
-    let accessibility: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            // Apple's key letters: a touch smaller than 23 pt, sitting a point above centre.
-            Text(label).font(.system(size: 22.5)).offset(y: -1)
-        }
-        .buttonStyle(KeyPress())
-        .accessibilityLabel(accessibility)
     }
 }
 

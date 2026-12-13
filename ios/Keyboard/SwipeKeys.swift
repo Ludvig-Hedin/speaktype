@@ -39,13 +39,14 @@ private struct KeyTouch: UIViewRepresentable {
     }
 }
 
-final class KeyTouchView: UIView {
+final class KeyTouchView: UIView, PendingKey {
     var key = ""
     var label = ""
     weak var typing: Typing?
     var isLetter = false
     private weak var surface: UIView?
     private var start = CGPoint.zero
+    private var lastPoint = CGPoint.zero
     private var startTime: TimeInterval = 0
     private var trace: LetterTrace?
     private var offset = CGPoint.zero
@@ -54,11 +55,15 @@ final class KeyTouchView: UIView {
     private var hold: Task<Void, Never>?
     private var preview: KeyPreview?
     private var trail: CAShapeLayer?
+    private lazy var selection = UISelectionFeedbackGenerator(view: self)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first, let typing, let surface = typing.surface else { return }
+        typing.flushPendingKey()
+        typing.pendingKey = self
         self.surface = surface
         start = touch.location(in: surface)
+        lastPoint = start
         startTime = touch.timestamp
         typing.click()
         let frame = convert(bounds, to: surface)
@@ -68,20 +73,23 @@ final class KeyTouchView: UIView {
             trace = LetterTrace(start: key, keys: key)
             append(start)
         }
-        let preview = KeyPreview()
+        let preview = typing.keyPreview
         self.preview = preview
         surface.addSubview(preview)
-        preview.show(label: label, key: frame)
-        let choices = KeyAlternatives.choices(for: key, uppercase: label != key)
-        guard choices.count > 1 else { return }
+        let glyph = isLetter ? (typing.isUpper ? key.uppercased() : key) : label
+        preview.show(label: glyph, key: frame)
+        guard KeyAlternatives.supportsHold(key) else { return }
+        let uppercase = isLetter && typing.isUpper
         hold = Task { [weak self, weak surface] in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard let self, trail == nil, let surface else { return }
+            guard let self, self.typing?.pendingKey === self, trail == nil, let surface else { return }
+            let choices = KeyAlternatives.choices(for: key, uppercase: uppercase)
             let options = KeyAlternatives.Row(choices: choices, center: frame.midX,
                                                available: surface.bounds.width, pitch: frame.width)
             row = options
             selected = options.base
             preview.show(options: options, key: frame)
+            selection.selectionChanged()
         }
     }
 
@@ -90,12 +98,14 @@ final class KeyTouchView: UIView {
     }
 
     private func move(to point: CGPoint) {
-        guard let surface else { return }
+        guard let surface, typing?.pendingKey === self else { clear(); return }
+        lastPoint = point
         if let row {
             let index = row.selection(at: point.x, from: start.x)
             if selected != index {
                 selected = index
                 preview?.select(index)
+                selection.selectionChanged()
             }
             return
         }
@@ -132,19 +142,24 @@ final class KeyTouchView: UIView {
         guard let touch = touches.first, let surface else { clear(); return }
         let point = touch.location(in: surface)
         move(to: point)
+        commit(delay: max(0, 0.085 - (touch.timestamp - startTime)))
+    }
+
+    func commitBeforeNextKey() { commit(delay: 0) }
+
+    private func commit(delay: TimeInterval) {
+        guard let surface, typing?.pendingKey === self,
+              surface.bounds.insetBy(dx: -16, dy: -20).contains(lastPoint) else { clear(); return }
+        let tap = convert(bounds, to: surface).insetBy(dx: -18, dy: -22).contains(lastPoint)
+        guard tap || row != nil || trail != nil else { clear(); return }
         let option = row?.labels[selected]
         let path = trail == nil ? nil : trace
-        let tap = bounds.insetBy(dx: -18, dy: -22).contains(touch.location(in: self))
-        let unit = bounds.width
-        let inside = surface.bounds.insetBy(dx: -16, dy: -20).contains(point)
-        let delay = max(0, 0.085 - (touch.timestamp - startTime))
-        clear(after: tap && option == nil && path == nil ? delay : 0)
-        guard inside else { return }
+        clear(after: option == nil && path == nil ? delay : 0)
         if let option {
             typing?.type(option, playSound: false, literal: true)
         } else if let path {
-            typing?.finishTrace(path, unit: unit)
-        } else if tap {
+            typing?.finishTrace(path, unit: bounds.width)
+        } else {
             typing?.type(key, playSound: false)
         }
     }
@@ -156,6 +171,7 @@ final class KeyTouchView: UIView {
     }
 
     private func clear(after delay: TimeInterval = 0) {
+        if typing?.pendingKey === self { typing?.pendingKey = nil }
         surface = nil
         hold?.cancel()
         hold = nil
@@ -163,11 +179,7 @@ final class KeyTouchView: UIView {
         trace = nil
         trail?.removeFromSuperlayer()
         trail = nil
-        if let preview, delay > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { preview.removeFromSuperview() }
-        } else {
-            preview?.removeFromSuperview()
-        }
+        preview?.dismiss(after: delay)
         preview = nil
     }
 }

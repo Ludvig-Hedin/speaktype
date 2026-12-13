@@ -11,7 +11,7 @@ let package = Package(
     targets: [
         .target(name: "HumCore", path: ".", sources: ["Core", "Shared/TextJoin.swift", "Shared/AutoCorrect.swift",
             "Shared/EmojiCatalog.swift", "Shared/WordPredictions.swift", "Keyboard/PredictionInput.swift",
-            "Keyboard/KeyAlternatives.swift"]),
+            "Keyboard/KeyAlternatives.swift", "Keyboard/CursorDrag.swift"]),
         .testTarget(name: "HumCoreTests", dependencies: ["HumCore"], path: "Tests/HumCoreTests"),
     ]
 )

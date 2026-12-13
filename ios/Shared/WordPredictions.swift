@@ -4,7 +4,24 @@ import Foundation
 /// The only personal input is the same word counts used by autocorrect, never stored sentences.
 struct WordPredictions {
     private let personal: [String: Int]
-    private var byInitial: [Character: [String]] = [:]
+    private struct Endpoints: Hashable {
+        let first: Character
+        let last: Character
+    }
+
+    // Swipe completion is synchronous. Index each path once, grouped by its two
+    // endpoints. One shared byte buffer avoids a heap allocation for every word.
+    // The two 30k personal word lists contribute at most 48 bytes per entry.
+    private struct SwipeWord {
+        let word: String
+        let offset: Int32
+        let count: UInt8
+        let distance: Double
+    }
+    private static let keyIDs = Dictionary(uniqueKeysWithValues:
+        AutoCorrect.alphabet.enumerated().map { ($1, UInt8($0)) })
+    private var swipeKeys: [UInt8] = []
+    private var swipeWords: [Endpoints: [SwipeWord]] = [:]
     // Short prefixes are the busiest ones. Personal-only words have no language
     // weighting, so their best three can be selected once as the list loads.
     private var short: [String: Candidates] = [:]
@@ -16,14 +33,13 @@ struct WordPredictions {
         self.personal = personal
         for word in Self.vocabulary.keys {
             if let first = word.first {
-                byInitial[first, default: []].append(word)
+                indexSwipe(word, first: first)
                 common[first, default: []].append(word)
             }
         }
         for (word, count) in personal where count >= AutoCorrect.knownCount && Self.vocabulary[word] == nil {
             guard let first = word.first, word.utf8.count <= 48,
-                  word.allSatisfy({ AutoCorrect.position[$0] != nil }) else { continue }
-            byInitial[first, default: []].append(word)
+                  indexSwipe(word, first: first) else { continue }
             if Self.phraseWords.contains(word) {
                 common[first, default: []].append(word)
                 continue
@@ -36,6 +52,27 @@ struct WordPredictions {
                 byPair[pair, default: []].append(word)
             }
         }
+    }
+
+    @discardableResult
+    private mutating func indexSwipe(_ word: String, first: Character) -> Bool {
+        let start = swipeKeys.count
+        var last: Character?
+        var distance = 0.0
+        for key in word where last != key {
+            guard let id = Self.keyIDs[key] else {
+                swipeKeys.removeLast(swipeKeys.count - start)
+                return false
+            }
+            if let last { distance += Self.distance(from: last, to: key) }
+            swipeKeys.append(id)
+            last = key
+        }
+        let ends = Endpoints(first: first, last: last ?? first)
+        let entry = SwipeWord(word: word, offset: Int32(start), count: UInt8(swipeKeys.count - start),
+                              distance: distance)
+        swipeWords[ends, default: []].append(entry)
+        return true
     }
 
     private static func personalWeight(_ count: Int) -> Double {
@@ -124,22 +161,35 @@ struct WordPredictions {
     func swipe(keys: String, before: String) -> [String] {
         guard keys.utf8.count <= 192 else { return [] }
         let path = Self.collapsed(keys.lowercased())
-        guard path.count >= 2, let first = path.first, let last = path.last,
-              path.allSatisfy({ AutoCorrect.position[$0] != nil }) else { return [] }
+        guard path.count >= 2, let first = path.first, let last = path.last else { return [] }
+        let ends = Endpoints(first: first, last: last)
+        guard let words = swipeWords[ends] else { return [] }
+        // next[position, key] is the position just after the next occurrence of that key.
+        // The stroke is bounded to 192 bytes, leaving 255 as the missing-key sentinel.
+        let width = Self.keyIDs.count
+        var next = Array(repeating: UInt8.max, count: (path.count + 1) * width)
+        for i in path.indices.reversed() {
+            guard let key = Self.keyIDs[path[i]] else { return [] }
+            for j in 0..<width { next[i * width + j] = next[(i + 1) * width + j] }
+            next[i * width + Int(key)] = UInt8(i + 1)
+        }
         let context = Context(before)
         let length = Self.pathLength(path)
         var best = Candidates()
-        for word in byInitial[first] ?? [] where word.last == last {
-            let letters = Self.collapsed(word)
-            guard letters.count >= 2, letters.count <= path.count else { continue }
-            var next = 1
-            for key in path.dropFirst().dropLast() where next < letters.count - 1 {
-                if key == letters[next] { next += 1 }
-            }
-            guard next == letters.count - 1 else { continue }
-            let detour = 1 - Self.pathLength(letters) / length
+        candidates: for candidate in words {
+            guard candidate.count >= 2, candidate.count <= path.count else { continue }
+            let detour = 1 - candidate.distance / length
             guard detour <= 0.52 else { continue }
-            let extraKeys = path.count - letters.count
+            // The first and last keys are already matched by the index.
+            let start = Int(candidate.offset)
+            var cursor = 1
+            for index in (start + 1)..<(start + Int(candidate.count) - 1) {
+                let key = swipeKeys[index]
+                cursor = Int(next[cursor * width + Int(key)])
+                if cursor >= path.count { continue candidates }
+            }
+            let word = candidate.word
+            let extraKeys = path.count - Int(candidate.count)
             let score = weight(word, context: context) * 0.34 - detour * 15 - Double(extraKeys) * 0.2
             best.add(word, score: score + (extraKeys == 0 ? 5 : 0))
         }
@@ -155,10 +205,14 @@ struct WordPredictions {
     private static func pathLength(_ letters: [Character]) -> Double {
         var distance = 0.0
         for (a, b) in zip(letters, letters.dropFirst()) {
-            guard let start = AutoCorrect.position[a], let end = AutoCorrect.position[b] else { continue }
-            distance += hypot(end.x - start.x, (end.y - start.y) * 1.5)
+            distance += Self.distance(from: a, to: b)
         }
         return distance
+    }
+
+    private static func distance(from a: Character, to b: Character) -> Double {
+        guard let start = AutoCorrect.position[a], let end = AutoCorrect.position[b] else { return 0 }
+        return hypot(end.x - start.x, (end.y - start.y) * 1.5)
     }
 
     /// Do not sort the entire personal vocabulary while typing.

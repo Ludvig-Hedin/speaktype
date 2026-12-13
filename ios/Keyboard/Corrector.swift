@@ -14,6 +14,7 @@ final class Corrector {
         let made: Date
         /// The text before the cursor just before the fix.
         let started: String
+        let deleted: Int
         /// What follows the word: punctuation typed after it, then the separator.
         let tail: String
     }
@@ -91,10 +92,14 @@ final class Corrector {
     /// cursor, with any punctuation after it, if it was a slip, and otherwise learns it.
     /// Returns the text before the cursor as it will be once the separator is in.
     @discardableResult
-    func wordEnded(proxy: UITextDocumentProxy, separator: String) -> String {
+    func wordEnded(proxy: UITextDocumentProxy, current: KeyboardContext, separator: String) -> String {
         lastFix = nil
-        let before = proxy.documentContextBeforeInput ?? ""
-        guard loading == nil, isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
+        let before = current.before
+        guard loading == nil, let (typed, punctuation) = Self.lastWord(before),
+              isAllowed(in: proxy, following: current.following) else {
+            proxy.insertText(separator)
+            return before + separator
+        }
         let prefix = String(before.dropLast(typed.count + punctuation.count).suffix(96))
         let correction = engine.correction(for: typed) { [self] word in
             let preferred = WordPredictions.preferredLanguage(before: prefix)
@@ -109,14 +114,14 @@ final class Corrector {
         if let corrected = correction, corrected != typed {
             let removedCount = typed.count + punctuation.count
             let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
-            let context = KeyboardContext(document: proxy.documentIdentifier, before: after,
-                                          following: proxy.documentContextAfterInput ?? "")
-            for _ in 0..<removedCount { proxy.deleteBackward() }
-            proxy.insertText(corrected + punctuation)
+            let context = KeyboardContext(document: current.document, before: after, following: current.following)
+            let edit = KeyboardEdit(replacing: typed + punctuation, with: corrected + punctuation + separator)
+            edit.apply(to: proxy)
             lastFix = Fix(typed: typed, corrected: corrected, context: context, made: Date(),
-                          started: before, tail: punctuation + separator)
+                          started: before, deleted: edit.deletes, tail: punctuation + separator)
             return after
         }
+        proxy.insertText(separator)
         learn(typed, by: 1)
         return before + separator
     }
@@ -130,8 +135,7 @@ final class Corrector {
         let current = KeyboardContext(proxy)
         guard fix.context.matches(current), current.before.hasSuffix(fix.corrected + fix.tail),
               Date().timeIntervalSince(fix.made) < Self.undoWindow, (proxy.selectedText ?? "").isEmpty else { return false }
-        for _ in 0..<(fix.corrected.count + fix.tail.count) { proxy.deleteBackward() }
-        proxy.insertText(fix.typed + fix.tail.dropLast())
+        KeyboardEdit(replacing: fix.corrected + fix.tail, with: fix.typed + fix.tail.dropLast()).apply(to: proxy)
         let word = fix.typed.lowercased()
         learn(fix.typed, by: AutoCorrect.knownCount)
         engine.fixes[word] = word
@@ -144,7 +148,7 @@ final class Corrector {
     func cursorMoved(in proxy: UITextDocumentProxy) {
         guard let fix = lastFix else { return }
         if !fix.context.acceptsUpdate(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput,
-                                      started: fix.started, removedCount: fix.typed.count + fix.tail.count - 1) {
+                                      started: fix.started, removedCount: fix.deleted) {
             lastFix = nil
         }
     }
@@ -163,10 +167,10 @@ final class Corrector {
 
     /// No fixing in fields that ask for none, or for addresses, links and codes; never with a
     /// selection or with the cursor inside a word.
-    func isAllowed(in proxy: UITextDocumentProxy) -> Bool {
+    func isAllowed(in proxy: UITextDocumentProxy, following: String? = nil) -> Bool {
         if proxy.isSecureTextEntry == true { return false }
         if !(proxy.selectedText ?? "").isEmpty { return false }
-        if let next = proxy.documentContextAfterInput?.first, next.isLetter || next.isNumber { return false }
+        if let next = (following ?? proxy.documentContextAfterInput)?.first, next.isLetter || next.isNumber { return false }
         if proxy.autocorrectionType == .no { return false }
         switch proxy.keyboardType {
         case .URL, .emailAddress, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad: return false
@@ -206,6 +210,14 @@ final class Corrector {
         if cache.count > 5_000 { cache.removeAll() }
         cache[key] = known
         return known
+    }
+}
+
+extension KeyboardEdit {
+    @MainActor
+    func apply(to proxy: UITextDocumentProxy) {
+        for _ in 0..<deletes { proxy.deleteBackward() }
+        if !insertion.isEmpty { proxy.insertText(insertion) }
     }
 }
 

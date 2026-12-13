@@ -67,13 +67,13 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         typing.corrector.cursorMoved(in: textDocumentProxy)
-        typing.updateAutoCapital()
+        typing.hostChanged()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
         typing.corrector.cursorMoved(in: textDocumentProxy)
-        typing.updateAutoCapital()
+        typing.hostChanged()
     }
 
     override func viewWillDisappear(_ animated: Bool) {

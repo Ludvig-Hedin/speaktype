@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+protocol PendingKey: AnyObject {
+    func commitBeforeNextKey()
+}
+
 /// Typing on the Hum keyboard, the way Apple's keyboard behaves: one-shot shift, caps lock on
 /// a double tap, capitals at the start of a sentence, a full stop on a double space, and the
 /// number and symbol pages.
@@ -13,6 +18,47 @@ final class Typing: ObservableObject {
     @Published private(set) var page: Page = .letters
 
     private weak var controller: UIInputViewController?
+    // The second thumb may come down and lift before the first thumb lifts.
+    lazy var keyPreview = KeyPreview()
+    private var pressDocument: UUID?
+    private var manualShift: KeyboardContext?
+    private weak var activeKey: PendingKey?
+    var pendingKey: PendingKey? {
+        get {
+            guard let activeKey, pressDocument == proxy?.documentIdentifier else { return nil }
+            return activeKey
+        }
+        set {
+            activeKey = newValue
+            pressDocument = newValue == nil ? nil : proxy?.documentIdentifier
+        }
+    }
+    func flushPendingKey() { pendingKey?.commitBeforeNextKey() }
+
+    private var refresh: Task<Void, Never>?
+    func hostChanged() {
+        guard refresh == nil else { return }
+        // iOS reports text and selection separately, often for every intermediate delete.
+        // Validate edits synchronously, but read the new state once after that burst.
+        refresh = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            refresh = nil
+            updateAutoCapital()
+        }
+    }
+
+    func moveCursor(by offset: Int) {
+        guard offset != 0, search == nil, let proxy else { return }
+        corrector.otherKey()
+        lastShiftTap = nil
+        lastSpace = nil
+        generatedSpace = nil
+        swipeResult = nil
+        cancelLookup()
+        proposal = nil
+        proxy.adjustTextPosition(byCharacterOffset: offset)
+        hostChanged()
+    }
     private var lastShiftTap: Date?
     /// When the last space was typed, and the text before the cursor right after it, so a
     /// double space only makes a full stop at that same spot.
@@ -30,6 +76,11 @@ final class Typing: ObservableObject {
     var isUpper: Bool { shift != .off }
 
     func endEditing() {
+        pendingKey = nil
+        manualShift = nil
+        keyPreview.dismiss(after: 0)
+        refresh?.cancel()
+        refresh = nil
         panel = nil
         generatedSpace = nil
         search = nil
@@ -73,6 +124,7 @@ final class Typing: ObservableObject {
     private var isPreview: Bool { SnapshotMode.active }
 
     func toggleEmoji() {
+        flushPendingKey()
         corrector.otherKey()
         lastShiftTap = nil
         lastSpace = nil
@@ -112,12 +164,12 @@ final class Typing: ObservableObject {
 
     // MARK: - Predictions and swipe writing
 
-    func refreshSuggestions(force: Bool = false) {
+    func refreshSuggestions(force: Bool = false, snapshot: KeyboardContext? = nil) {
         guard !isPreview, panel == nil, let proxy else { return }
-        let allowed = corrector.isAllowed(in: proxy)
+        let allowed = corrector.isAllowed(in: proxy, following: snapshot?.following)
         if showPredictions != allowed { showPredictions = allowed }
         guard allowed else { cancelLookup(); proposal = nil; swipeResult = nil; generatedSpace = nil; return }
-        let context = KeyboardContext(proxy)
+        let context = snapshot ?? KeyboardContext(proxy)
         if let proposal, proposal.context.document != context.document { self.proposal = nil }
         if let space = generatedSpace, !space.matches(context), !space.pending(context) { generatedSpace = nil }
         if let result = swipeResult, result.matches(context) || result.pending(context) {
@@ -166,8 +218,7 @@ final class Typing: ObservableObject {
         let insertion = proposal.inserting(display(word), swipe: swipeResult != nil)
         swipeResult = nil
         lastSpace = nil
-        for _ in proposal.replacing { proxy.deleteBackward() }
-        proxy.insertText(insertion)
+        KeyboardEdit(replacing: proposal.replacing, with: insertion).apply(to: proxy)
         generatedSpace = insertion.hasSuffix(" ") ? proposal.afterInserting(insertion, choices: []) : nil
         if shift == .once { shift = .off }
         refreshSuggestions()
@@ -220,14 +271,14 @@ final class Typing: ObservableObject {
         if shift == .once { shift = .off }
         // Apple goes back to letters after an apostrophe on the symbol pages.
         if page != .letters, key == "'" { page = .letters }
-        updateAutoCapital()
+        hostChanged()
     }
 
-    func space() {
-        if search != nil { type(" "); return }
+    func space(playSound: Bool = true) {
+        if search != nil { type(" ", playSound: playSound); return }
         swipeResult = nil
         generatedSpace = nil
-        click()
+        if playSound { click() }
         defer { updateAutoCapital() }
         guard let proxy else { return }
         let current = KeyboardContext(proxy)
@@ -245,24 +296,24 @@ final class Typing: ObservableObject {
             return
         }
         // The text as it is after a fix, since iOS may not have caught up yet.
-        let after = corrector.wordEnded(proxy: proxy, separator: " ")
-        proxy.insertText(" ")
+        let after = corrector.wordEnded(proxy: proxy, current: current, separator: " ")
         lastSpace = (Date(), KeyboardContext(document: current.document, before: after, following: current.following))
         if page != .letters { page = .letters }
     }
 
     func newline() {
+        flushPendingKey()
         if search != nil { search = nil; return }
         swipeResult = nil
         generatedSpace = nil
         click()
-        if let proxy { corrector.wordEnded(proxy: proxy, separator: "\n") }
-        proxy?.insertText("\n")
+        if let proxy { corrector.wordEnded(proxy: proxy, current: KeyboardContext(proxy), separator: "\n") }
         lastSpace = nil
         updateAutoCapital()
     }
 
     func delete() {
+        flushPendingKey()
         click()
         lastSpace = nil
         defer { updateAutoCapital() }
@@ -283,8 +334,10 @@ final class Typing: ObservableObject {
     }
 
     func shiftTapped() {
+        flushPendingKey()
         click()
         let now = Date()
+        manualShift = proxy.map { KeyboardContext($0) }
         defer { lastShiftTap = now }
         // A quick second tap locks capitals, also when the first tap turned off a capital
         // that the start of a sentence had switched on.
@@ -296,6 +349,7 @@ final class Typing: ObservableObject {
     }
 
     func show(_ page: Page) {
+        flushPendingKey()
         click()
         self.page = page
         if page == .letters { updateAutoCapital() }
@@ -305,17 +359,20 @@ final class Typing: ObservableObject {
 
     /// Called when the cursor or the text changes, so the shift key matches the sentence.
     func updateAutoCapital() {
-        refreshSuggestions()
         if search != nil { return }
+        guard let proxy else { return }
+        let context = KeyboardContext(proxy)
+        refreshSuggestions(snapshot: context)
+        // A trailing selection callback from the previous tap must not undo Shift.
+        if manualShift?.matches(context) == true { return }
+        manualShift = nil
         guard shift != .locked else { return }
-        let wanted = wantsCapital
+        let wanted = wantsCapital(in: proxy, before: context.before)
         if wanted, shift == .off { shift = .once }
         if !wanted, shift == .once { shift = .off }
     }
 
-    private var wantsCapital: Bool {
-        guard let proxy else { return false }
-        let before = proxy.documentContextBeforeInput ?? ""
+    private func wantsCapital(in proxy: UITextDocumentProxy, before: String) -> Bool {
         switch proxy.autocapitalizationType ?? .sentences {
         case .none: return false
         case .allCharacters: return true

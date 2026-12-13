@@ -1,5 +1,17 @@
 import Foundation
 
+/// Each delete crosses the host boundary. Keep the matching characters in place.
+struct KeyboardEdit {
+    let deletes: Int
+    let insertion: String
+
+    init(replacing old: String, with new: String) {
+        let kept = zip(old, new).prefix(while: { $0 == $1 }).count
+        deletes = old.count - kept
+        insertion = String(new.dropFirst(kept))
+    }
+}
+
 /// A proposal is valid only in the exact field and surrounding text where it was computed.
 struct PredictionInput {
     let context: KeyboardContext

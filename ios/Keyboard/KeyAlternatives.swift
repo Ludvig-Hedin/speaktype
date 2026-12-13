@@ -13,6 +13,8 @@ enum KeyAlternatives {
         "'": "’‘‛", "\"": "“”„«»", "$": "€£¥₩₹", "%": "‰", "=": "≠≈",
     ]
 
+    static func supportsHold(_ key: String) -> Bool { alternatives[key] != nil }
+
     static func choices(for key: String, uppercase: Bool) -> [String] {
         let options = [key] + (alternatives[key] ?? "").map(String.init)
         return uppercase ? options.map { $0 == "ß" ? "ẞ" : $0.uppercased() } : options
