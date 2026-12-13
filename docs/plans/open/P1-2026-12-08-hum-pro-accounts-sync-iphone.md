@@ -21,6 +21,10 @@ summarised at the end so the owner can see where this goes.
 - 2026-12-09: Buy an own Hum domain (agents propose free names, owner pays).
 - 2026-12-09: Site copy in section 8 approved, plus a sync mention ("Or sync with your other devices" or similar). Final FAQ line: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key, and keeps your settings and dictionary in sync on all your Macs."
 - 2026-12-09: Version one includes all three: Hum Cloud on Mac, sync between Macs (section 11) in the same release, and a parallel one-day iPhone keyboard feasibility test on a real device.
+- 2026-12-13: **Sync is free.** Accounts and sync between devices are free for everyone; only Hum Cloud is paid. One Hum account shared by Mac and iPhone, like Wispr Flow, and using Hum with no account (local only) stays possible. Backend `syncEnabled` is now true for every account (PR #8), the Mac shows sync to every signed-in account (PR #9). The approved FAQ line above still says Pro "keeps your settings and dictionary in sync"; it needs new wording before the site ships (draft: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key. Sync between your devices is free with a Hum account.").
+- 2026-12-13: **Hum for iPhone is a full app**, same look as the Mac app with Apple's own glass tab bar. Version one has all four parts: dictation and history (plus the keyboard), meetings (put the phone on the table and record), transcribe audio files, and settings with local or cloud models. Synced with the Mac through the Hum account. Plan: `docs/plans/open/P1-2026-12-13-hum-iphone-app.md` (PR #7).
+- 2026-12-13: **Phone calls** come in through Apple's own call recording: the user shares the recording into Hum. No own call recorder.
+- 2026-12-13: **Google Calendar** comes in through the Mac's Calendar (System Settings, Internet Accounts). Hum already reads every calendar on the Mac and knows Google Meet links; no Google sign-in in Hum.
 
 ## 1. Summary
 
@@ -194,7 +198,7 @@ choices or downloads.
 
 ## 11. Later plans, in brief
 
-**Sync (phase 2, a few days of agent work).** Pro only. An allowlist of settings
+**Sync (phase 2, a few days of agent work).** Free for every account since 2026-12-13 (was Pro only). An allowlist of settings
 (hotkey, language, polish style, filler-word removal, personal dictionary),
 each field stored with its own timestamp so the newest change to that field
 wins and unrelated edits on two Macs never overwrite each other. First sync
