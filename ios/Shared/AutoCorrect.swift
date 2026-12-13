@@ -23,8 +23,10 @@ struct AutoCorrect {
     /// What `typed` should become, or nil when it should stay as typed.
     func correction(for typed: String) -> String? {
         let word = typed.lowercased()
-        guard word.count >= 2, word.allSatisfy({ Self.position[$0] != nil }) else { return nil }
-        if let fix = fixes[word], fix != word { return Self.matchCase(fix, like: typed) }
+        // Long words cost many dictionary lookups and are rarely slips worth guessing at.
+        guard (2...Self.longest).contains(word.count), word.allSatisfy({ Self.position[$0] != nil }) else { return nil }
+        // A fix to itself marks a word the user undid a correction of: theirs, never changed.
+        if let fix = fixes[word] { return fix == word ? nil : Self.matchCase(fix, like: typed) }
         if isKnown(word) { return nil }
         guard let best = bestCandidate(for: word) else { return nil }
         return Self.matchCase(best, like: typed)
@@ -95,8 +97,8 @@ struct AutoCorrect {
                 out.append((String(swapped), 1))
             }
         }
-        // A missed key.
-        for index in 0...letters.count {
+        // A missed key (short words only; each adds a lookup per letter of the alphabet).
+        for index in 0...letters.count where letters.count <= 10 {
             for key in alphabet {
                 var longer = letters
                 longer.insert(key, at: index)
@@ -160,6 +162,8 @@ struct AutoCorrect {
     static let dominance = 20
     /// Words written this often are never slips.
     static let slipCeiling = 10
+    /// Longer words are left as typed.
+    static let longest = 14
 
     static func matchCase(_ word: String, like typed: String) -> String {
         if typed.count > 1, typed == typed.uppercased() { return word.uppercased() }

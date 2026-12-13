@@ -47,6 +47,16 @@ final class AutoCorrectTests: XCTestCase {
         XCTAssertNil(engine.correction(for: "h3j"), "not only letters")
     }
 
+    func testAWordTheUserKeptIsNeverChanged() {
+        var kept = engine
+        kept.fixes["dn"] = "dn"
+        XCTAssertNil(kept.correction(for: "dn"), "undoing a fix keeps the word, however common its neighbour")
+    }
+
+    func testVeryLongWordsAreLeftAlone() {
+        XCTAssertNil(engine.correction(for: "abcdefghijklmnopq"))
+    }
+
     func testNeighboursFollowTheSwedishLayout() {
         XCTAssertTrue(AutoCorrect.areNeighbours("e", "r"))
         XCTAssertTrue(AutoCorrect.areNeighbours("z", "d"), "z sits under d")

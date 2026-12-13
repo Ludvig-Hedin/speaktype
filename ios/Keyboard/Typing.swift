@@ -33,11 +33,9 @@ final class Typing: ObservableObject {
     func type(_ key: String) {
         click()
         let text = isUpper && page == .letters ? key.uppercased() : key
-        if let proxy, Self.endsWord.contains(key) {
-            corrector.wordEnded(proxy: proxy, separator: text)
-        } else {
-            corrector.otherKey()
-        }
+        // Punctuation waits: the word before it is checked at the next space or return, so
+        // "jg.example@…" is never touched.
+        corrector.otherKey()
         proxy?.insertText(text)
         lastSpace = nil
         // A letter in between ends a shift double tap.
@@ -63,11 +61,10 @@ final class Typing: ObservableObject {
             lastSpace = nil
             return
         }
-        if let proxy { corrector.wordEnded(proxy: proxy, separator: " ") }
         // The text as it is after a fix, since iOS may not have caught up yet.
-        let fixed = corrector.lastFix.map { String(before.dropLast($0.typed.count)) + $0.corrected } ?? before
+        let after = proxy.map { corrector.wordEnded(proxy: $0, separator: " ") } ?? before + " "
         proxy?.insertText(" ")
-        lastSpace = (Date(), fixed + " ")
+        lastSpace = (Date(), after)
         if page != .letters { page = .letters }
     }
 
@@ -87,9 +84,6 @@ final class Typing: ObservableObject {
         if let proxy, corrector.undoIfJustFixed(proxy: proxy) { return }
         proxy?.deleteBackward()
     }
-
-    /// Keys that end a word, so autocorrect looks at it first.
-    private static let endsWord: Set<String> = [".", ",", "!", "?", ":", ";"]
 
     func shiftTapped() {
         click()

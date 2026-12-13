@@ -20,8 +20,9 @@ enum PersonalWords {
     static func merge(counts: [String: Int], fixes newFixes: [String: String] = [:], keep kept: Set<String> = []) -> Bool {
         var (personal, fixes) = load()
         for (word, count) in counts { personal[word, default: 0] += count }
-        for (typo, fix) in newFixes where !kept.contains(typo) { fixes[typo] = fix }
-        for word in kept { fixes[word] = nil }
+        // A word the user kept (a fix to itself) is never turned back into a correction.
+        for (typo, fix) in newFixes where !kept.contains(typo) && fixes[typo] != typo { fixes[typo] = fix }
+        for word in kept { fixes[word] = word }
         if personal.count > limit {
             personal = Dictionary(uniqueKeysWithValues: personal.sorted { $0.value > $1.value }.prefix(limit).map { ($0.key, $0.value) })
         }

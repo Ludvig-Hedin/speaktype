@@ -1,11 +1,18 @@
 import UIKit
 
-/// The keyboard's autocorrect. When a word ends (space, return or punctuation) it fixes a slip
-/// of the finger, using the user's own words and the Swedish and English dictionaries. Delete
-/// right after a fix brings the typed word back, and the keyboard learns to leave it alone.
+/// The keyboard's autocorrect. When a word ends with a space or return, it fixes a slip of the
+/// finger in it, using the user's own words and the Swedish and English dictionaries. Delete
+/// right after a fix brings the typed word back, and the keyboard never changes that word again.
 @MainActor
 final class Corrector {
-    struct Fix { let typed: String; let corrected: String; let separator: String }
+    struct Fix {
+        let typed: String
+        let corrected: String
+        /// The text before the cursor right after the fix, so undo only acts at that spot.
+        let after: String
+        /// What follows the word: punctuation typed after it, then the separator.
+        let tail: String
+    }
 
     /// The fix just made, until the next key.
     private(set) var lastFix: Fix?
@@ -31,44 +38,51 @@ final class Corrector {
         engine.personal = saved.personal
         engine.fixes = saved.fixes
         for (word, count) in learned { engine.personal[word, default: 0] += count }
-        for word in kept { engine.fixes[word] = nil }
+        for word in kept { engine.fixes[word] = word }
     }
 
     func save() {
         guard !learned.isEmpty || !kept.isEmpty else { return }
-        PersonalWords.merge(counts: learned, keep: kept)
+        // Keep what was learned when the save fails, so the next close tries again.
+        guard PersonalWords.merge(counts: learned, keep: kept) else { return }
         learned = [:]
         kept = []
     }
 
     // MARK: - Typing
 
-    /// Called just before `separator` is typed: fixes the word before the cursor if it was a
-    /// slip, and otherwise learns it.
-    func wordEnded(proxy: UITextDocumentProxy, separator: String) {
+    /// Called just before `separator` (space or return) is typed: fixes the word before the
+    /// cursor, with any punctuation after it, if it was a slip, and otherwise learns it.
+    /// Returns the text before the cursor as it will be once the separator is in.
+    @discardableResult
+    func wordEnded(proxy: UITextDocumentProxy, separator: String) -> String {
         lastFix = nil
-        guard isAllowed(in: proxy), let typed = Self.lastWord(proxy.documentContextBeforeInput ?? "") else { return }
+        let before = proxy.documentContextBeforeInput ?? ""
+        guard isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
         if let corrected = engine.correction(for: typed), corrected != typed {
-            for _ in typed { proxy.deleteBackward() }
-            proxy.insertText(corrected)
-            lastFix = Fix(typed: typed, corrected: corrected, separator: separator)
-        } else {
-            learn(typed, by: 1)
+            for _ in 0..<(typed.count + punctuation.count) { proxy.deleteBackward() }
+            proxy.insertText(corrected + punctuation)
+            let after = String(before.dropLast(typed.count + punctuation.count)) + corrected + punctuation + separator
+            lastFix = Fix(typed: typed, corrected: corrected, after: after, tail: punctuation + separator)
+            return after
         }
+        learn(typed, by: 1)
+        return before + separator
     }
 
-    /// Delete right after a fix: puts the typed word back, without the separator, and
-    /// remembers that the user meant it. Returns false when there was nothing to undo.
+    /// Delete right after a fix, at the same spot: puts the typed word back (with its
+    /// punctuation, without the separator) and remembers that the user meant it. Returns false
+    /// when there was nothing to undo.
     func undoIfJustFixed(proxy: UITextDocumentProxy) -> Bool {
         guard let fix = lastFix else { return false }
         lastFix = nil
         let before = proxy.documentContextBeforeInput ?? ""
-        guard before.hasSuffix(fix.corrected + fix.separator) else { return false }
-        for _ in 0..<(fix.corrected.count + fix.separator.count) { proxy.deleteBackward() }
-        proxy.insertText(fix.typed)
+        guard Self.sameSpot(before, fix.after), (proxy.selectedText ?? "").isEmpty else { return false }
+        for _ in 0..<(fix.corrected.count + fix.tail.count) { proxy.deleteBackward() }
+        proxy.insertText(fix.typed + fix.tail.dropLast())
         let word = fix.typed.lowercased()
         learn(fix.typed, by: AutoCorrect.knownCount)
-        engine.fixes[word] = nil
+        engine.fixes[word] = word
         kept.insert(word)
         return true
     }
@@ -84,8 +98,11 @@ final class Corrector {
         engine.personal[word, default: 0] += count
     }
 
-    /// No fixing in fields that ask for none, or for addresses, links and codes.
+    /// No fixing in fields that ask for none, or for addresses, links and codes; never with a
+    /// selection or with the cursor inside a word.
     private func isAllowed(in proxy: UITextDocumentProxy) -> Bool {
+        if !(proxy.selectedText ?? "").isEmpty { return false }
+        if let next = proxy.documentContextAfterInput?.first, next.isLetter || next.isNumber { return false }
         if proxy.autocorrectionType == .no { return false }
         switch proxy.keyboardType {
         case .URL, .emailAddress, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad: return false
@@ -96,13 +113,27 @@ final class Corrector {
         return true
     }
 
-    /// The letters right before the cursor, unless they're part of an address, tag or code.
-    static func lastWord(_ before: String) -> String? {
-        let word = String(before.reversed().prefix { $0.isLetter }.reversed())
+    /// The letters right before the cursor, and one punctuation mark typed after them, unless
+    /// they're part of an address, tag or code.
+    static func lastWord(_ before: String) -> (word: String, punctuation: String)? {
+        var text = Substring(before)
+        var punctuation = ""
+        if let last = text.last, ".,!?:;".contains(last) {
+            punctuation = String(last)
+            text = text.dropLast()
+        }
+        let word = String(text.reversed().prefix { $0.isLetter }.reversed())
         guard !word.isEmpty else { return nil }
-        let previous = before.dropLast(word.count).last
-        if let previous, "@#/_.-:\\".contains(previous) || previous.isNumber || previous.isLetter { return nil }
-        return word
+        if let previous = text.dropLast(word.count).last,
+           "@#/_.-:\\".contains(previous) || previous.isNumber { return nil }
+        return (word, punctuation)
+    }
+
+    /// Whether the cursor is still where the fix left it. iOS shows the keyboard only the last
+    /// part of long text, so the start may have scrolled out; the end still matches.
+    static func sameSpot(_ before: String, _ expected: String) -> Bool {
+        if before == expected { return true }
+        return before.count >= 20 && expected.hasSuffix(before)
     }
 
     private func isDictionaryWord(_ word: String) -> Bool {
