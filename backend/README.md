@@ -1,12 +1,12 @@
 # Hum Pro development
 
-The authorized deployment is [Hum in Ludvig Hedin’s personal Convex team](https://dashboard.convex.dev/t/ludvig-hedin/hum-b3074/graceful-pony-469), hosted in Ireland. Its HTTP actions use `https://graceful-pony-469.eu-west-1.convex.site`.
+The authorized deployment is [Hum in Ludvig Hedin’s personal Convex team](https://dashboard.convex.dev/t/ludvighedin15/hum/earnest-greyhound-204), hosted in Ireland. Its HTTP actions use `https://earnest-greyhound-204.eu-west-1.convex.site`.
 
 Install with `bun install --frozen-lockfile` from `backend/` and run `bun run typecheck` and `bun run test`. The tests use an in-memory Convex database, synthetic identities and intercepted upstream requests. They run without a logged-in CLI or live credentials.
 
 ## Sandbox setup
 
-1. Confirm `npx convex login status` includes the personal `ludvig-hedin` team. Select `ludvig-hedin:hum-b3074:dev/hum-pro` and use `npx convex dev --once` to update that dev deployment.
+1. Confirm `convex-private login status` includes the personal `ludvighedin15` team. Select `convex-private deployment select ludvighedin15:hum:dev/hum-pro` and use `convex-private dev --once` to update that dev deployment.
 2. Store the values listed in [.env.example](.env.example) in the dev deployment. Generate a random account-trial pepper and keep it stable. Leaving the Clerk issuer as `unconfigured` keeps sign-in disabled until the development instance is ready.
 3. In the personal Clerk development instance, enable Google, Apple and email verification codes and disable passwords. Create a 60-second JWT template named `convex` with these claims.
 
@@ -22,7 +22,7 @@ Install with `bun install --frozen-lockfile` from `backend/` and run `bun run ty
 
    ```json
    {
-     "backendUrl": "https://graceful-pony-469.eu-west-1.convex.site",
+     "backendUrl": "https://earnest-greyhound-204.eu-west-1.convex.site",
      "clerkPublishableKey": "pk_test_YOUR_HUM_DEVELOPMENT_KEY"
    }
    ```

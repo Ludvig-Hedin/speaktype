@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 
 SITE = Path(__file__).resolve().parents[1] / "site"
-BACKEND_HOST = "graceful-pony-469.eu-west-1.convex.site"
+BACKEND_HOST = "earnest-greyhound-204.eu-west-1.convex.site"
 LINK = "/web/devices/link"
 ASSETS = {
     "/account/connect": "account/connect/index.html",

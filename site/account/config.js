@@ -1,4 +1,4 @@
-export const humDevSite = "https://graceful-pony-469.eu-west-1.convex.site";
+export const humDevSite = "https://earnest-greyhound-204.eu-west-1.convex.site";
 export const isLocalAccount = (origin) => /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
 
 const isDevRelay = (origin, config) => config?.siteOrigin === origin &&

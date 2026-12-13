@@ -7,7 +7,7 @@ from threading import Thread
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[2]
-backend = "https://graceful-pony-469.eu-west-1.convex.site"
+backend = "https://earnest-greyhound-204.eu-west-1.convex.site"
 output = root / "output" / "hum-account"
 
 clerk_fixture = """

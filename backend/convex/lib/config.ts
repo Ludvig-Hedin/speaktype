@@ -1,5 +1,5 @@
 export type Environment = Record<string, string | undefined>;
-export const humDevSite = "https://graceful-pony-469.eu-west-1.convex.site";
+export const humDevSite = "https://earnest-greyhound-204.eu-west-1.convex.site";
 export const openRouterOrigin = "https://openrouter.ai/api/v1";
 
 export function isDev(env: Environment) {
