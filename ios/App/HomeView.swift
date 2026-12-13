@@ -61,7 +61,7 @@ struct HomeView: View {
         case .transcribing:
             HStack(spacing: 8) {
                 ProgressView()
-                Text("Writing…").font(.humLabel).foregroundStyle(Hum.ink)
+                Text("Transcribing…").font(.humLabel).foregroundStyle(Hum.ink)
             }
         default:
             VStack(spacing: 12) {
@@ -71,8 +71,6 @@ struct HomeView: View {
                         .foregroundStyle(Hum.ink)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(Hum.box, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Button(copied ? "Copied" : "Copy") {
                         UIPasteboard.general.string = text
                         copied = true
@@ -212,7 +210,7 @@ struct DictationRow: View {
                 .foregroundStyle(Hum.ink)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-            Text(meta).font(.humMeta).foregroundStyle(Hum.ink3)
+            Text(meta).font(.humMeta).foregroundStyle(Hum.ink2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
@@ -262,7 +260,8 @@ struct HistoryView: View {
         .toolbar {
             if !library.dictations.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear All") { confirmClear = true }
+                    Button { confirmClear = true } label: { Image(systemName: "trash") }
+                        .accessibilityLabel("Clear All")
                 }
             }
         }

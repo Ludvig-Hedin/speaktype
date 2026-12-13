@@ -20,6 +20,8 @@ final class HumSync: ObservableObject {
     private var again = false
     private var revision: String?
     private var cancellables: Set<AnyCancellable> = []
+    /// Changes when the account changes, so answers for the old account are thrown away.
+    private var generation = 0
 
     private enum Key {
         static let known = "humSyncKnown"
@@ -45,7 +47,19 @@ final class HumSync: ObservableObject {
     }
 
     func accountChanged() {
+        generation += 1
+        scheduled?.cancel()
+        revision = nil
         if !HumAccount.shared.isSignedIn {
+            // Dictionary words that came from the account leave with it.
+            if let known {
+                let accountWords = Set(known.dictionary.filter { !$0.value.deleted }.keys.map { $0.lowercased() })
+                let settings = AppSettings.shared
+                let kept = settings.dictionary.split(whereSeparator: \.isNewline)
+                    .filter { !accountWords.contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
+                    .joined(separator: "\n")
+                if kept != settings.dictionary { settings.applyRemote { $0.dictionary = kept } }
+            }
             defaults.removeObject(forKey: Key.known)
             defaults.removeObject(forKey: Key.uploaded)
             historyEnabled = false
@@ -93,7 +107,8 @@ final class HumSync: ObservableObject {
                 status = .synced(Date())
             } catch {
                 status = .failed((error as? LocalizedError)?.errorDescription ?? "Couldn't sync. Hum tries again later.")
-                return
+                // A sign-in during the failed round asked for another one.
+                if !again || !HumAccount.shared.isSignedIn { return }
             }
         } while again
     }
@@ -115,8 +130,10 @@ final class HumSync: ObservableObject {
         let first = known == nil
         // The first time, this iPhone's defaults must not beat what the account already has.
         let now = first ? 1 : (Date().timeIntervalSince1970 * 1000).rounded()
-        let local = SettingsSync.stamp(known: known ?? SyncDocument(), values: currentValues(),
-                                       dictionaryText: AppSettings.shared.dictionary, now: now)
+        let valuesAtStart = currentValues()
+        let dictionaryAtStart = AppSettings.shared.dictionary
+        let local = SettingsSync.stamp(known: known ?? SyncDocument(), values: valuesAtStart,
+                                       dictionaryText: dictionaryAtStart, now: now)
         let (data, status, headers) = try await request("GET", "/v1/sync")
         guard (200...299).contains(status), var remote = try? JSONDecoder().decode(SyncDocument.self, from: data) else {
             throw SyncError.server
@@ -135,6 +152,12 @@ final class HumSync: ObservableObject {
             remote = result
         }
         let merged = SettingsSync.merge(local: local, remote: remote)
+        // Changed on this iPhone while the answer was on its way: keep that change and send it
+        // in another round instead of putting the older values back.
+        guard currentValues() == valuesAtStart, AppSettings.shared.dictionary == dictionaryAtStart else {
+            again = true
+            return
+        }
         apply(merged)
         known = merged
         setHistory(merged.historyEnabled ?? false)
@@ -283,8 +306,11 @@ final class HumSync: ObservableObject {
 
     private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Any? = nil,
                          headers: [String: String] = [:]) async throws -> (Data, Int, [String: String]) {
+        let startedIn = generation
         let (data, status, responseHeaders) = try await HumAccount.shared.callWithHeaders(
             method, path, query: query, body: body, headers: headers)
+        // The account changed while this was on its way: drop the answer.
+        guard generation == startedIn else { throw SyncError.signedOut }
         if status == 401 {
             await HumAccount.shared.refresh()
             throw SyncError.signedOut

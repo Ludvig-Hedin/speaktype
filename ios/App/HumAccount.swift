@@ -170,7 +170,7 @@ final class HumAccount: ObservableObject {
         do {
             let (data, status) = try await call("GET", "/v1/me")
             if status == 401 {
-                forgetToken()
+                endSession()
                 error = "You were signed out. Sign in again."
                 return
             }
@@ -187,15 +187,17 @@ final class HumAccount: ObservableObject {
 
     func signOut() async {
         if isSignedIn { _ = try? await call("POST", "/v1/devices/signout") }
-        forgetToken()
-        HumSync.shared.accountChanged()
+        endSession()
     }
 
-    private func forgetToken() {
+    /// The one way a session ends (sign-out or an expired token): forget the token and
+    /// everything that came from that account.
+    private func endSession() {
         KeyStore.removeData(Self.tokenAccount)
         me = nil
         phase = .signedOut
         if AppSettings.shared.route == .humCloud { AppSettings.shared.route = .ownKey }
+        HumSync.shared.accountChanged()
     }
 
     private func save(_ credential: Credential) {

@@ -41,6 +41,11 @@ final class RoutePickerTests: XCTestCase {
         XCTAssertEqual(RoutePicker.pick(.humCloud, onlyLocal), .onDevice)
     }
 
+    func testOnDeviceNeverFallsBackToCloud() {
+        let cloudOnly = RouteAvailability(hasHumCloud: true, keyedProviders: [.openRouter], localModelReady: false)
+        XCTAssertNil(RoutePicker.pick(.onDevice, cloudOnly))
+    }
+
     func testNothingSetUp() {
         XCTAssertNil(RoutePicker.pick(.ownKey, RouteAvailability()))
     }

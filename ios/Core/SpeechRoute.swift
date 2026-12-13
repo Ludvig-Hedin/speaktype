@@ -89,6 +89,8 @@ enum RoutePicker {
             }
         }
         if works(preferred) { return preferred }
+        // "On this iPhone" never falls back to a cloud route: the voice must stay on the phone.
+        if preferred == .onDevice { return nil }
         return [SpeechRoute.humCloud, .ownKey, .onDevice].first(where: works)
     }
 

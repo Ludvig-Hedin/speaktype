@@ -28,9 +28,20 @@ final class KeyboardModel: ObservableObject {
     private var timerInterval: TimeInterval = 0
     private var flash: Task<Void, Never>?
     private var waitingID: UUID?
-    /// Dictations this keyboard watched while it was on screen. Only those are typed in
-    /// automatically, so a result never lands in a field you opened afterwards.
-    private var watched: Set<UUID> = []
+    /// Dictations this keyboard watched while recording, with the text field it was in. Only
+    /// those are typed in automatically, and only into that same field, so a result never
+    /// lands in a field you opened afterwards (it is offered there instead).
+    private var watched: [UUID: UUID?] = [:]
+    private var currentDocument: UUID? { controller?.textDocumentProxy.documentIdentifier }
+
+    private func watch(_ id: UUID) {
+        if watched[id] == nil { watched[id] = currentDocument }
+    }
+
+    private func isWatchedHere(_ id: UUID) -> Bool {
+        guard let document = watched[id] else { return false }
+        return document == currentDocument
+    }
     private let defaults = UserDefaults.standard
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -58,7 +69,7 @@ final class KeyboardModel: ObservableObject {
         timer = nil
         timerInterval = 0
         observer = nil
-        watched = []
+        watched = [:]
         flash?.cancel()
         if mode == .inserted { mode = .idle }
     }
@@ -110,7 +121,7 @@ final class KeyboardModel: ObservableObject {
         default:
             let id = UUID()
             pending = id
-            watched.insert(id)
+            watch(id)
             // Written first in both cases: the app only records for a request it can find here.
             guard send(.start, id) else { return }
             if Bridge.status.isLive {
@@ -208,12 +219,13 @@ final class KeyboardModel: ObservableObject {
         if let id = pending, status.requestID == id {
             switch status.phase {
             case .recording:
-                watched.insert(id)
+                watch(id)
                 if mode == .opening || mode == .starting { haptic.impactOccurred(intensity: 0.7) }
                 if case .recording = mode {} else { set(.recording(since: status.startedAt ?? Date())) }
                 return
             case .transcribing:
-                watched.insert(id)
+                // Not watched here: a keyboard that only saw the transcribing step (another
+                // field) offers the text instead of typing it.
                 // Hum was suspended mid-upload: stop waiting here. The text is offered when it lands.
                 if !live, Date().timeIntervalSince(status.heartbeat) > 90 {
                     pending = nil
@@ -224,7 +236,7 @@ final class KeyboardModel: ObservableObject {
                 return
             case .finished:
                 pending = nil
-                if watched.contains(id), !isConsumed(id), let text = status.text {
+                if isWatchedHere(id), !isConsumed(id), let text = status.text {
                     consume(id)
                     type(text)
                     show(.inserted)

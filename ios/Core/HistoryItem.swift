@@ -30,6 +30,9 @@ struct HistoryItem: Codable, Identifiable, Equatable {
     var partCount: Int?
     /// True while the transcript is being written. Never trusted after a relaunch.
     var isProcessing: Bool?
+    /// A meeting being recorded right now. Saved before recording starts, so a meeting is
+    /// never lost when iOS closes Hum mid-recording.
+    var isRecording: Bool?
     /// Came from another device through sync, so there is no audio here.
     var fromSync: Bool?
     var updatedAt: Date

@@ -47,29 +47,38 @@ final class MeetingRecorder: NSObject, ObservableObject {
         DictationEngine.shared.turnOff()
         let id = UUID()
         let folder = Library.shared.folderURL(id)
-        let url = folder.appendingPathComponent("audio.m4a")
+        // Plain 16 kHz audio in a CAF file: what reached the disk stays readable even if iOS
+        // closes Hum mid-meeting (an m4a is only readable once it is closed properly).
+        let url = folder.appendingPathComponent(Self.audioName)
+        let started = Date()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
             let recorder = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 22_050,
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 16_000,
                 AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 40_000,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
             ])
             recorder.delegate = self
             recorder.isMeteringEnabled = true
+            // The meeting is in the library before the first second is recorded.
+            var item = HistoryItem(id: id, date: started, kind: .meeting, duration: 0, audioFileName: Self.audioName)
+            item.isRecording = true
+            Library.shared.add(item)
             guard recorder.record(forDuration: ChunkPlan.maxMeeting) else { throw CocoaError(.fileWriteUnknown) }
             self.recorder = recorder
         } catch {
-            try? FileManager.default.removeItem(at: folder)
+            Library.shared.discardRecording(id)
             self.error = "Couldn't start recording. Try again."
             return
         }
         itemID = id
-        startedAt = Date()
+        startedAt = started
         phase = .recording
         startMeter()
     }
@@ -77,17 +86,19 @@ final class MeetingRecorder: NSObject, ObservableObject {
     /// Stops and hands the meeting to the transcriber. Returns its id.
     @discardableResult
     func stop() -> UUID? {
-        guard let recorder, let itemID, let startedAt else { return nil }
+        guard let recorder, let itemID else { return nil }
         let duration = max(recorder.currentTime, lastTime)
         recorder.stop()
         finish()
         guard duration >= 1 else {
-            try? FileManager.default.removeItem(at: Library.shared.folderURL(itemID))
+            Library.shared.discardRecording(itemID)
             error = "The recording was too short."
             return nil
         }
-        let item = HistoryItem(id: itemID, date: startedAt, kind: .meeting, duration: duration, audioFileName: "audio.m4a")
-        Library.shared.add(item)
+        Library.shared.update(itemID, touch: false) {
+            $0.isRecording = nil
+            $0.duration = duration
+        }
         MeetingProcessor.shared.process(itemID)
         return itemID
     }
@@ -95,10 +106,11 @@ final class MeetingRecorder: NSObject, ObservableObject {
     func discard() {
         guard let recorder, let itemID else { return }
         recorder.stop()
-        recorder.deleteRecording()
-        try? FileManager.default.removeItem(at: Library.shared.folderURL(itemID))
         finish()
+        Library.shared.discardRecording(itemID)
     }
+
+    static let audioName = "audio.caf"
 
     private func finish() {
         meter?.invalidate()

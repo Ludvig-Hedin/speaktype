@@ -114,8 +114,9 @@ struct Box<Content: View>: View {
             .padding(4)
             .background(Hum.box, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             if let footer {
+                // Lines up with the section label above the box.
                 Text(footer).font(.humMeta).foregroundStyle(Hum.ink2)
-                    .padding(.horizontal, 12).padding(.top, 8)
+                    .padding(.horizontal, 16).padding(.top, 8)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -249,8 +250,8 @@ struct EmptyState: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 20)).foregroundStyle(Hum.ink2)
-                .frame(width: 44, height: 44).background(Hum.box, in: RoundedRectangle(cornerRadius: 12))
+            Image(systemName: icon).font(.system(size: 22)).foregroundStyle(Hum.ink2)
+                .padding(.bottom, 4)
             Text(title).font(.humLabel).foregroundStyle(Hum.ink)
             Text(message).font(.humSmall).foregroundStyle(Hum.ink2).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)

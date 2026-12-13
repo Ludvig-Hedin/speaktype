@@ -76,15 +76,28 @@ struct SettingsView: View {
                         .labelsHidden().tint(Hum.blue)
                 }
                 RowDivider()
-                HStack {
-                    Button("Sync now") { Task { await sync.syncNow() } }
-                        .font(.inter(16, 500)).foregroundStyle(Hum.ink)
-                    Spacer()
-                    Button("Sign out") { Task { await account.signOut() } }
-                        .font(.inter(16, 500)).foregroundStyle(Hum.red)
+                Button { Task { await sync.syncNow() } } label: {
+                    HStack {
+                        Text("Sync now").font(.inter(16, 500)).foregroundStyle(Hum.blue)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 52)
+                .buttonStyle(RowPress())
+                .disabled(sync.status == .syncing)
+                RowDivider()
+                Button { Task { await account.signOut() } } label: {
+                    HStack {
+                        Text("Sign out").font(.inter(16, 500)).foregroundStyle(Hum.red)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPress())
             }
         } else {
             Box(title: "Hum account",
@@ -153,7 +166,7 @@ struct SettingsView: View {
             }
             if settings.route == .ownKey { keyRows }
             RowDivider()
-            RouteRow(title: "On this iPhone", subtitle: "Free and private. Nothing leaves your phone.",
+            RouteRow(title: "On this iPhone", subtitle: "Free and private. Your voice never leaves your phone.",
                      selected: settings.route == .onDevice, enabled: LocalWhisper.isSupported) {
                 settings.route = .onDevice
             }
@@ -163,7 +176,9 @@ struct SettingsView: View {
     }
 
     private func routeFooter(_ active: SpeechRoute?) -> String? {
-        guard let active else { return "Choose one to start dictating." }
+        guard let active else {
+            return settings.route == .onDevice ? "Download a model to start dictating." : "Choose one to start dictating."
+        }
         guard active != settings.route else { return nil }
         switch active {
         case .humCloud: return "Using Hum Cloud until this one is ready."
@@ -198,7 +213,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Hum.ink2)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("\(provider.name) key options")
             }
@@ -287,13 +302,12 @@ private struct LocalModelRow: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var setup: SetupState
 
+    private var inUse: Bool { settings.localModel == model.id && whisper.isReady(model.id) }
+
     var body: some View {
         HStack(spacing: 12) {
-            Button { if whisper.isReady(model.id) { settings.localModel = model.id } } label: {
-                RadioDot(on: settings.localModel == model.id && whisper.isReady(model.id))
-            }
-            .buttonStyle(.plain)
-            .disabled(!whisper.isReady(model.id))
+            // Indented under "On this iPhone", like the key rows under "Your own key".
+            Color.clear.frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.name).font(.humBody).foregroundStyle(Hum.ink)
                 Text(detail).font(.humMeta).foregroundStyle(whisper.failures[model.id] == nil ? Hum.ink2 : Hum.red)
@@ -302,10 +316,18 @@ private struct LocalModelRow: View {
                 }
             }
             Spacer(minLength: 8)
+            if inUse {
+                Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Hum.blue)
+                    .accessibilityLabel("In use")
+            }
             action
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+        // A downloaded model is chosen by tapping anywhere on its row.
+        .onTapGesture { if whisper.isReady(model.id) { settings.localModel = model.id } }
         .onChange(of: whisper.downloaded) { _, downloaded in
             // The first model downloaded becomes the one in use.
             if downloaded.contains(model.id), !whisper.isReady(settings.localModel) { settings.localModel = model.id }
@@ -315,7 +337,10 @@ private struct LocalModelRow: View {
 
     private var detail: String {
         if let failure = whisper.failures[model.id] { return failure }
-        if whisper.isDownloading(model.id) { return "Downloading… keep Hum open" }
+        if whisper.isDownloading(model.id) {
+            let percent = Int(((whisper.progress[model.id] ?? 0) * 100).rounded())
+            return "Downloading · \(percent)% of \(model.sizeLabel)"
+        }
         return "\(model.note) · \(model.sizeLabel)"
     }
 
@@ -328,7 +353,7 @@ private struct LocalModelRow: View {
                 Button("Delete model", systemImage: "trash", role: .destructive) { whisper.delete(model.id) }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Hum.ink2)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel("\(model.name) options")
         } else {
@@ -388,6 +413,8 @@ struct LanguageView: View {
 struct DictionaryView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var draft = ""
+    /// What the draft started from; only the user's own changes are saved.
+    @State private var base = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -406,18 +433,34 @@ struct DictionaryView: View {
                 .textInputAutocapitalization(.never)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { draft = settings.dictionary }
+        .onAppear {
+            draft = settings.dictionary
+            base = draft
+        }
+        // Words that arrive from the Mac show up unless the user is changing the list.
+        .onChange(of: settings.dictionary) { _, new in
+            if draft == base {
+                draft = new
+                base = new
+            }
+        }
         .task(id: draft) {
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, draft != settings.dictionary else { return }
-            settings.dictionary = draft
+            guard !Task.isCancelled else { return }
+            save()
         }
-        .onDisappear { if draft != settings.dictionary { settings.dictionary = draft } }
+        .onDisappear(perform: save)
         .toolbar {
             if focused {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { focused = false } }
             }
         }
+    }
+
+    private func save() {
+        guard draft != base else { return }
+        base = draft
+        if draft != settings.dictionary { settings.dictionary = draft }
     }
 }
 
@@ -428,7 +471,7 @@ struct KeyboardSetupView: View {
 
     var body: some View {
         Page(title: "Hum keyboard") {
-            Box(footer: "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.") {
+            Box(title: "Setup", footer: "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.") {
                 SetupRows()
             }
             Box(title: "How it works") {

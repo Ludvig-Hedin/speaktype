@@ -12,6 +12,8 @@ final class MeetingProcessor: ObservableObject {
     @Published private(set) var progress: [UUID: (done: Int, total: Int)] = [:]
     @Published private(set) var summarizing: Set<UUID> = []
     private var running: [UUID: Task<Void, Never>] = [:]
+    /// Items stopped because background time ran out; they continue once Hum is in front.
+    private var expired: Set<UUID> = []
 
     private var library: Library { .shared }
 
@@ -28,6 +30,7 @@ final class MeetingProcessor: ObservableObject {
         background.id = UIApplication.shared.beginBackgroundTask(withName: "Meeting transcript") { [weak self] in
             // Out of background time: stop here. What is done is saved; it continues when Hum opens.
             MainActor.assumeIsolated {
+                if self?.running[id] != nil { self?.expired.insert(id) }
                 self?.running[id]?.cancel()
                 background.end()
             }
@@ -55,13 +58,26 @@ final class MeetingProcessor: ObservableObject {
         defer {
             running[id] = nil
             progress[id] = nil
+            // Hum came back while the stopped task was still winding down: carry on now.
+            if expired.remove(id) != nil, UIApplication.shared.applicationState == .active,
+               library.item(id)?.isProcessing == true {
+                process(id)
+            }
         }
         guard let item = library.item(id), let audio = library.audioURL(item) else { return }
         do {
             let asset = AVURLAsset(url: audio)
-            let duration = try await asset.load(.duration).seconds
-            guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
-                throw ProcessingError.noSound
+            let duration: Double
+            do {
+                duration = try await asset.load(.duration).seconds
+                guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
+                    throw ProcessingError.noSound
+                }
+            } catch let error as ProcessingError {
+                throw error
+            } catch {
+                // A recording cut off by a closed app that could not be read back.
+                throw item.duration <= 0 ? ProcessingError.recordingLost : ProcessingError.unreadable
             }
             if item.duration <= 0, duration.isFinite {
                 library.update(id, touch: false) { $0.duration = duration }
@@ -205,12 +221,13 @@ final class MeetingProcessor: ObservableObject {
 }
 
 enum ProcessingError: LocalizedError {
-    case noSound, unreadable
+    case noSound, unreadable, recordingLost
 
     var errorDescription: String? {
         switch self {
         case .noSound: return "This file has no sound to write down."
         case .unreadable: return "Hum couldn't read this audio."
+        case .recordingLost: return "Hum was closed during the recording, and the audio couldn't be saved."
         }
     }
 }

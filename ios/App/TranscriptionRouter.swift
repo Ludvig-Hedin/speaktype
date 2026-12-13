@@ -64,7 +64,9 @@ final class TranscriptionRouter {
 
     /// Writes one file (at most about ten minutes) down. Retries quick failures twice.
     func transcribe(_ file: URL) async throws -> String {
-        guard let route = activeRoute else { throw TranscriptionError.notSetUp }
+        guard let route = activeRoute else {
+            throw settings.route == .onDevice ? TranscriptionError.localModelMissing : TranscriptionError.notSetUp
+        }
         let languages = settings.languages
         let keywords = settings.keywords
         if route == .onDevice {

@@ -41,6 +41,11 @@ final class Library: ObservableObject {
               let saved = try? JSONDecoder.hum.decode(Saved.self, from: data) else { return }
         items = saved.items.map { item in
             var item = item
+            // Hum was closed mid-recording: keep what reached the disk and write it down.
+            if item.isRecording == true {
+                item.isRecording = nil
+                interrupted.append(item.id)
+            }
             if item.isProcessing == true {
                 item.isProcessing = false
                 interrupted.append(item.id)
@@ -53,7 +58,8 @@ final class Library: ObservableObject {
     private var fileURL: URL { root.appendingPathComponent("library.json") }
 
     var dictations: [HistoryItem] { items.filter { $0.kind == .dictation } }
-    var meetings: [HistoryItem] { items.filter(\.isMeetingLike) }
+    /// Meetings and files, without one that is being recorded right now.
+    var meetings: [HistoryItem] { items.filter { $0.isMeetingLike && $0.isRecording != true } }
 
     func item(_ id: UUID) -> HistoryItem? { items.first { $0.id == id } }
 
@@ -87,9 +93,14 @@ final class Library: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
         if item.isMeetingLike { tombstones[id.uuidString] = Date() }
-        let folder = folderURL(id)
-        saveQueue.async { try? FileManager.default.removeItem(at: folder) }
-        save()
+        // The audio goes only once the list without this item is safely on disk.
+        save(thenRemove: folderURL(id))
+    }
+
+    /// Drops a recording that was discarded or too short. Never synced, so no deletion mark.
+    func discardRecording(_ id: UUID) {
+        items.removeAll { $0.id == id }
+        save(thenRemove: folderURL(id))
     }
 
     /// After signing out: removes what other devices sent and the deletion marks, so none of
@@ -110,13 +121,10 @@ final class Library: ObservableObject {
         guard let id = UUID(uuidString: note.clientId) else { return }
         let updated = Date(timeIntervalSince1970: note.updatedAt / 1000)
         if note.deleted {
-            if let index = items.firstIndex(where: { $0.id == id }) {
-                items.remove(at: index)
-                let folder = folderURL(id)
-                saveQueue.async { try? FileManager.default.removeItem(at: folder) }
-            }
+            let existed = items.contains { $0.id == id }
+            items.removeAll { $0.id == id }
             tombstones[note.clientId] = updated
-            save()
+            save(thenRemove: existed ? folderURL(id) : nil)
             return
         }
         if let index = items.firstIndex(where: { $0.id == id }) {
@@ -158,17 +166,27 @@ final class Library: ObservableObject {
         }
         guard added else { return }
         items.sort { $0.date > $1.date }
-        trimDictations()
+        // Downloads never push out a dictation made here: it may not be uploaded yet.
+        trimDictations(evictLocal: false)
         save()
     }
 
-    private func trimDictations() {
-        var kept = 0
-        items.removeAll { item in
-            guard item.kind == .dictation else { return false }
-            kept += 1
-            return kept > Self.maxDictations
+    /// Keeps at most `maxDictations`, dropping the oldest from other devices first.
+    private func trimDictations(evictLocal: Bool = true) {
+        var excess = dictations.count - Self.maxDictations
+        guard excess > 0 else { return }
+        var drop = Set<UUID>()
+        for item in items.reversed() where excess > 0 && item.kind == .dictation && item.fromSync == true {
+            drop.insert(item.id)
+            excess -= 1
         }
+        if evictLocal {
+            for item in items.reversed() where excess > 0 && item.kind == .dictation && !drop.contains(item.id) {
+                drop.insert(item.id)
+                excess -= 1
+            }
+        }
+        items.removeAll { drop.contains($0.id) }
     }
 
     // MARK: - Files
@@ -183,13 +201,24 @@ final class Library: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Writes the list off the main thread, in order, atomically.
-    private func save() {
+    /// True when the last write failed (full disk). The next change tries again.
+    @Published private(set) var saveFailed = false
+
+    /// Writes the list off the main thread, in order, atomically. `folder` (an item's audio)
+    /// is removed only after the write succeeded, so a failed write never strands an item
+    /// without its audio.
+    private func save(thenRemove folder: URL? = nil) {
         let saved = Saved(items: items, tombstones: tombstones)
         let url = fileURL
-        saveQueue.async {
-            guard let data = try? JSONEncoder.hum.encode(saved) else { return }
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        saveQueue.async { [weak self] in
+            var ok = false
+            if let data = try? JSONEncoder.hum.encode(saved) {
+                ok = (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+            }
+            if ok, let folder { try? FileManager.default.removeItem(at: folder) }
+            Task { @MainActor in
+                if self?.saveFailed != !ok { self?.saveFailed = !ok }
+            }
         }
     }
 

@@ -142,35 +142,40 @@ struct MeetingRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.displayTitle).font(.humLabel).foregroundStyle(Hum.ink).lineLimit(1)
-                Text(meta).font(.humMeta).foregroundStyle(statusColor).lineLimit(1)
+                metaLine.font(.humMeta).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if item.isProcessing == true { ProgressView().controlSize(.small) }
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Hum.ink3)
+            if item.isProcessing == true {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Hum.ink3)
+            }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 60)
         .contentShape(Rectangle())
     }
 
-    private var meta: String {
+    /// Time and length in grey; only a failure is red.
+    private var metaLine: Text {
         var parts = [Labels.time(item.date)]
         if item.duration > 0 { parts.append(Labels.duration(item.duration)) }
+        var status: String?
         if item.isProcessing == true {
             if let progress = processor.progress[item.id], progress.total > 1 {
-                parts.append("Writing \(progress.done + 1) of \(progress.total)…")
+                status = "Transcribing \(min(progress.done + 1, progress.total)) of \(progress.total)…"
             } else {
-                parts.append("Writing…")
+                status = "Transcribing…"
             }
         } else if item.isFailed {
-            parts.append("Transcription failed")
+            return Text(parts.joined(separator: " · ") + " · ").foregroundStyle(Hum.ink2)
+                + Text("Transcription failed").foregroundStyle(Hum.red)
         } else if item.fromSync == true {
-            parts.append("From your Mac")
+            status = "From your Mac"
         }
-        return parts.joined(separator: " · ")
+        if let status { parts.append(status) }
+        return Text(parts.joined(separator: " · ")).foregroundStyle(Hum.ink2)
     }
-
-    private var statusColor: Color { item.isFailed && item.isProcessing != true ? Hum.red : Hum.ink3 }
 }
 
 extension Duration {
@@ -194,6 +199,10 @@ struct MeetingDetailView: View {
     @State private var section: Section = .summary
     @State private var titleDraft = ""
     @State private var notesDraft = ""
+    /// What the drafts started from. Only a draft the user changed is saved, so opening a
+    /// page never writes an older title or note over a newer one from the Mac.
+    @State private var titleBase = ""
+    @State private var notesBase = ""
     @State private var confirmDelete = false
     @State private var copied = false
     @FocusState private var titleFocused: Bool
@@ -211,7 +220,23 @@ struct MeetingDetailView: View {
             let item = library.item(id)
             titleDraft = item?.displayTitle ?? ""
             notesDraft = item?.notes ?? ""
-            if item?.summary == nil, item?.transcript.isEmpty == false { section = .transcript }
+            titleBase = titleDraft
+            notesBase = notesDraft
+            if let item, item.summary == nil, !item.transcript.isEmpty || !(item.partTexts ?? []).isEmpty {
+                section = .transcript
+            }
+        }
+        // A newer title or note (from the Mac) replaces a draft the user hasn't touched.
+        .onChange(of: library.item(id)?.updatedAt) { _, _ in
+            guard let item = library.item(id) else { return }
+            if titleDraft == titleBase, !titleFocused {
+                titleDraft = item.displayTitle
+                titleBase = item.displayTitle
+            }
+            if notesDraft == notesBase {
+                notesDraft = item.notes ?? ""
+                notesBase = notesDraft
+            }
         }
         .onDisappear(perform: commit)
         .alert("Delete meeting?", isPresented: $confirmDelete) {
@@ -262,6 +287,7 @@ struct MeetingDetailView: View {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .accessibilityLabel("Share")
+                .disabled(item.transcript.isEmpty)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -296,12 +322,13 @@ struct MeetingDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Hum.box, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else if let failure = item.failureReason {
+            let canRetry = library.audioURL(item) != nil
             VStack(alignment: .leading, spacing: 10) {
-                Notice(text: (item.hasPartialTranscript ? "Partial transcript. " : "Transcription failed. ") + failure, tone: .error)
-                if library.audioURL(item) != nil {
-                    Button("Retry transcript") { processor.process(id) }.buttonStyle(.humSecondary)
-                } else {
-                    Text("Audio file missing").font(.humSmall).foregroundStyle(Hum.ink2)
+                Notice(text: (item.hasPartialTranscript ? "Transcription stopped partway. " : "Transcription failed. ") + failure
+                             + (canRetry ? "" : " The recording is gone, so it can't be tried again."),
+                       tone: .error)
+                if canRetry {
+                    Button("Try again") { processor.process(id) }.buttonStyle(.humSecondary)
                 }
             }
         }
@@ -324,22 +351,23 @@ struct MeetingDetailView: View {
         } else if let summary = item.summary, !summary.isEmpty {
             MarkdownText(summary)
         } else {
-            Box {
-                VStack(spacing: 12) {
-                    EmptyState(icon: "text.alignleft", title: "No summary yet",
-                               message: item.transcript.isEmpty ? "The summary is written once the transcript is ready."
-                                                                : "Hum can sum up the decisions, names and to-dos.")
-                    if !item.transcript.isEmpty {
-                        Button("Write summary") { Task { await processor.summarize(id) } }
-                            .buttonStyle(.humPrimary)
-                            .padding(.bottom, 16)
-                    }
+            VStack(spacing: 12) {
+                EmptyState(icon: "text.alignleft", title: "No summary yet", message: summaryMessage(item))
+                if !item.transcript.isEmpty {
+                    Button("Write summary") { Task { await processor.summarize(id) } }
+                        .buttonStyle(.humPrimary)
                 }
             }
             if let error = processor.summaryErrors[id] {
                 Text(error).font(.humSmall).foregroundStyle(Hum.red)
             }
         }
+    }
+
+    private func summaryMessage(_ item: HistoryItem) -> String {
+        if !item.transcript.isEmpty { return "Hum can sum up the decisions, names and to-dos." }
+        if item.failureReason != nil { return "There's no summary because the transcript isn't finished." }
+        return "The summary is written once the transcript is ready."
     }
 
     @ViewBuilder
@@ -386,17 +414,24 @@ struct MeetingDetailView: View {
     }
 
     private func saveNotes() {
+        guard notesDraft != notesBase else { return }
         let notes = notesDraft.isEmpty ? nil : notesDraft
+        notesBase = notesDraft
         guard library.item(id)?.notes != notes else { return }
         library.update(id) { $0.notes = notes }
     }
 
     private func commit() {
         saveNotes()
+        guard titleDraft != titleBase else { return }
         let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        titleBase = titleDraft
         guard let item = library.item(id), trimmed != item.displayTitle else { return }
         library.update(id) { $0.title = trimmed.isEmpty ? nil : trimmed }
-        if trimmed.isEmpty { titleDraft = library.item(id)?.displayTitle ?? "" }
+        if trimmed.isEmpty {
+            titleDraft = library.item(id)?.displayTitle ?? ""
+            titleBase = titleDraft
+        }
     }
 }
 
@@ -508,8 +543,8 @@ private struct Step: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(number)").font(.mono(12, 500)).foregroundStyle(Hum.ink2)
-                .frame(width: 22, height: 22).background(Hum.box, in: Circle())
+            Text("\(number).").font(.humSmall).foregroundStyle(Hum.ink2)
+                .frame(minWidth: 16, alignment: .leading)
             Text(text).font(.humSmall).foregroundStyle(Hum.ink).fixedSize(horizontal: false, vertical: true)
         }
     }

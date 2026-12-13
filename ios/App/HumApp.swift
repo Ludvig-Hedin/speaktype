@@ -109,18 +109,21 @@ struct RootView: View {
                             }
                         }
                 }
+                .tint(Hum.ink)
             }
             Tab("Meetings", systemImage: "person.2", value: AppRouter.Tab.meetings) {
                 NavigationStack(path: $router.meetingsPath) {
                     MeetingsView()
                         .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0).id($0) }
                 }
+                .tint(Hum.ink)
             }
             Tab("Files", systemImage: "doc.text", value: AppRouter.Tab.files) {
                 NavigationStack(path: $router.filesPath) {
                     FilesView()
                         .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0).id($0) }
                 }
+                .tint(Hum.ink)
             }
             Tab("Settings", systemImage: "gearshape", value: AppRouter.Tab.settings) {
                 NavigationStack(path: $router.settingsPath) {
@@ -133,9 +136,11 @@ struct RootView: View {
                             }
                         }
                 }
+                .tint(Hum.ink)
             }
         }
-        .tint(Hum.ink)
+        // Apple's glass tab bar marks the open tab in Hum's one blue; pages keep ink.
+        .tint(Hum.blue)
     }
 }
 
@@ -155,7 +160,12 @@ final class SetupState: ObservableObject {
     }
 
     func refresh() {
+        #if DEBUG
+        // Screenshot runs never touch the real Keychain or the setup file.
+        if !SnapshotDirector.isActive { KeyStore.importSetupFile() }
+        #else
         KeyStore.importSetupFile()
+        #endif
         hasSpeech = TranscriptionRouter.shared.activeRoute != nil
         let keyboards = UserDefaults.standard.array(forKey: "AppleKeyboards") as? [String] ?? []
         keyboardAdded = keyboards.contains(Self.keyboardBundleID)
