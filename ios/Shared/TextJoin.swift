@@ -9,6 +9,10 @@ enum TextJoin {
               let first = text.first, !",.;:!?)]}”’".contains(first) else { return text }
         if "([{“‘/@#".contains(last) { return text }
         // " and ” open and close alike: an odd count means the last one opened a quote.
+        if last == "”", context.contains("“") {
+            // English curly quotes: ” after a “ closes the quote.
+            return " " + text
+        }
         if last == "\"" || last == "”" {
             let quotes = context.filter { $0 == last }.count
             if quotes % 2 == 1 { return text }

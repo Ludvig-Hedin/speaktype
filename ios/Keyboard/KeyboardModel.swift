@@ -49,6 +49,8 @@ final class KeyboardModel: ObservableObject {
         }
         observer = SignalObserver(Bridge.statusName) { [weak self] in self?.refresh() }
         refresh()
+        // refresh() may keep the current mode without calling set(); the timer must run anyway.
+        if case .recording = mode { schedule(0.1) } else { schedule(0.5) }
     }
 
     func disappear() {
@@ -212,6 +214,12 @@ final class KeyboardModel: ObservableObject {
                 return
             case .transcribing:
                 watched.insert(id)
+                // Hum was suspended mid-upload: stop waiting here. The text is offered when it lands.
+                if !live, Date().timeIntervalSince(status.heartbeat) > 90 {
+                    pending = nil
+                    set(.idle)
+                    return
+                }
                 set(.transcribing)
                 return
             case .finished:

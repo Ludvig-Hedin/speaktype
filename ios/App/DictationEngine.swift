@@ -23,6 +23,7 @@ final class DictationEngine: ObservableObject {
     private let engine = AVAudioEngine()
     private let sink = RecordingSink()
     private var fileURL: URL?
+    private var recordingFormat: AVAudioFormat?
     private var heartbeat: Timer?
     private var observer: SignalObserver?
     private var handledRequests: Set<UUID> = []
@@ -124,7 +125,7 @@ final class DictationEngine: ObservableObject {
             return false
         }
         startHeartbeat()
-        if status.phase == .off {
+        if status.phase != .recording, status.phase != .transcribing {
             publish(DictationStatus(phase: .ready, expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
         }
         return true
@@ -142,8 +143,13 @@ final class DictationEngine: ObservableObject {
 
     private func restartAfterRouteChange() {
         guard status.phase != .off else { return }
-        // Keep what was said so far: finish the recording before the format can change.
-        if status.phase == .recording { stopRecording(status.requestID) }
+        let newFormat = engine.inputNode.outputFormat(forBus: 0)
+        // Same format (AirPods switching mode, for example): keep writing to the same file.
+        // A different format can't share the file, so finish the recording so far.
+        if status.phase == .recording, let recordingFormat,
+           recordingFormat.sampleRate != newFormat.sampleRate || recordingFormat.channelCount != newFormat.channelCount {
+            stopRecording(status.requestID)
+        }
         do {
             try startEngine()
         } catch {
@@ -169,6 +175,7 @@ final class DictationEngine: ObservableObject {
                 AVEncoderBitRateKey: 48_000,
             ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
             fileURL = url
+            recordingFormat = format
             sink.begin(file)
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -193,7 +200,17 @@ final class DictationEngine: ObservableObject {
         }
         publish(DictationStatus(phase: .transcribing, requestID: id, startedAt: status.startedAt,
                                 expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
-        transcription = Task { await transcribe(url, request: id) }
+        // Finish the upload even if iOS suspends Hum (after a call took the microphone).
+        // If time runs out, end the task so iOS suspends Hum instead of killing it; the upload
+        // then carries on when Hum runs again.
+        let background = BackgroundTask()
+        background.id = UIApplication.shared.beginBackgroundTask(withName: "Transcription") {
+            MainActor.assumeIsolated { background.end() }
+        }
+        transcription = Task {
+            await transcribe(url, request: id)
+            background.end()
+        }
     }
 
     private func cancelRecording(_ id: UUID) {
@@ -236,14 +253,16 @@ final class DictationEngine: ObservableObject {
     /// Turns the microphone off. A dictation in progress is still written down: the
     /// recording so far is transcribed and a running transcription finishes.
     func turnOff(reason: String? = nil) {
-        if status.phase == .recording { stopRecording(status.requestID) }
+        let wasRecording = status.phase == .recording
+        if wasRecording { stopRecording(status.requestID) }
         if status.phase == .recording { discardFile() }
         heartbeat?.invalidate()
         heartbeat = nil
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        guard status.phase != .transcribing else { return }
+        // Keep a dictation that is still being written down, or the reason it failed.
+        guard status.phase != .transcribing, !(wasRecording && status.phase == .failed) else { return }
         var off = DictationStatus.off
         off.error = reason
         publish(off)
@@ -275,6 +294,18 @@ final class DictationEngine: ObservableObject {
                 Bridge.write(beat, to: Bridge.statusName)
             }
         }
+    }
+}
+
+/// One background-time grant, ended exactly once (by the upload or by iOS's deadline).
+@MainActor
+final class BackgroundTask {
+    var id: UIBackgroundTaskIdentifier = .invalid
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
