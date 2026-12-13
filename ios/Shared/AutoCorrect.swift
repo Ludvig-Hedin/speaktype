@@ -12,6 +12,9 @@ struct AutoCorrect {
     /// The system dictionary (Swedish and English); gets a lowercased word.
     var isWord: (String) -> Bool
 
+    /// Prefer the sentence language when ranking candidates, while accepting either language.
+    var fitsLanguage: ((String) -> Bool)?
+
     init(personal: [String: Int] = [:], fixes: [String: String] = [:], isWord: @escaping (String) -> Bool) {
         self.personal = personal
         self.fixes = fixes
@@ -61,7 +64,8 @@ struct AutoCorrect {
             let inDictionary = isWord(candidate)
             guard inDictionary || count >= Self.knownCount else { return }
             let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) - 2 * cost
-            if score > (best?.score ?? -.infinity) { best = (candidate, score) }
+            let ranked = score + (fitsLanguage?(candidate) == true ? 1.4 : 0)
+            if ranked > (best?.score ?? -.infinity) { best = (candidate, ranked) }
         }
         for (candidate, cost) in Self.variants(of: word) where candidate.count >= 1 {
             consider(candidate, cost: cost)

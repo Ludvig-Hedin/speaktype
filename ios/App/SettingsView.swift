@@ -472,9 +472,10 @@ struct KeyboardSetupView: View {
 
     var body: some View {
         Page(title: "Hum keyboard") {
-            Box(title: "Setup", footer: "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.") {
+            Box(title: "Setup", footer: "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access lets Hum share dictations and reactions with the keyboard. Typing suggestions stay on this iPhone.") {
                 SetupRows()
             }
+            ReactionSetup()
             Box(title: "How it works") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Tap the microphone on the Hum keyboard in any app. Hum opens for a moment, then you go back and talk.")

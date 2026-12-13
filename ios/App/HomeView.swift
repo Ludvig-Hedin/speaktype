@@ -328,7 +328,7 @@ struct SetupBox: View {
 
     var body: some View {
         Box(title: "Setup", footer: setup.keyboardReady ? nil
-            : "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.") {
+            : "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access lets Hum share dictations and reactions with the keyboard. Typing suggestions stay on this iPhone.") {
             SetupRows()
             RowDivider()
             SetupRow(title: "Speech to text", done: setup.hasSpeech, doneLabel: "Ready", action: "Set up") {

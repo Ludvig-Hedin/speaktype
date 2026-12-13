@@ -75,10 +75,10 @@ final class HumAccount: ObservableObject {
     private(set) var sessionID = UUID()
 
     init() {
-        if credential != nil { phase = .signedIn }
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-uiSnapshots") { phase = .signedOut }
+        if ProcessInfo.processInfo.arguments.contains("-uiSnapshots") { return }
         #endif
+        if credential != nil { phase = .signedIn }
     }
 
     private var credential: Credential? {

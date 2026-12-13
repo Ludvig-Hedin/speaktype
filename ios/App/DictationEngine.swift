@@ -32,6 +32,9 @@ final class DictationEngine: ObservableObject {
     private var notifications: [NSObjectProtocol] = []
 
     private init() {
+        #if DEBUG
+        if SnapshotDirector.isActive { return }
+        #endif
         observer = SignalObserver(Bridge.requestName) { [weak self] in self?.handleRequest() }
         let center = NotificationCenter.default
         notifications.append(center.addObserver(

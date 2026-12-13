@@ -22,7 +22,7 @@ final class KeyboardViewController: UIInputViewController {
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height(strip: model.hasStrip))
+        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height(strip: hasStrip))
         height.priority = .init(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -34,19 +34,24 @@ final class KeyboardViewController: UIInputViewController {
         self.host = host
         self.height = height
         // The strip above the keys comes and goes; the keyboard grows only while it shows.
-        watchHeight = model.objectWillChange
+        watchHeight = model.objectWillChange.merge(with: typing.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateHeight() }
     }
 
+    private var hasStrip: Bool {
+        model.hasStrip || (!model.showsPanel && (typing.panel != nil || typing.showPredictions))
+    }
+
     private func updateHeight() {
-        let wanted = KeyboardView.height(strip: model.hasStrip)
+        let wanted = KeyboardView.height(strip: hasStrip)
         guard let height, height.constant != wanted else { return }
         height.constant = wanted
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        guard !SnapshotMode.active else { return }
         model.disappear()
         model.appear()
         typing.corrector.load()
@@ -67,6 +72,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        guard !SnapshotMode.active else { return }
         model.disappear()
         typing.endEditing()
     }

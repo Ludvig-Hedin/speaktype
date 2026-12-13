@@ -175,6 +175,14 @@ final class KeyboardModel: ObservableObject {
     func space() { controller?.textDocumentProxy.insertText(" ") }
     func newline() { controller?.textDocumentProxy.insertText("\n") }
     func delete() { controller?.textDocumentProxy.deleteBackward() }
+    func showReactions(completion: @escaping @MainActor (Bool) -> Void) {
+        guard let controller, let url = URL(string: "\(Bridge.urlScheme)://reactions") else {
+            completion(false)
+            return
+        }
+        controller.openHostApp(url, completion: completion)
+    }
+
     func nextKeyboard() { controller?.advanceToNextInputMode() }
 
     @discardableResult

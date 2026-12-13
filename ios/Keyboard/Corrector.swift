@@ -21,6 +21,7 @@ final class Corrector {
     /// The fix just made, until the next key.
     private(set) var lastFix: Fix?
     private var engine = AutoCorrect(isWord: { _ in false })
+    private(set) var predictions = WordPredictions(personal: [:])
     private let checker = UITextChecker()
     private let languages: [String]
     private var cache: [String: Bool] = [:]
@@ -43,6 +44,7 @@ final class Corrector {
         engine.fixes = saved.fixes
         for (word, count) in learned { engine.personal[word, default: 0] += count }
         for word in kept { engine.fixes[word] = word }
+        predictions = WordPredictions(personal: engine.personal)
     }
 
     func save() {
@@ -63,6 +65,13 @@ final class Corrector {
         lastFix = nil
         let before = proxy.documentContextBeforeInput ?? ""
         guard isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
+        let prefix = String(before.dropLast(typed.count + punctuation.count).suffix(96))
+        if let preferred = WordPredictions.preferredLanguage(before: prefix),
+           let locale = languages.first(where: { $0.hasPrefix(preferred) }) {
+            engine.fitsLanguage = { [weak self] in self?.isWord($0, language: locale) == true }
+        } else {
+            engine.fitsLanguage = nil
+        }
         if let corrected = engine.correction(for: typed), corrected != typed {
             let removedCount = typed.count + punctuation.count
             let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
@@ -120,7 +129,8 @@ final class Corrector {
 
     /// No fixing in fields that ask for none, or for addresses, links and codes; never with a
     /// selection or with the cursor inside a word.
-    private func isAllowed(in proxy: UITextDocumentProxy) -> Bool {
+    func isAllowed(in proxy: UITextDocumentProxy) -> Bool {
+        if proxy.isSecureTextEntry == true { return false }
         if !(proxy.selectedText ?? "").isEmpty { return false }
         if let next = proxy.documentContextAfterInput?.first, next.isLetter || next.isNumber { return false }
         if proxy.autocorrectionType == .no { return false }
@@ -150,13 +160,17 @@ final class Corrector {
     }
 
     private func isDictionaryWord(_ word: String) -> Bool {
-        if let known = cache[word] { return known }
+        languages.contains { isWord(word, language: $0) }
+    }
+
+    private func isWord(_ word: String, language: String) -> Bool {
+        let key = language + ":" + word
+        if let known = cache[key] { return known }
         let range = NSRange(location: 0, length: (word as NSString).length)
-        let known = languages.contains { language in
-            checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: language).location == NSNotFound
-        }
+        let known = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0,
+                                                    wrap: false, language: language).location == NSNotFound
         if cache.count > 5_000 { cache.removeAll() }
-        cache[word] = known
+        cache[key] = known
         return known
     }
 }

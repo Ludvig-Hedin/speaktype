@@ -2,6 +2,15 @@ import CoreFoundation
 import Foundation
 import Security
 
+/// Keep the in-app keyboard previews isolated from the installed keyboard and account.
+enum SnapshotMode {
+    #if DEBUG
+    static let active = ProcessInfo.processInfo.arguments.contains("-uiSnapshots")
+    #else
+    static let active = false
+    #endif
+}
+
 /// What the keyboard asks the Hum app to do. The keyboard has no microphone, so the app
 /// records and transcribes; the two talk through small files in the shared App Group.
 struct DictationRequest: Codable, Equatable {
@@ -100,6 +109,7 @@ enum Bridge {
     }
 
     private static func store(_ data: Data, _ name: String) throws {
+        if SnapshotMode.active { throw CocoaError(.fileWriteNoPermission) }
         let status = SecItemUpdate(query(name) as CFDictionary, [kSecValueData: data] as CFDictionary)
         if status == errSecItemNotFound {
             var item = query(name)
@@ -113,6 +123,7 @@ enum Bridge {
     }
 
     private static func load(_ name: String) -> Data? {
+        if SnapshotMode.active { return nil }
         var lookup = query(name)
         lookup[kSecReturnData] = true
         lookup[kSecMatchLimit] = kSecMatchLimitOne

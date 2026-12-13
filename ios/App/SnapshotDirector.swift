@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 final class SnapshotDirector {
     static let shared = SnapshotDirector()
-    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-uiSnapshots") }
+    static var isActive: Bool { SnapshotMode.active }
 
     private var setupComplete = false
     private let now = Date()
@@ -115,10 +115,33 @@ final class SnapshotDirector {
                 self.reset(r, setup: true); r.tab = .home
                 self.showKeyboard(page: .letters, shift: .locked, mode: .failed("Hum didn't answer. Tap to try again."), micLive: false)
             },
+            Shot(name: "25-keys-emoji") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: true)
+                self.keyboard?.typing.panel = .emoji
+            },
+            Shot(name: "26-keys-me") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: true)
+                self.keyboard?.typing.panel = .me
+            },
+            Shot(name: "27-keys-retro") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: true)
+                self.keyboard?.typing.panel = .retro
+            },
+            Shot(name: "28-keys-search") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: true)
+                self.keyboard?.typing.panel = .emoji
+                self.keyboard?.typing.searchEmoji()
+                self.keyboard?.typing.type("hjärta")
+            },
         ]
 
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows).first else { exit(1) }
+        window.isUserInteractionEnabled = false
         self.window = window
         try? await Task.sleep(for: .seconds(1.5))
         for shot in shots where only?.contains(shot.name) ?? true {

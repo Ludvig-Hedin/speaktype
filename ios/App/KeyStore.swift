@@ -59,6 +59,7 @@ enum KeyStore {
     }
 
     private static func read(_ account: String) -> Data? {
+        if SnapshotMode.active { return nil }
         var lookup = query(account)
         lookup[kSecReturnData] = true
         lookup[kSecMatchLimit] = kSecMatchLimitOne
@@ -68,6 +69,7 @@ enum KeyStore {
     }
 
     private static func write(_ data: Data, _ account: String) -> Bool {
+        if SnapshotMode.active { return false }
         // Replace in place, so a failed save never loses what was there.
         let updated = SecItemUpdate(query(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
         if updated == errSecSuccess { return true }
@@ -79,12 +81,14 @@ enum KeyStore {
     }
 
     private static func remove(_ account: String) {
+        if SnapshotMode.active { return }
         SecItemDelete(query(account) as CFDictionary)
     }
 
     /// A Mac can place `hum-setup.json` ({"openRouterKey": "..."}) in the app's Documents
     /// folder while installing a development build. Move it into the Keychain and delete it.
     static func importSetupFile() {
+        if SnapshotMode.active { return }
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let file = documents.appendingPathComponent("hum-setup.json")
         guard let data = try? Data(contentsOf: file) else { return }
@@ -97,6 +101,7 @@ enum KeyStore {
     /// The autocorrect word list made on the Mac from the user's own messages
     /// (Tools/build-lexicon.swift), copied into Documents. Added to the keyboard's words.
     static func importWordsFile() {
+        if SnapshotMode.active { return }
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let file = documents.appendingPathComponent("hum-words.txt")
         guard let data = try? Data(contentsOf: file) else { return }

@@ -75,6 +75,11 @@ struct HumApp: App {
             }
             return
         }
+        if url.scheme == Bridge.urlScheme, url.host == "reactions" {
+            router.tab = .settings
+            router.settingsPath = [.keyboard]
+            return
+        }
         engine.handle(url)
     }
 }
@@ -161,24 +166,19 @@ final class SetupState: ObservableObject {
 
     func refresh() {
         #if DEBUG
-        // Screenshot runs never touch the real Keychain or the setup file.
-        if !SnapshotDirector.isActive {
-            KeyStore.importSetupFile()
-            KeyStore.importWordsFile()
+        if SnapshotDirector.isActive {
+            SnapshotDirector.shared.applySetup(self)
+            return
         }
-        #else
+        #endif
         KeyStore.importSetupFile()
         KeyStore.importWordsFile()
-        #endif
         hasSpeech = TranscriptionRouter.shared.activeRoute != nil
         let keyboards = UserDefaults.standard.array(forKey: "AppleKeyboards") as? [String] ?? []
         keyboardAdded = keyboards.contains(Self.keyboardBundleID)
         // Only a keyboard with Full Access can write to the shared Keychain group.
         fullAccess = Bridge.read(KeyboardReport.self, from: Bridge.keyboardName)?.fullAccess == true
         if fullAccess { keyboardAdded = true }
-        #if DEBUG
-        if SnapshotDirector.isActive { SnapshotDirector.shared.applySetup(self) }
-        #endif
     }
 
     var keyboardReady: Bool { keyboardAdded && fullAccess }

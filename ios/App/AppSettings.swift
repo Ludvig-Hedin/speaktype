@@ -50,7 +50,8 @@ final class AppSettings: ObservableObject {
     nonisolated static var store: UserDefaults {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-uiSnapshots") {
-            return UserDefaults(suiteName: "HumSnapshots") ?? .standard
+            guard let isolated = UserDefaults(suiteName: "HumSnapshots") else { preconditionFailure("Missing snapshot defaults") }
+            return isolated
         }
         #endif
         return .standard

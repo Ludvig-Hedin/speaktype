@@ -29,15 +29,159 @@ final class Typing: ObservableObject {
     var isUpper: Bool { shift != .off }
 
     func endEditing() {
+        panel = nil
+        generatedSpace = nil
+        search = nil
+        trace = nil
+        proposal = nil
+        swipeResult = nil
         lastSpace = nil
         corrector.otherKey()
         corrector.save()
+    }
+
+    // MARK: - Emoji and search
+
+    enum Panel: String, CaseIterable { case emoji = "Emoji", me = "Me", retro = "Retro" }
+    @Published var panel: Panel?
+    @Published private(set) var showPredictions = true
+    @Published private(set) var search: String?
+    @Published private(set) var recent: [String] = []
+    @Published private(set) var proposal: PredictionInput?
+    @Published private(set) var trace: LetterTrace?
+    private var swipeResult: PredictionInput?
+
+    private var generatedSpace: PredictionInput?
+
+    private var isPreview: Bool { SnapshotMode.active }
+
+    func toggleEmoji() {
+        corrector.otherKey()
+        lastShiftTap = nil
+        lastSpace = nil
+        swipeResult = nil
+        trace = nil
+        generatedSpace = nil
+        if panel == nil {
+            if !isPreview { recent = UserDefaults.standard.stringArray(forKey: "recentEmoji") ?? [] }
+            panel = .emoji
+        } else {
+            panel = nil
+            page = .letters
+            search = nil
+            updateAutoCapital()
+        }
+    }
+
+    func stopSearch() { search = nil }
+
+    func searchEmoji() {
+        search = ""
+        page = .letters
+    }
+
+    func chooseEmoji(_ emoji: String) {
+        guard let proxy else { return }
+        click()
+        corrector.otherKey()
+        proxy.insertText(emoji)
+        if !isPreview {
+            let saved = EmojiCatalog.recording(emoji, in: UserDefaults.standard.stringArray(forKey: "recentEmoji") ?? [])
+            UserDefaults.standard.set(saved, forKey: "recentEmoji")
+        }
+        // Don't move the other emoji under the user's finger during a sequence of taps.
+        search = nil
+    }
+
+    // MARK: - Predictions and swipe writing
+
+    func refreshSuggestions() {
+        guard !isPreview, panel == nil, let proxy else { return }
+        let allowed = corrector.isAllowed(in: proxy)
+        if showPredictions != allowed { showPredictions = allowed }
+        guard allowed else { proposal = nil; swipeResult = nil; generatedSpace = nil; return }
+        let context = KeyboardContext(proxy)
+        if let space = generatedSpace, !space.matches(context), !space.pending(context) { generatedSpace = nil }
+        if let result = swipeResult, result.matches(context) || result.pending(context) {
+            proposal = result
+            return
+        }
+        swipeResult = nil
+        guard let prefix = PredictionInput.prefix(in: context.before) else { proposal = nil; return }
+        let words = corrector.predictions.suggestions(before: String(context.before.suffix(120)))
+        proposal = words.isEmpty ? nil : PredictionInput(context: context, replacing: prefix, words: words)
+    }
+
+    func display(_ word: String) -> String {
+        switch shift {
+        case .locked: return word.uppercased()
+        case .once: return word.prefix(1).uppercased() + word.dropFirst()
+        case .off: return word
+        }
+    }
+
+    func accept(_ word: String) {
+        guard let proxy, let proposal, proposal.words.contains(word), corrector.isAllowed(in: proxy),
+              proposal.matches(KeyboardContext(proxy)) else { refreshSuggestions(); return }
+        click()
+        corrector.otherKey()
+        let insertion = proposal.inserting(display(word), swipe: swipeResult != nil)
+        swipeResult = nil
+        lastSpace = nil
+        for _ in proposal.replacing { proxy.deleteBackward() }
+        proxy.insertText(insertion)
+        generatedSpace = insertion.hasSuffix(" ") ? proposal.afterInserting(insertion, choices: []) : nil
+        if shift == .once { shift = .off }
+        refreshSuggestions()
+    }
+
+    func trace(start: String, point: CGPoint, unit: CGFloat) {
+        if trace?.start != start { trace = LetterTrace(start: start, keys: start) }
+        trace?.add(point, unit: unit)
+    }
+
+    func cancelTrace(start: String) {
+        if trace?.start == start { trace = nil }
+    }
+
+    func finishTrace(start: String, point: CGPoint, unit: CGFloat) {
+        defer { cancelTrace(start: start) }
+        guard var path = trace, path.start == start else { type(start); return }
+        path.add(point, unit: unit)
+        guard path.distance >= unit * 0.9, path.keys.count >= 2, search == nil,
+              let proxy, corrector.isAllowed(in: proxy) else { type(start); return }
+        let context = KeyboardContext(proxy)
+        guard PredictionInput.prefix(in: context.before) != nil else { type(start); return }
+        let options = corrector.predictions.swipe(keys: path.keys, before: String(context.before.suffix(120))).map(display)
+        guard let word = options.first else { type(start); return }
+        click()
+        lastShiftTap = nil
+        lastSpace = nil
+        corrector.otherKey()
+        let base = PredictionInput(context: context, replacing: "", words: [])
+        let insertion = base.inserting(word, swipe: true)
+        proxy.insertText(insertion)
+        let result = base.afterInserting(insertion, choices: options)
+        generatedSpace = insertion.hasSuffix(" ") ? result : nil
+        swipeResult = result
+        proposal = result
+        if shift == .once { shift = .off }
     }
 
     // MARK: - Keys
 
     func type(_ key: String) {
         click()
+        if let query = search {
+            if query.count < 48 { search?.append(key) }
+            return
+        }
+        if let space = generatedSpace, let proxy, (proxy.selectedText ?? "").isEmpty,
+           space.matches(KeyboardContext(proxy)), [".", ",", "!", "?", ":", ";"].contains(key) {
+            proxy.deleteBackward()
+        }
+        generatedSpace = nil
+        swipeResult = nil
         let text = isUpper && page == .letters ? key.uppercased() : key
         // Punctuation waits: the word before it is checked at the next space or return, so
         // "jg.example@…" is never touched.
@@ -53,6 +197,9 @@ final class Typing: ObservableObject {
     }
 
     func space() {
+        if search != nil { type(" "); return }
+        swipeResult = nil
+        generatedSpace = nil
         click()
         defer { updateAutoCapital() }
         guard let proxy else { return }
@@ -78,6 +225,9 @@ final class Typing: ObservableObject {
     }
 
     func newline() {
+        if search != nil { search = nil; return }
+        swipeResult = nil
+        generatedSpace = nil
         click()
         if let proxy { corrector.wordEnded(proxy: proxy, separator: "\n") }
         proxy?.insertText("\n")
@@ -89,6 +239,17 @@ final class Typing: ObservableObject {
         click()
         lastSpace = nil
         defer { updateAutoCapital() }
+        if let text = search {
+            search = String(text.dropLast())
+            return
+        }
+        generatedSpace = nil
+        if let result = swipeResult, let proxy, (proxy.selectedText ?? "").isEmpty, result.matches(KeyboardContext(proxy)) {
+            swipeResult = nil
+            for _ in result.replacing { proxy.deleteBackward() }
+            return
+        }
+        swipeResult = nil
         // Right after an autocorrect fix, delete brings back what was typed.
         if let proxy, corrector.undoIfJustFixed(proxy: proxy) { return }
         proxy?.deleteBackward()
@@ -117,6 +278,8 @@ final class Typing: ObservableObject {
 
     /// Called when the cursor or the text changes, so the shift key matches the sentence.
     func updateAutoCapital() {
+        refreshSuggestions()
+        if search != nil { return }
         guard shift != .locked else { return }
         let wanted = wantsCapital
         if wanted, shift == .off { shift = .once }
@@ -147,6 +310,10 @@ final class Typing: ObservableObject {
     func setPreview(page: Page, shift: Shift) {
         self.page = page
         self.shift = shift
+        self.panel = nil
+        self.search = nil
+        self.proposal = PredictionInput(context: KeyboardContext(document: UUID(), before: "", following: ""),
+                                        replacing: "", words: ["Jag", "Hej", "I"])
     }
     #endif
 

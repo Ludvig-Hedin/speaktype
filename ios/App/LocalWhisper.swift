@@ -57,6 +57,7 @@ final class LocalWhisper: ObservableObject {
     private static let readyFile = ".hum-ready"
 
     init() {
+        if SnapshotMode.active { return }
         downloaded = Set(LocalModels.all.map(\.id).filter { FileManager.default.fileExists(atPath: Self.readyMarker($0).path) })
     }
 
