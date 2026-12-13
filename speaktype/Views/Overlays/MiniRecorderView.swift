@@ -128,6 +128,14 @@ struct MiniRecorderView: View {
     }
 
     #if DEBUG
+    static func pastePreview() -> some View {
+        var view = MiniRecorderView()
+        view._isShowingMessage = State(initialValue: true)
+        view._statusMessage = State(initialValue: MiniRecorderWindowController.unconfirmedPasteMessage(pressReturn: false))
+        view._recoveryText = State(initialValue: "Hallå hallå, test test.")
+        return view.recorderCanvas
+    }
+
     /// Snapshot-only: a pill that is listening, optionally with the "Can't hear you" warning.
     static func listeningPreview(micWarning: Bool) -> MiniRecorderView {
         var view = MiniRecorderView()
@@ -164,7 +172,7 @@ struct MiniRecorderView: View {
     }
 
     /// Neutral notes ("No speech detected", the ⌘V hint) vs. real failures.
-    private static func isErrorMessage(_ text: String) -> Bool {
+    static func isErrorMessage(_ text: String) -> Bool {
         let neutral = ["No speech detected", "Copied.", "Dictation stopped", "Transcript saved"]
         return !neutral.contains(where: { text.hasPrefix($0) })
     }
@@ -227,12 +235,13 @@ struct MiniRecorderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .recordingEscapeRequested)) { _ in
             handleEscape()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .meetingReplaceMessage)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .meetingReplaceMessage)) { event in
             guard isShowingMessage, !awaitingPasteResult || showsPasted else { return }
             contentGeneration += 1
             frozenState = nil
             clearMessage()
-            meeting.start()
+            // Meetings page "Join and record" sends the calendar event's details along.
+            meeting.start(details: event.object as? MeetingDetails)
         }
         .onReceive(NotificationCenter.default.publisher(for: .meetingFinished)) { event in
             if let message = event.object as? String { showStartError(message) } else { onCancel?() }
@@ -403,8 +412,11 @@ struct MiniRecorderView: View {
                         .multilineTextAlignment(.leading)
                     if let copyText {
                         Button("Copy") {
-                            ClipboardService.shared.copy(text: copyText)
-                            showMessage("Copied. Press ⌘V to paste.", seconds: 3)
+                            if ClipboardService.shared.copy(text: copyText) {
+                                showMessage("Copied. Press ⌘V to paste.", seconds: 3)
+                            } else {
+                                showMessage("Couldn’t copy. Try again.", seconds: 8, copyText: copyText)
+                            }
                         }
                         .buttonStyle(.stPlain)
                         .font(.app(size: 12, weight: .semibold))
@@ -927,18 +939,20 @@ struct MiniRecorderView: View {
 
     /// After handing text to the paste flow, wait briefly for its result (the paste flow closes
     /// the panel, or asks for the "press ⌘V" hint) without blocking a new recording.
-    private func awaitPasteResult() {
+    private func awaitPasteResult(pressReturn: Bool = false) {
         dismissTask?.cancel()
         contentGeneration += 1
         frozenState = nil
         isShowingMessage = true
         awaitingPasteResult = true
         showsPasted = false
-        // Fallback if no paste result ever arrives: close quietly.
+        // No callback must not look like a successful paste.
         dismissTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            dismissAfterFade()
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, awaitingPasteResult else { return }
+            onCancelPaste?()
+            let message = pressReturn ? "Couldn’t confirm send." : MiniRecorderWindowController.savedTranscriptMessage
+            showPasteNotice(message)
         }
     }
 
@@ -958,7 +972,12 @@ struct MiniRecorderView: View {
         guard awaitingPasteResult,
             let message = notification.userInfo?["message"] as? String
         else { return }
-        showMessage(message, seconds: 8, copyText: savedTranscript)
+        showPasteNotice(message)
+    }
+
+    private func showPasteNotice(_ message: String) {
+        let saved = message == MiniRecorderWindowController.savedTranscriptMessage
+        showMessage(message, seconds: saved ? 2.5 : 8, copyText: savedTranscript)
     }
 
     private func stopAndTranscribe() {
@@ -1110,7 +1129,7 @@ struct MiniRecorderView: View {
                     isProcessing = false
                     return
                 }
-                awaitPasteResult()
+                awaitPasteResult(pressReturn: true)
                 onCommit?("", id, releasedAt, true)
                 // The audio is only the word "send": nothing worth keeping in History.
                 await history.deleteItem(id: id)
@@ -1158,7 +1177,7 @@ struct MiniRecorderView: View {
                 return
             }
 
-            awaitPasteResult()
+            awaitPasteResult(pressReturn: pressReturn)
             onCommit?(finalText, id, releasedAt, pressReturn)
         } catch is CancellationError {
             await history.failDictation(id: id, reason: "Dictation stopped")

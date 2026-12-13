@@ -52,6 +52,8 @@ struct DashboardView: View {
                 weeklyData: metrics.weeklyData
             )
 
+            NextMeetingSection(openMeetings: { selection = .meetings })
+
             VStack(alignment: .leading, spacing: 12) {
                 SectionLabel("Recent transcriptions") {
                     if !historyService.items.isEmpty {
@@ -84,7 +86,7 @@ struct DashboardView: View {
                     VStack(spacing: 0) {
                         let recent = Array(historyService.items.prefix(5))
                         ForEach(Array(recent.enumerated()), id: \.element.id) { index, item in
-                            RecentTranscriptionRow(item: item)
+                            RecentTranscriptionRow(item: item, processing: historyService.retryingItemIDs.contains(item.id))
                             if index < recent.count - 1 {
                                 RowDivider().padding(.horizontal, 16)
                             }
@@ -108,6 +110,8 @@ struct DashboardView: View {
                 print("File selection error: \(error.localizedDescription)")
             }
         }
+        // Reads the calendar only when already allowed (never prompts) for "Next meeting".
+        .onAppear { CalendarService.shared.refresh() }
         // No model load on appear: opening the window must not pull ~1 GB into memory. The
         // model loads on demand when a transcription actually runs locally.
         .task(id: historyService.statsRevision) {
@@ -224,6 +228,44 @@ struct DashboardView: View {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         return CMTimeGetSeconds(duration)
+    }
+}
+
+// MARK: - Next meeting
+
+/// The next calendar meeting within 12 hours. Hidden without calendar access or a meeting.
+private struct NextMeetingSection: View {
+    let openMeetings: () -> Void
+    @ObservedObject private var calendar = CalendarService.shared
+
+    // The check sits outside the timeline: a hidden section must add no stack gap.
+    var body: some View {
+        if calendar.nextMeeting(within: 12 * 3_600) != nil {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if let next = calendar.nextMeeting(within: 12 * 3_600, now: context.date) {
+                    section(next, now: context.date)
+                }
+            }
+        }
+    }
+
+    private func section(_ next: UpcomingMeeting, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel("Next meeting") {
+                Button(action: openMeetings) {
+                    HStack(spacing: 4) {
+                        Text("View all")
+                        Image(systemName: "chevron.right")
+                            .font(.app(size: 9, weight: .semibold))
+                    }
+                    .font(Typography.labelMedium)
+                    .foregroundStyle(Color.textSecondary)
+                }
+                .buttonStyle(.stPlain)
+            }
+            UpcomingMeetingRow(meeting: next, isNext: true, now: now)
+                .themedCard(padding: 0)
+        }
     }
 }
 
@@ -344,31 +386,38 @@ struct StatBlock: View {
 
 struct RecentTranscriptionRow: View {
     let item: HistoryItem
+    let processing: Bool
     private var audioPlayer: AudioPlayerService { .shared }
     @State private var isHovered = false
     @State private var showCopySuccess = false
+    @State private var copyFailed = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(item.isFailed ? "Transcription failed" : (item.transcript.isEmpty ? "Empty transcription" : item.transcript))
+                Text(copyFailed ? "Couldn’t copy. Try again." : item.recentText(processing: processing))
                     .font(Typography.bodyMedium)
-                    .foregroundStyle(item.isFailed ? Color.textSecondary : Color.textPrimary)
+                    .foregroundStyle(item.canCopy ? Color.textPrimary : Color.textSecondary)
                     .lineLimit(2)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text([timeAgo(item.date), (item.wordCount == 1 ? "1 word" : "\(item.wordCount) words"), formatDuration(item.duration)]
-                    .joined(separator: "  ·  "))
+                Text([timeAgo(item.date), item.canCopy ? (item.wordCount == 1 ? "1 word" : "\(item.wordCount) words") : nil,
+                      formatDuration(item.duration)].compactMap { $0 }.joined(separator: "  ·  "))
                     .font(Typography.cardMeta)
                     .monospacedDigit()
                     .foregroundStyle(Color.textMuted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Quick actions: present but quiet until the row is hovered.
+            // Copy and retry must also be visible without hovering.
             HStack(spacing: 2) {
-                if !item.isFailed {
+                if item.canRetry(processing: processing) {
+                    rowAction(icon: "arrow.clockwise", help: "Retry transcription", tint: Color.textSecondary) {
+                        Task { await HistoryService.shared.retryTranscription(id: item.id) }
+                    }
+                }
+                if item.canCopy {
                     rowAction(
                         icon: showCopySuccess ? "checkmark" : "doc.on.doc",
                         help: showCopySuccess ? "Copied" : "Copy",
@@ -385,7 +434,6 @@ struct RecentTranscriptionRow: View {
                     )
                 }
             }
-            .opacity(isHovered || showCopySuccess || isPlayingThisItem ? 1 : 0.35)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -430,17 +478,16 @@ struct RecentTranscriptionRow: View {
     }
 
     private func copyToClipboard() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(item.transcript, forType: .string)
-
+        let copied = ClipboardService.shared.copy(text: item.transcript)
         withAnimation {
-            showCopySuccess = true
+            copyFailed = !copied
+            showCopySuccess = copied
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             withAnimation {
                 showCopySuccess = false
+                copyFailed = false
             }
         }
     }

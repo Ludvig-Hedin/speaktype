@@ -38,6 +38,17 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     var meetingFrame: Int64? = nil
     var queuedRetry: DictationRetry? = nil
 
+    // Meeting details (Meetings page). All optional plain values: persisted history decodes
+    // all-or-nothing, so older JSON without these keys must keep loading.
+    // Downgrade: an older Hum ignores these keys when reading and drops them the next time it
+    // saves that item, so title, event, people and folder are lost. Notes and summary files in
+    // the meeting's folder survive a downgrade.
+    var title: String? = nil
+    var calendarEventID: String? = nil
+    var attendees: [String]? = nil
+    /// Name of the meetings folder this meeting is filed in; nil means no folder.
+    var folder: String? = nil
+
     private(set) var wordCount = 0
     private(set) var hasAudio = false
 
@@ -45,6 +56,7 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
         case id, date, transcript, duration, audioFileURL, modelUsed, transcriptionTime
         case provider, estimatedCostUSD, rawTranscript, polishedTranscript, summary
         case failureReason, recordingLanguage, queuedRetry, isMeeting, meetingFrame
+        case title, calendarEventID, attendees, folder
     }
 
     mutating func prepareForDisplay(audioExists: Bool? = nil) {
@@ -62,9 +74,20 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
     }
-    
-    static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
-        lhs.id == rhs.id
+
+    // Keep synthesized value equality. SwiftUI uses id for row identity but needs to
+    // distinguish the initial audio checkpoint from later text for that same id.
+    var canCopy: Bool { !transcript.isEmpty }
+
+    func recentText(processing: Bool) -> String {
+        if canCopy { return transcript }
+        if processing { return "Transcribing…" }
+        if queuedRetry != nil { return "Waiting to retry" }
+        return failureReason ?? "Empty transcription"
+    }
+
+    func canRetry(processing: Bool) -> Bool {
+        isFailed && !processing && (hasAudio || isMeeting == true)
     }
 }
 
@@ -127,12 +150,18 @@ class HistoryService: ObservableObject {
 
     /// Create a recoverable entry before transcription begins. While processing, the
     /// same entry is reserved so History cannot start a duplicate transcription.
-    func beginDictation(audioURL: URL, duration: TimeInterval, language: String, processing: Bool = true, meetingID: UUID? = nil) async throws -> UUID {
+    func beginDictation(audioURL: URL, duration: TimeInterval, language: String, processing: Bool = true, meetingID: UUID? = nil,
+                        meeting details: MeetingDetails? = nil) async throws -> UUID {
         await waitForStartup()
         var item = HistoryItem(
             id: meetingID ?? UUID(), date: .now, transcript: "", duration: duration, audioFileURL: audioURL,
             failureReason: processing ? "Recording saved — retry to transcribe" : "Dictation stopped",
             recordingLanguage: language, isMeeting: meetingID == nil ? nil : true)
+        if meetingID != nil, let details {
+            item.title = details.title
+            item.calendarEventID = details.calendarEventID
+            item.attendees = details.attendees.isEmpty ? nil : details.attendees
+        }
         item.prepareForDisplay(audioExists: meetingID == nil)
         let checkpoint = item
         let store = recoveryStore
@@ -253,10 +282,14 @@ class HistoryService: ObservableObject {
 
     /// Submit writes and deletes in the order they were requested on the main actor.
     /// A delete queued after a checkpoint always wins, even if a model is still running.
-    private static let recoveryQueue = DispatchQueue(
+    /// Meeting notes and summary files use the same queue, so a write requested before a
+    /// delete lands before the folder is removed, and one requested after never runs on a
+    /// half-deleted meeting.
+    nonisolated private static let recoveryQueue = DispatchQueue(
         label: "com.speaktype.dictationRecovery", qos: .userInitiated)
 
-    private static func performRecoveryIO<Value: Sendable>(
+    /// Enqueued synchronously, in call order, before the first suspension.
+    static func performRecoveryIO<Value: Sendable>(
         _ operation: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
@@ -264,6 +297,16 @@ class HistoryService: ObservableObject {
                 continuation.resume(with: Result { try operation() })
             }
         }
+    }
+
+    /// Fire-and-forget on the same queue (keeps call order).
+    nonisolated static func enqueueRecoveryIO(_ operation: @escaping @Sendable () -> Void) {
+        recoveryQueue.async(execute: operation)
+    }
+
+    /// Blocking version for app quit, where there is no later turn to finish in.
+    nonisolated static func performRecoveryIONow<Value>(_ operation: () throws -> Value) rethrows -> Value {
+        try recoveryQueue.sync(execute: operation)
     }
 
     /// Strips noise tags and trims, but keeps line breaks from polished output.
@@ -502,6 +545,16 @@ class HistoryService: ObservableObject {
         await persist(item, at: index)
     }
 
+    /// Change a meeting's own details (title, folder) and save them the same way as its transcript.
+    @discardableResult
+    func updateMeeting(id: UUID, _ change: (inout HistoryItem) -> Void) async -> Bool {
+        guard !deletingIDs.contains(id),
+              let index = items.firstIndex(where: { $0.id == id && $0.isMeeting == true }) else { return false }
+        var item = items[index]
+        change(&item)
+        return await persist(item, at: index)
+    }
+
     func setSummary(_ text: String, for id: UUID) async {
         guard !deletingIDs.contains(id),
               let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -554,10 +607,15 @@ class HistoryService: ObservableObject {
             if checkpoints.contains(item.id) {
                 do { try store.remove(id: item.id) } catch { return nil }
             }
-            if deleteAudioFile, let url = item.audioFileURL {
-                if item.isMeeting == true, url.standardizedFileURL == MeetingFiles.mixURL(id: item.id).standardizedFileURL {
-                    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-                } else {
+            if deleteAudioFile {
+                // A meeting's folder holds its audio pieces, notes and summary: always remove
+                // it, even when the saved audio path points somewhere else.
+                let meetingFolder = MeetingFiles.mixURL(id: item.id).deletingLastPathComponent()
+                if item.isMeeting == true {
+                    try? FileManager.default.removeItem(at: meetingFolder)
+                }
+                if let url = item.audioFileURL,
+                   url.deletingLastPathComponent().standardizedFileURL != meetingFolder.standardizedFileURL {
                     try? FileManager.default.removeItem(at: url)
                 }
             }
@@ -674,6 +732,18 @@ class HistoryService: ObservableObject {
     }
 
 #if DEBUG
+    /// Snapshot renderer only: show these items without saving anything.
+    /// Only after startup has loaded: startup merges items it finds in memory and saves them,
+    /// which must never happen to preview items.
+    func showPreviewItems(_ preview: [HistoryItem], processing: Set<UUID> = []) {
+        guard DebugSnapshotRenderer.isActive, startupTask == nil else { return }
+        items = preview
+        retryingItemIDs = processing
+    }
+
+    /// True once saved history has been loaded.
+    var hasLoaded: Bool { startupTask == nil }
+
     /// Block until queued background saves have been written (tests read UserDefaults directly).
     func flushPendingSavesForTesting() {
         Self.persistenceQueue.sync {}

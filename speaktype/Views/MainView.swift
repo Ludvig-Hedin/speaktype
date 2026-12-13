@@ -59,6 +59,8 @@ struct MainView: View {
         switch selection {
         case .dashboard:
             DashboardView(selection: $selection)
+        case .meetings:
+            MeetingsView()
         case .transcribeAudio:
             TranscribeAudioView()
         case .history:

@@ -6,6 +6,7 @@ struct HistoryView: View {
     @State private var itemPendingDeletion: HistoryItem? = nil
     @State private var expandedItemId: UUID? = nil
     @State private var showCopyToast = false
+    @State private var copyFailed = false
     @AppStorage("selectedHotkey") private var selectedHotkey: HotkeyOption = .fn
     
     var body: some View {
@@ -75,9 +76,9 @@ struct HistoryView: View {
         .overlay(alignment: .bottom) {
             if showCopyToast {
                 HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.accentSuccess)
-                    Text("Text Copied")
+                    Image(systemName: copyFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(copyFailed ? Color.accentWarning : Color.accentSuccess)
+                    Text(copyFailed ? "Couldn’t copy. Try again." : "Text Copied")
                         .font(Typography.labelMedium)
                         .foregroundStyle(.white)
                 }
@@ -134,9 +135,7 @@ struct HistoryView: View {
     }
     
     private func copyToClipboard(text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        copyFailed = !ClipboardService.shared.copy(text: text)
         
         withAnimation {
             showCopyToast = true
@@ -266,7 +265,7 @@ struct HistoryCard: View {
         if item.isMeeting == true { parts.append("Meeting") }
         if item.hasPartialMeetingTranscript { parts.append("Partial transcript") }
         parts.append(item.date.formatted(date: .omitted, time: .shortened))
-        parts.append(item.wordCount == 1 ? "1 word" : "\(item.wordCount) words")
+        if item.canCopy { parts.append(item.wordCount == 1 ? "1 word" : "\(item.wordCount) words") }
         parts.append(formatDurationShort(item.duration))
         return parts.joined(separator: "  ·  ")
     }
@@ -303,7 +302,7 @@ private struct ExpandedHistoryContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let failureReason = item.failureReason {
+            if !isRetrying, let failureReason = item.failureReason {
                 Text(failureReason)
                     .font(Typography.bodyMedium)
                     .foregroundStyle(Color.textSecondary)
@@ -320,19 +319,14 @@ private struct ExpandedHistoryContent: View {
             }
 
             HStack(spacing: 8) {
-                if item.isFailed {
+                if item.isFailed && !isRetrying {
                     Button(action: onRetry) {
-                        HStack(spacing: 6) {
-                            if isRetrying {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(isRetrying ? "Retrying…" : "Retry")
-                        }
+                        Text("Retry")
                     }
                     .buttonStyle(.stSecondary)
-                    .disabled(isRetrying || (!hasAudio && item.isMeeting != true))
+                    .disabled(!hasAudio && item.isMeeting != true)
                 }
-                if !item.isFailed || item.hasPartialMeetingTranscript {
+                if item.canCopy {
                     Button("Copy", action: onCopy)
                         .buttonStyle(.stSecondary)
                 }

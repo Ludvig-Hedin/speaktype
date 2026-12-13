@@ -23,6 +23,41 @@
             TranscriptionModeUserDefaults.registerDefaults()
             UserDefaults.standard.register(defaults: ["showDockIcon": true])
             let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "uiSnapshotPaste") {
+                for dark in [false, true] {
+                    snapshot(MiniRecorderView.pastePreview().background(Color(white: dark ? 0.1 : 0.96)),
+                             name: dark ? "paste-dark" : "paste-light", size: MiniRecorderView.canvasSize,
+                             dark: dark, out: out)
+                }
+                return true
+            }
+            if defaults.bool(forKey: "uiSnapshotRecovery") {
+                let history = HistoryService.shared
+                let deadline = Date().addingTimeInterval(10)
+                while !history.hasLoaded, Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                }
+                var item = HistoryItem(id: UUID(), date: .now, transcript: "", duration: 172.53,
+                    audioFileURL: out.appendingPathComponent("sample.wav"),
+                    failureReason: "Recording saved — retry to transcribe", recordingLanguage: "sv")
+                item.prepareForDisplay(audioExists: true)
+                var failed = HistoryItem(id: UUID(), date: .now, transcript: "", duration: 32,
+                    audioFileURL: item.audioFileURL, failureReason: "Invalid or expired API key.", recordingLanguage: "sv")
+                failed.prepareForDisplay(audioExists: true)
+                for dark in [false, true] {
+                    let suffix = dark ? "dark" : "light"
+                    history.showPreviewItems([item, failed], processing: [item.id])
+                    var ready = item
+                    ready.failureReason = nil
+                    ready.transcript = "Vi ses på torsdag klockan tio. Jag tar med ritningarna."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                        history.showPreviewItems([ready, failed])
+                    }
+                    snapshot(RecoveryRows(), name: "working-\(suffix)", size: .init(width: 580, height: 165),
+                        dark: dark, out: out, secondName: "ready-\(suffix)")
+                }
+                return true
+            }
             // Built at runtime so they never look like real keys to secret scanners.
             let filler = String(repeating: "x", count: 40)
             let fakeKeys: [AIProvider: String] = [
@@ -41,6 +76,16 @@
                     name: name, size: MiniRecorderView.canvasSize, dark: true, out: out)
             }
             if UserDefaults.standard.bool(forKey: "uiSnapshotPillsOnly") { return true }
+
+            // Let History finish loading first, so light and dark show the same items and
+            // preview items can never be merged into saved history. The Debug app's own data
+            // only: bundle com.ludvighedin.speaktype.dev, folder SpeakType-Development.
+            let history = HistoryService.shared
+            let loadDeadline = Date().addingTimeInterval(15)
+            while !history.hasLoaded, Date() < loadDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            print("snapshot: history loaded=\(history.hasLoaded) items=\(history.items.count)")
 
             for dark in [false, true] {
                 let suffix = dark ? "dark" : "light"
@@ -113,8 +158,69 @@
                         dark: dark, out: out)
                 }
                 defaults.set(TranscriptionMode.localOnly.rawValue, forKey: TranscriptionModeUserDefaults.modeKey)
+
+                // 5. Meetings page, meeting page and the Dashboard's next meeting (fake data,
+                // shown in memory only; nothing is saved).
+                meetingScreens(suffix: suffix, dark: dark, out: out)
             }
             return true
+        }
+
+        // MARK: - Meetings
+
+        private static func meetingScreens(suffix: String, dark: Bool, out: URL) {
+            let fake = MeetingPreviewData(now: .now)
+            let history = HistoryService.shared
+            let calendar = CalendarService.shared
+            let store = MeetingStore.shared
+            // Put back exactly what History showed, so the next pass (dark after light) draws
+            // the other screens with the same data. Only memory changes; nothing is saved.
+            let savedItems = history.items
+            let savedProcessing = history.retryingItemIDs
+            defer {
+                MeetingsView.preview = nil
+                history.showPreviewItems(savedItems, processing: savedProcessing)
+                calendar.showPreview(access: .notDetermined, upcoming: [])
+                store.showPreview(folders: [], notes: [:], summaries: [:])
+                MeetingRecorder.shared.showPreviewRecording(details: nil, started: nil)
+            }
+            store.showPreview(folders: fake.folders, notes: fake.notes, summaries: fake.summaries)
+            history.showPreviewItems(fake.past, processing: [fake.processingID])
+
+            func meetings(_ name: String, _ preview: MeetingsView.Preview) {
+                MeetingsView.preview = preview
+                page(.meetings, "meetings-\(name)-\(suffix)", dark: dark, out: out)
+            }
+
+            // Calendar not allowed yet.
+            meetings("calendar-not-allowed", .init(tab: .upcoming))
+
+            // Calendar allowed.
+            calendar.showPreview(access: .allowed, upcoming: fake.upcoming)
+            meetings("upcoming", .init(tab: .upcoming))
+            page(.dashboard, "dashboard-next-meeting-\(suffix)", dark: dark, out: out)
+            MeetingRecorder.shared.showPreviewRecording(
+                details: fake.upcoming.first?.details, started: Date().addingTimeInterval(-754))
+            meetings("recording-now", .init(tab: .upcoming))
+            MeetingRecorder.shared.showPreviewRecording(details: nil, started: nil)
+            meetings("past", .init(tab: .past))
+            meetings("folders", .init(tab: .folders))
+            meetings("folder-open", .init(tab: .folders, openFolder: "Hum"))
+
+            // The meeting page, every tab and state.
+            meetings("meeting-summary", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .summary))
+            meetings("meeting-transcript", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .transcript))
+            meetings("meeting-notes", .init(tab: .past, openMeetingID: fake.pricingID, detailTab: .notes))
+            meetings("meeting-no-summary", .init(tab: .past, openMeetingID: fake.kickoffID, detailTab: .summary))
+            meetings("meeting-processing", .init(tab: .past, openMeetingID: fake.processingID, detailTab: .transcript))
+            meetings("meeting-failed", .init(tab: .past, openMeetingID: fake.failedID, detailTab: .transcript))
+
+            // Nothing on the calendar and nothing recorded yet.
+            calendar.showPreview(access: .allowed, upcoming: [])
+            history.showPreviewItems([])
+            meetings("no-upcoming", .init(tab: .upcoming))
+            meetings("no-past", .init(tab: .past))
+            page(.dashboard, "dashboard-no-meeting-\(suffix)", dark: dark, out: out)
         }
 
         private static var keyStates: some View {
@@ -174,7 +280,19 @@
                 name: name, size: CGSize(width: 1200, height: item == .aiModels ? 3000 : 1500), dark: dark, out: out)
         }
 
-        private static func snapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL) {
+        private struct RecoveryRows: View {
+            @ObservedObject var history = HistoryService.shared
+            var body: some View {
+                VStack(spacing: 0) {
+                    ForEach(Array(history.items.enumerated()), id: \.element.id) { index, item in
+                        RecentTranscriptionRow(item: item, processing: history.retryingItemIDs.contains(item.id))
+                        if index == 0 { RowDivider().padding(.horizontal, 16) }
+                    }
+                }.themedCard(padding: 0).padding(10)
+            }
+        }
+
+        private static func snapshot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL, secondName: String? = nil) {
             let root = view
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
                 .background(Color.bgContent)
@@ -200,6 +318,12 @@
             host.cacheDisplay(in: host.bounds, to: rep)
             if let data = rep.representation(using: .png, properties: [:]) {
                 try? data.write(to: out.appendingPathComponent("\(name).png"))
+            }
+            if let secondName {
+                RunLoop.main.run(until: Date().addingTimeInterval(1))
+                host.layoutSubtreeIfNeeded()
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("\(secondName).png"))
             }
             window.orderOut(nil)
             window.contentView = nil

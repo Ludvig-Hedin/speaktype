@@ -17,8 +17,11 @@ summarised at the end so the owner can see where this goes.
 
 ## Owner decisions
 
+- 2026-12-09: The cloud notetaker (a bot that joins Meet and Zoom, about 6–7 kr per recorded hour) is part of Hum Pro; its hours count against Pro's monthly allowance at two Pro hours per bot hour (2026-12-10). Cloud recordings kept 90 days (2026-12-10). Engine reused from the owner's own meetings app, rebuilt in Hum's style without its original branding. Plan: `P1-2026-12-09-hum-wispr-parity.md`.
+
 - 2026-12-09: Price $8/month or $72/year, 15 hours of Hum Cloud a month.
 - 2026-12-09: Buy an own Hum domain (agents propose free names, owner pays).
+- 2026-12-09: Site copy in section 8 approved, plus a sync mention ("Or sync with your other devices" or similar). Final FAQ line: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key, and keeps your settings and dictionary in sync on all your Macs."
 - 2026-12-09: Version one includes all three: Hum Cloud on Mac, sync between Macs (section 11) in the same release, and a parallel one-day iPhone keyboard feasibility test on a real device.
 
 ## 1. Summary
@@ -116,7 +119,7 @@ $20 of OpenRouter credit with auto top-up and a monthly ceiling.
 - Title: "Hum: private voice typing for Mac" (unchanged)
 - Hero line: "Talk, and it types. Runs on your Mac, or in Hum Cloud if you'd rather."
 - Privacy block, new last line: "Choose Hum Cloud and your audio goes to OpenAI to be turned into text. OpenAI may keep it for up to 30 days for safety checks; Hum keeps nothing."
-- FAQ "Is Hum free?": "Yes. Dictation on your Mac and with your own API key is free, with no account and no word limit. Hum Pro is $8 a month and adds Hum Cloud, so you don't need a key."
+- FAQ "Is Hum free?": "Yes. Dictation on your Mac and with your own API key is free, with no account and no word limit. Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key, and keeps your settings and dictionary in sync on all your Macs."
 - FAQ new, "Where does my voice go?": "With a model on your Mac, nowhere. With your own key, to that company. With Hum Cloud, to OpenAI through OpenRouter to turn it into text. OpenAI may keep it for up to 30 days for safety checks and does not train on it. Hum keeps nothing."
 
 ## 9. How it is built
@@ -179,7 +182,7 @@ choices or downloads.
 1.6 Hum Cloud in AI Models, routing, fallback, onboarding path, upgrade sheet, consent text. Proof: real dictation end to end on a test account; forced 402 and offline fall back to local without losing the recording.
 1.7 Remove old license and trial code and their references.
 1.8 Site: copy from section 8, pricing block, account link, deploy, check `/account/` live.
-1.9 Release: signed, notarized GitHub release, reinstall, Mac mini install, per `AGENTS.md`.
+1.9 Release: signed, notarized GitHub release, reinstall, Mac mini install, per `AGENTS.md`. Before every Hum release, run `billing:listOpenOwnerAlerts` on the production deployment and show any open alert (failed refunds) to the owner.
 
 ## 10. Not in this
 

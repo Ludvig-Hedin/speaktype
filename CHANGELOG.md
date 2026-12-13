@@ -7,6 +7,24 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.54] - 2026-12-12
+- Chat editors that accept a paste without exposing their text now get a brief saved notice with Copy. Hum still warns if it could not paste or had to skip automatic Return.
+
+## [1.0.53] - 2026-12-12
+- A malformed response or HTTP 408 now stops after two quick retries. Background retries for network outages no longer start their own retry loops.
+- Hum checks the selected provider and model before each upload attempt. A failed copy in the menu bar returns to the saved preview.
+
+## [1.0.52] - 2026-12-12
+- Dictations now update in place as soon as the text is saved. Copy stays available while Hum polishes the text.
+- The Dashboard shows when transcription is still running, when Hum will retry and why a recording failed. Retry directly from the recording.
+- Hum retries temporary timeouts and malformed responses. If an app cannot confirm a paste, the recorder offers Copy instead of showing a checkmark or sending the text twice.
+
+## [1.0.51] - 2026-12-10
+- **Meetings page.** Your recorded meetings get their own page: upcoming meetings from the calendars on this Mac, past meetings by day, folders and search. "Join and record" opens the call and starts recording.
+- **Meeting page.** Summary, transcript and your own notes for each meeting. Rename it, move it to a folder, export it as Markdown, or delete it.
+- **Summaries with Ollama.** "Write summary" now works with a local Ollama model too, including long meetings.
+- **Next meeting on the Dashboard**, when one starts within 12 hours. Calendar access is asked only when you choose it, and shows under Settings › Permissions.
+
 ## [1.0.50] - 2026-12-08
 - **Shorter setup.** The welcome screen is gone; setup starts at allowing microphone and accessibility. Three steps, each skippable.
 - **No cloud checkbox.** Picking Cloud and adding a key is enough. A short line says where your audio goes, with a link to that company's privacy policy.

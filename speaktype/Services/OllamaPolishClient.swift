@@ -49,6 +49,14 @@ enum OllamaPolishClient {
 
         struct Options: Encodable {
             var temperature: Double
+            /// Context window in tokens. Ollama's default (2048–4096) silently cuts a long
+            /// transcript; summaries set it to fit. nil keeps the model's default.
+            var numCtx: Int?
+
+            enum CodingKeys: String, CodingKey {
+                case temperature
+                case numCtx = "num_ctx"
+            }
         }
     }
 
@@ -189,7 +197,9 @@ enum OllamaPolishClient {
         model: String,
         temperature: Double,
         systemPrompt: String,
-        userTranscript: String
+        userTranscript: String,
+        timeout: TimeInterval = 45,
+        contextTokens: Int? = nil
     ) async throws -> String {
         guard let url = chatURL(baseURLString: baseURLString) else {
             throw ClientError.invalidChatURL
@@ -202,7 +212,7 @@ enum OllamaPolishClient {
                 .init(role: "user", content: userTranscript),
             ],
             stream: false,
-            options: .init(temperature: min(max(temperature, 0), 1.5))
+            options: .init(temperature: min(max(temperature, 0), 1.5), numCtx: contextTokens)
         )
 
         var request = URLRequest(url: url)
@@ -210,7 +220,8 @@ enum OllamaPolishClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         // Automatic dictation has a separate, shorter deadline across all cleanup attempts.
-        request.timeoutInterval = 45
+        // Meeting summaries pass a longer one: a local model reads a long transcript slowly.
+        request.timeoutInterval = timeout
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ClientError.httpStatus(-1) }

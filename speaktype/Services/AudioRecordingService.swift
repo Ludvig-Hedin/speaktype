@@ -774,11 +774,18 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         lastBufferAt = now
 
-        if !processAudioLevel(from: sampleBuffer) {
-            // A format the meter can't read: treat flowing buffers as signal so the recorder
-            // never warns about a microphone it simply cannot measure.
+        let metering = processAudioLevel(from: sampleBuffer)
+        if metering != .measured {
+            // Not measured for the silence check: treat flowing buffers as signal so the
+            // recorder never warns about, or skips, a microphone it doesn't measure.
             lastSignalAt = now
             lastVoiceAt = now
+        }
+        if metering == .unreadable {
+            // The waveform must still move: use the capture connection's own power meter.
+            let power = connection.audioChannels.map(\.averagePowerLevel).max() ?? -160
+            let level = Self.normalizedLevel(decibels: power)
+            DispatchQueue.main.async { self.audioLevel = level }
         }
 
         guard let writer = assetWriter, let input = assetWriterInput else { return }
@@ -896,38 +903,64 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         }
     }
 
-    /// Updates the live level and this take's peak. Returns false when the buffer's format
-    /// could not be measured.
-    private func processAudioLevel(from sampleBuffer: CMSampleBuffer) -> Bool {
+    /// dBFS to the 0...1 level the waveform draws: -50 dB and below is silence (less jittery
+    /// than -60), with a small gate so room hiss reads as still.
+    nonisolated static func normalizedLevel(decibels: Float) -> Float {
+        guard decibels.isFinite else { return 0 }
+        let clamped = max(-50, min(0, decibels))
+        let level = (clamped + 50) / 50
+        return level < 0.01 ? 0 : level
+    }
+
+    enum Metering: Equatable {
+        /// Level shown and counted for this take's silence check.
+        case measured
+        /// Level shown in the waveform only (multichannel mics, never tuned for the check).
+        case displayOnly
+        /// Format the meter can't read.
+        case unreadable
+    }
+
+    /// Updates the live level and, for measured formats, this take's peak.
+    func processAudioLevel(from sampleBuffer: CMSampleBuffer) -> Metering {
         guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
             let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee
-        else { return false }
+        else { return .unreadable }
 
-        var audioBufferList = AudioBufferList()
+        // Multichannel microphones (the MacBook's built-in mic has 3 channels) deliver one buffer
+        // per channel. A list sized for one buffer fails silently and the waveform stays flat,
+        // so ask how big the list must be first. Channel 0 is enough for a level.
+        var sizeNeeded = 0
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, bufferListSizeNeededOut: &sizeNeeded, bufferListOut: nil, bufferListSize: 0,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: nil
+        ) == noErr, sizeNeeded >= MemoryLayout<AudioBufferList>.size else { return .unreadable }
+        let listMemory = UnsafeMutableRawPointer.allocate(
+            byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { listMemory.deallocate() }
+        let list = listMemory.bindMemory(to: AudioBufferList.self, capacity: 1)
         var blockBuffer: CMBlockBuffer?
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, bufferListSizeNeededOut: nil, bufferListOut: list, bufferListSize: sizeNeeded,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: &blockBuffer
+        ) == noErr else { return .unreadable }
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        guard let firstBuffer = buffers.first, let data = firstBuffer.mData else { return .unreadable }
 
-        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: nil,
-            bufferListOut: &audioBufferList,
-            bufferListSize: MemoryLayout<AudioBufferList>.size,
-            blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
+        // Non-interleaved: one channel per buffer, so a frame is one sample of this buffer.
+        let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        // The silence threshold was tuned on single-buffer mics; a multichannel mic only drives
+        // the waveform, so dictations from it are never skipped as silent.
+        let multichannel = nonInterleaved && buffers.count > 1
+        let bytesPerFrame = nonInterleaved
+            ? Int(asbd.mBitsPerChannel / 8) : Int(asbd.mBytesPerFrame)
+        guard bytesPerFrame > 0 else { return .unreadable }
 
-        guard let data = audioBufferList.mBuffers.mData else { return false }
-
-        // Safety check for bytes per frame
-        let bytesPerFrame = Int(asbd.mBytesPerFrame)
-        guard bytesPerFrame > 0 else { return false }
-
-        let frameCount = Int(audioBufferList.mBuffers.mDataByteSize) / bytesPerFrame
+        let frameCount = Int(firstBuffer.mDataByteSize) / bytesPerFrame
         let stride = 4
         let samplesToRead = frameCount / stride
 
-        guard samplesToRead > 0 else { return false }
+        guard samplesToRead > 0 else { return .unreadable }
 
         var sumSquares: Float = 0.0
         var zeroCrossings: Int = 0
@@ -985,27 +1018,15 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             }
         }
 
-        guard parsedSamples else { return false }
+        guard parsedSamples else { return .unreadable }
         let rms = sqrt(sumSquares / Float(samplesToRead))
 
         // Convert to Decibels
         // 20 * log10(rms) gives dB.
         let dB = 20 * log10(rms > 0 ? rms : 0.0001)
 
-        // Normalize to 0...1 for UI
-        // Tuned to -50.0 dB for smoother response (less jittery than -60)
-        let lowerLimit: Float = -50.0
-        let upperLimit: Float = 0.0
-
-        // Clamp
-        let clamped = max(lowerLimit, min(upperLimit, dB))
-
-        // Linear mapping
-        var normalizedLevel = (clamped - lowerLimit) / (upperLimit - lowerLimit)
-
-        // Signal Gate: Minimal gate to avoid absolute zero, but allow quiet sounds
-        if normalizedLevel < 0.01 {
-            normalizedLevel = 0
+        let normalizedLevel = Self.normalizedLevel(decibels: dB)
+        if normalizedLevel == 0 {
             zeroCrossings = 0
         }
 
@@ -1028,7 +1049,7 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
 
         // Loudest moment of this take (audioQueue only). Lets the recorder skip clips with no
         // voice at all instead of sending them to a model that invents "Thank you."
-        if parsedSamples, rms.isFinite {
+        if parsedSamples, rms.isFinite, !multichannel {
             didMeasureLevel = true
             if normalizedLevel > currentPeakLevel { currentPeakLevel = normalizedLevel }
             let now = ProcessInfo.processInfo.systemUptime
@@ -1043,6 +1064,6 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             self.audioLevel = normalizedLevel
             self.audioFrequency = normalizedFreq
         }
-        return true
+        return multichannel ? .displayOnly : .measured
     }
 }
