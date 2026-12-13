@@ -92,10 +92,15 @@ nonisolated struct HumDeviceCredential: Codable, Equatable {
 nonisolated struct HumDeviceTokenStore {
     let service: String
     private let account = "device_token"
+    private static let keychainLock = NSLock()
 
     static var live: HumDeviceTokenStore { HumDeviceTokenStore(service: HumBackend.keychainService) }
 
     func read() -> HumDeviceCredential? {
+        Self.keychainLock.withLock { readKeychain() }
+    }
+
+    private func readKeychain() -> HumDeviceCredential? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
@@ -112,6 +117,10 @@ nonisolated struct HumDeviceTokenStore {
     /// Updates in place, so a dictation reading the token mid-rotation never finds it missing.
     @discardableResult
     func save(_ credential: HumDeviceCredential) -> Bool {
+        Self.keychainLock.withLock { saveKeychain(credential) }
+    }
+
+    private func saveKeychain(_ credential: HumDeviceCredential) -> Bool {
         guard let data = try? JSONEncoder().encode(credential) else { return false }
         let match: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -142,6 +151,11 @@ nonisolated struct HumDeviceTokenStore {
     /// Blocking Keychain work: call from a detached task.
     func withToken<T>(_ call: (String) async throws -> T) async throws -> T {
         guard let credential = read() else { throw HumAPIError.noLocalToken }
+        return try await withToken(credential, call)
+    }
+
+    /// Uses an already captured credential so a request cannot switch accounts between steps.
+    func withToken<T>(_ credential: HumDeviceCredential, _ call: (String) async throws -> T) async throws -> T {
         do {
             let result = try await call(credential.token)
             confirmWorking(credential.token)
@@ -150,8 +164,10 @@ nonisolated struct HumDeviceTokenStore {
             let previous = credential.previousToken!
             let result = try await call(previous)
             // The rotated token never took: keep using the one that works.
-            if read()?.token == credential.token {
-                save(HumDeviceCredential(token: previous, expiresAt: credential.expiresAt))
+            Self.keychainLock.withLock {
+                if readKeychain()?.token == credential.token {
+                    _ = saveKeychain(HumDeviceCredential(token: previous, expiresAt: credential.expiresAt))
+                }
             }
             return result
         }
@@ -159,28 +175,35 @@ nonisolated struct HumDeviceTokenStore {
 
     /// A call with `token` worked: the previous token is no longer needed.
     func confirmWorking(_ token: String) {
-        guard var current = read(), current.token == token, current.previousToken != nil else { return }
-        current.previousToken = nil
-        save(current)
+        Self.keychainLock.withLock {
+            guard var current = readKeychain(), current.token == token, current.previousToken != nil else { return }
+            current.previousToken = nil
+            _ = saveKeychain(current)
+        }
     }
 
     /// Stores a token `/v1/me` just rotated to, keeping `used` as the fallback.
     @discardableResult
     func rotate(to rotated: HumDeviceCredential, from used: HumDeviceCredential) -> Bool {
-        var next = rotated
-        if next.expiresAt == nil { next.expiresAt = used.expiresAt }
-        next.previousToken = used.token
-        return save(next) || save(next)  // one retry
+        Self.keychainLock.withLock {
+            guard let current = readKeychain(), current.token == used.token else { return false }
+            var next = rotated
+            if next.expiresAt == nil { next.expiresAt = current.expiresAt }
+            next.previousToken = current.token
+            return saveKeychain(next) || saveKeychain(next)  // one retry
+        }
     }
 
     @discardableResult
     func delete() -> Bool {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        Self.keychainLock.withLock {
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: service,
+                kSecAttrAccount: account,
+            ]
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
     }
 }

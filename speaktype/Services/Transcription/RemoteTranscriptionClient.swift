@@ -66,12 +66,21 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         let account = provider.keychainAccount
         let envVar = provider.envVar
         let isHumCloud = provider == .humCloud
-        let apiKey = await Task.detached(priority: .userInitiated) {
-            // Hum Cloud signs requests with the account's device token, never an API key.
-            isHumCloud ? HumDeviceTokenStore.live.read()?.token : RemoteAPIKeyStore.read(account: account, envVar: envVar)
-        }.value
+        let session = HumCloudAccess.state.session
+        let store = HumDeviceTokenStore.live
+        let credential: HumDeviceCredential?
+        let apiKey: String?
+        if isHumCloud {
+            credential = await Task.detached(priority: .userInitiated) { store.read() }.value
+            apiKey = nil
+        } else {
+            credential = nil
+            apiKey = await Task.detached(priority: .userInitiated) {
+                RemoteAPIKeyStore.read(account: account, envVar: envVar)
+            }.value
+        }
         try Task.checkCancellation()
-        guard let key = apiKey else { throw ClientError.missingAPIKey }
+        guard credential != nil || apiKey != nil else { throw ClientError.missingAPIKey }
 
         // Upload a compressed copy (~8× smaller, ~3× faster round trip). If the encoder fails,
         // or a model rejects the format with a 4xx, send the original WAV instead.
@@ -86,24 +95,39 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         defer { if let compressed { try? FileManager.default.removeItem(at: compressed) } }
 
         let start = Date()
+        func transcribe(key: String) async throws -> String {
+            let humSession = isHumCloud ? session : nil
+            if let compressed {
+                do {
+                    return try await upload(compressed, key: key, language: language, humSession: humSession)
+                } catch ClientError.httpStatus(let code) where (400...499).contains(code) {
+                    print("Compressed upload rejected (\(code)); retrying with WAV")
+                    return try await upload(audioFile, key: key, language: language, humSession: humSession)
+                }
+            }
+            return try await Self.uploadWithFormatFallback(audioFile) { file in
+                try await upload(file, key: key, language: language, humSession: humSession)
+            }
+        }
         let text: String
-        if let compressed {
+        if let credential {
             do {
-                text = try await upload(compressed, key: key, language: language)
-            } catch ClientError.httpStatus(let code) where (400...499).contains(code) {
-                print("Compressed upload rejected (\(code)); retrying with WAV")
-                text = try await upload(audioFile, key: key, language: language)
+                text = try await store.withToken(credential) { token in
+                    do {
+                        return try await transcribe(key: token)
+                    } catch ClientError.humCloud(.invalidToken) {
+                        throw HumAPIError.invalidToken
+                    }
+                }
+            } catch HumAPIError.invalidToken {
+                throw ClientError.humCloud(.invalidToken)
             }
+        } else if let apiKey {
+            text = try await transcribe(key: apiKey)
         } else {
-            text = try await Self.uploadWithFormatFallback(audioFile) { file in
-                try await upload(file, key: key, language: language)
-            }
+            throw ClientError.missingAPIKey
         }
         let elapsed = Date().timeIntervalSince(start)
-        if isHumCloud {
-            // The token worked: a rotated token's predecessor is no longer needed.
-            await Task.detached(priority: .utility) { HumDeviceTokenStore.live.confirmWorking(key) }.value
-        }
 
         let duration = await Self.audioDuration(url: audioFile)
         return TranscriptionOutcome(
@@ -128,7 +152,7 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
     }
 
     /// One upload with retries on transient failures (timeout, 429, 5xx).
-    private func upload(_ file: URL, key: String, language: String) async throws -> String {
+    private func upload(_ file: URL, key: String, language: String, humSession: Int?) async throws -> String {
         // Reading the file is blocking I/O; keep it off the main actor.
         let audioData = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: file)
@@ -145,6 +169,10 @@ struct RemoteTranscriptionClient: TranscriptionProvider {
         while true {
             do {
                 try Task.checkCancellation()
+                if let humSession {
+                    let access = HumCloudAccess.state
+                    guard access.signedIn, access.session == humSession else { throw ClientError.settingsChanged }
+                }
                 if let requiredRetryRoute, requiredRetryRoute != DictationRetryRoute.current {
                     throw ClientError.settingsChanged
                 }

@@ -19,7 +19,7 @@ final class HumLiveE2ETests: XCTestCase {
         let input = try JSONDecoder().decode(Input.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         continueAfterFailure = false
         // Hard stop: this test may only ever talk to the dev deployment with the test Keychain item.
-        try XCTSkipUnless(HumBackend.usesDevelopment && HumBackend.apiBase == HumBackend.developmentAPIBase)
+        try XCTSkipUnless(AppStorageIsolation.isRunningTests && HumBackend.apiBase == HumBackend.developmentAPIBase)
         let api = HumAPI.live
         let store = HumDeviceTokenStore.live
         try XCTSkipIf(store.service == HumBackend.productionKeychainService)
@@ -30,6 +30,19 @@ final class HumLiveE2ETests: XCTestCase {
         let macHash = String(repeating: "ab", count: 32)
         var credential = try await api.redeem(
             code: input.code, verifier: input.verifier, deviceName: "Live Test Mac", macHash: macHash)
+        var revoked = false
+        do {
+            try await exerciseClient(api: api, store: store, audio: input.audio, credential: &credential, revoked: &revoked)
+        } catch {
+            if !revoked { try? await api.signOut(token: credential.token) }
+            throw error
+        }
+    }
+
+    private func exerciseClient(
+        api: HumAPI, store: HumDeviceTokenStore, audio: String,
+        credential: inout HumDeviceCredential, revoked: inout Bool
+    ) async throws {
         let me = try await api.me(token: credential.token)
         if let rotated = me.rotatedToken { credential = rotated }
         XCTAssertFalse(me.profile.email.isEmpty)
@@ -43,7 +56,7 @@ final class HumLiveE2ETests: XCTestCase {
         let client = RemoteTranscriptionClient(
             provider: .humCloud, model: try XCTUnwrap(RemoteTranscriptionModel.catalog.first { $0.id == RemoteTranscriptionModel.humCloudID }))
         let outcome = try await client.transcribeDetailed(
-            audioFile: URL(fileURLWithPath: input.audio), language: "en")
+            audioFile: URL(fileURLWithPath: audio), language: "en")
         print("HUM_LIVE transcript:", outcome.text, "time:", outcome.transcriptionTime)
         let transcript = outcome.text
         XCTAssertTrue(transcript.localizedCaseInsensitiveContains("test"))
@@ -55,12 +68,15 @@ final class HumLiveE2ETests: XCTestCase {
         XCTAssertFalse(polished.isEmpty)
 
         // Usage reached the account.
-        let after = try await api.me(token: store.read()?.token ?? credential.token)
-        if let rotated = after.rotatedToken { store.save(rotated) }
+        let after = try await api.me(token: credential.token)
+        if let rotated = after.rotatedToken {
+            credential = rotated
+            XCTAssertTrue(store.save(rotated))
+        }
         print("HUM_LIVE plan:", after.profile.plan, "used:", after.profile.usage.usedSeconds)
 
         // Sync round trip when the account has Pro.
-        let token = store.read()?.token ?? credential.token
+        let token = credential.token
         if after.profile.syncEnabled {
             let now = Date()
             let sent = HumSyncDocument(
@@ -74,6 +90,7 @@ final class HumLiveE2ETests: XCTestCase {
 
         // Sign out revokes the token.
         try await api.signOut(token: token)
+        revoked = true
         do {
             _ = try await api.me(token: token)
             XCTFail("A signed-out token must stop working.")

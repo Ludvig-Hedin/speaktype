@@ -60,6 +60,7 @@ final class HumAccount: ObservableObject {
     private var pollTimer: Timer?
     private var refreshTask: Task<Void, Never>?
     private var started = false
+    private var clearingSession = false
     /// One message for the dictation pill, shown once (see `consumeRecorderNotice`).
     private(set) var pendingRecorderNotice: String?
 
@@ -140,13 +141,14 @@ final class HumAccount: ObservableObject {
     // MARK: - Sign in
 
     func signIn() async {
-        guard phase != .signingIn else { return }
+        guard phase != .signingIn, !clearingSession else { return }
         signInProblem = nil
         let verifier = Self.randomURLSafe(bytes: 32)
         let state = Self.randomURLSafe(bytes: 16)
         pending = PendingSignIn(state: state, verifier: verifier)
         let previousPhase = phase
         phase = .signingIn
+        publishAccess()
 
         // The computer name can block on a name lookup; read it off the main thread.
         let device = await Task.detached(priority: .userInitiated) { Self.deviceName }.value
@@ -165,6 +167,8 @@ final class HumAccount: ObservableObject {
                 pending = nil
                 phase = profile == nil ? .signedOut : previousPhase
                 signInProblem = (error as? HumSignInError) == .failed ? .failed : .cancelled
+                publishAccess()
+                if awaitingProfile { refreshSoon(delay: 5) }
             }
         }
     }
@@ -178,7 +182,6 @@ final class HumAccount: ObservableObject {
 
         guard let pending, value("state") == pending.state else { return true }
         self.pending = nil
-        defaults.removeObject(forKey: Self.awaitingProfileKey)
         if value("error") != nil {
             finishSignIn(problem: value("error") == "cancelled" ? .cancelled : .failed)
             return true
@@ -197,6 +200,7 @@ final class HumAccount: ObservableObject {
                 guard store.save(credential) else { throw HumSignInError.failed }
                 return credential
             }.value
+            defaults.removeObject(forKey: Self.awaitingProfileKey)
             // A new device token: nothing from an earlier session may act from here on.
             session += 1
             if profile != nil {
@@ -217,7 +221,6 @@ final class HumAccount: ObservableObject {
                 // The token is saved; finish on the next refresh (launch, wake, 10 minutes).
                 defaults.set(true, forKey: Self.awaitingProfileKey)
                 finishSignIn(problem: .failed)
-                refreshSoon(delay: 5)
             }
         } catch {
             finishSignIn(problem: .failed)
@@ -238,13 +241,15 @@ final class HumAccount: ObservableObject {
         guard let rotated = me.rotatedToken else { return }
         let store = tokenStore
         await Task.detached(priority: .utility) {
-            if let current = store.read(), current.token == used.token { store.rotate(to: rotated, from: current) }
+            store.rotate(to: rotated, from: used)
         }.value
     }
 
     private func finishSignIn(problem: SignInProblem) {
         phase = profile == nil ? .signedOut : .signedIn
         signInProblem = problem
+        publishAccess()
+        if awaitingProfile { refreshSoon(delay: 5) }
     }
 
     // MARK: - Refresh
@@ -261,6 +266,7 @@ final class HumAccount: ObservableObject {
     }
 
     private func performRefresh() async {
+        guard phase != .signingIn else { return }
         let finishing = awaitingProfile && !isSignedIn
         guard isSignedIn || finishing else { return }
         let generation = session
@@ -277,13 +283,13 @@ final class HumAccount: ObservableObject {
                 return (me, HumDeviceCredential(token: used ?? "", expiresAt: nil))
             }.value
             // Signed out or into another account meanwhile: this reply is for an old session.
-            guard generation == session else { return }
+            guard generation == session, phase != .signingIn else { return }
             await saveRotation(me, used: used)
-            guard generation == session else { return }
+            guard generation == session, phase != .signingIn else { return }
             if finishing { completeSignIn(me) } else { apply(me) }
         } catch HumAPIError.invalidToken {
             // The server refused the token this Mac holds right now: signed out for real.
-            guard generation == session else { return }
+            guard generation == session, phase != .signingIn else { return }
             if finishing {
                 defaults.removeObject(forKey: Self.awaitingProfileKey)
                 _ = await Task.detached(priority: .utility) { store.delete() }.value
@@ -428,55 +434,77 @@ final class HumAccount: ObservableObject {
     }
 
     func openPortal() async {
-        await openBilling { api, token in try await api.portalURL(token: token) }
+        let interval = profile?.interval ?? .year
+        let generation = session
+        await openBilling { api, token in
+            do {
+                return try await api.portalURL(token: token)
+            } catch HumAPIError.noSubscription {
+                // A trial may have nothing to manage. Use the same session for checkout.
+                guard await self.ownsBillingSession(generation) else { throw CancellationError() }
+                return try await api.checkoutURL(token: token, interval: interval)
+            }
+        }
     }
 
-    private func openBilling(_ fetch: @escaping @Sendable (HumAPI, String) async throws -> URL) async {
+    private func openBilling(
+        _ fetch: @escaping @Sendable (HumAPI, String) async throws -> URL
+    ) async {
         guard isSignedIn, !isOpeningBilling else { return }
         isOpeningBilling = true
         defer { isOpeningBilling = false }
+        let generation = session
         let api = makeAPI()
         let store = tokenStore
         do {
-            let url = try await Task.detached(priority: .userInitiated) { () throws -> URL in
-                try await store.withToken { try await fetch(api, $0) }
-            }.value
-            openURL(url)
-        } catch HumAPIError.noSubscription {
-            // Nothing to manage yet (for example a trial): Manage opens checkout instead.
-            let interval = profile?.interval ?? .year
-            if let url = try? await Task.detached(priority: .userInitiated, operation: { () throws -> URL in
-                try await store.withToken { try await api.checkoutURL(token: $0, interval: interval) }
-            }).value {
-                openURL(url)
-            } else {
-                cloudUnreachable = true
+            guard let credential = await Task.detached(priority: .userInitiated, operation: { store.read() }).value else {
+                throw HumAPIError.noLocalToken
             }
+            guard ownsBillingSession(generation) else { return }
+            let url = try await Task.detached(priority: .userInitiated) {
+                try await store.withToken(credential) { token in
+                    guard await self.ownsBillingSession(generation) else { throw CancellationError() }
+                    return try await fetch(api, token)
+                }
+            }.value
+            guard ownsBillingSession(generation) else { return }
+            openURL(url)
         } catch HumAPIError.invalidToken {
+            guard ownsBillingSession(generation) else { return }
             await clearSession(notice: nil)
         } catch {
-            cloudUnreachable = true
+            if ownsBillingSession(generation) { cloudUnreachable = true }
         }
     }
+
+    private func ownsBillingSession(_ generation: Int) -> Bool { session == generation && isSignedIn }
 
     // MARK: - Sign out
 
     func signOut() async {
+        guard !clearingSession else { return }
         let api = makeAPI()
         let store = tokenStore
-        await Task.detached(priority: .userInitiated) {
-            _ = try? await store.withToken { try await api.signOut(token: $0) }
-        }.value
+        let generation = session
+        let credential = await Task.detached(priority: .userInitiated) { store.read() }.value
+        guard generation == session, !clearingSession else { return }
         await clearSession(notice: usesHumCloud ? "Signed out of Hum. Using this Mac's model." : nil)
+        if let credential {
+            await Task.detached(priority: .userInitiated) {
+                _ = try? await store.withToken(credential) { try await api.signOut(token: $0) }
+            }.value
+        }
     }
 
     private func clearSession(notice: String?) async {
+        clearingSession = true
+        defer { clearingSession = false }
         session += 1
-        publishAccess()
+        profile = nil
         defaults.removeObject(forKey: Self.awaitingProfileKey)
+        publishAccess()
         let store = tokenStore
         _ = await Task.detached(priority: .userInitiated) { store.delete() }.value
-        profile = nil
         phase = .signedOut
         cloudUnreachable = false
         defaults.removeObject(forKey: Self.profileKey)

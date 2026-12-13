@@ -199,7 +199,9 @@ nonisolated enum HumAPIError: Error, Equatable, LocalizedError {
         case (404, "no_subscription"): return .noSubscription
         case (409, _): return .conflict
         case (413, _): return .tooLarge
-        case (429, _): return .busy(retryAfter: retryAfter.flatMap(Double.init))
+        case (429, _):
+            let seconds = retryAfter.flatMap(Double.init)
+            return .busy(retryAfter: seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
         case (502, _): return .upstream
         case (503, "trial_paused"): return .trialPaused
         case (503, _): return .offline
@@ -349,7 +351,7 @@ nonisolated struct HumHistoryPage: Decodable, Equatable {
     var cursor: String?
 }
 
-nonisolated struct HumHistoryUpload: Codable, Equatable {
+nonisolated struct HumHistoryUpload: Codable, Hashable {
     var clientId: String
     var text: String
     var createdAt: Double

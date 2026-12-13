@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import KeyboardShortcuts
 
 // MARK: - Engine (pure, testable)
 
@@ -56,18 +57,32 @@ nonisolated enum HumSyncEngine {
         return values
     }
 
+    @MainActor
     static func writeValue(_ value: HumSyncValue, remoteKey: String, to defaults: UserDefaults) {
+        writeValue(value, remoteKey: remoteKey, to: defaults,
+                   meetingShortcut: KeyboardShortcuts.getShortcut(for: .toggleMeeting))
+    }
+
+    @MainActor
+    static func writeValue(
+        _ value: HumSyncValue, remoteKey: String, to defaults: UserDefaults,
+        meetingShortcut: KeyboardShortcuts.Shortcut?
+    ) {
         guard let field = allowlist.first(where: { $0.remoteKey == remoteKey }) else { return }
         switch (field.kind, value) {
         case (.string, .string(let s)): defaults.set(s, forKey: field.localKey)
         case (.bool, .bool(let b)): defaults.set(b, forKey: field.localKey)
         case (.hotkey, .string(let preset)):
             // "custom" without its key would leave this Mac with a hotkey that never fires.
-            let hasCustom = (defaults.object(forKey: CustomShortcutStorage.keyCodeKey) as? Int).map { $0 != CustomShortcutStorage.notSet } ?? false
-            if preset != "custom" || hasCustom { defaults.set(preset, forKey: field.localKey) }
+            guard let option = HotkeyOption(rawValue: preset) else { return }
+            let keyCode = defaults.object(forKey: CustomShortcutStorage.keyCodeKey) as? Int ?? CustomShortcutStorage.notSet
+            guard option != .custom || keyCode != CustomShortcutStorage.notSet,
+                  !option.conflicts(with: meetingShortcut, customKeyCode: keyCode,
+                                    customModifiers: defaults.integer(forKey: CustomShortcutStorage.modifiersKey)) else { return }
+            defaults.set(preset, forKey: field.localKey)
         case (.hotkey, .object(let parts)):
-            guard case .string(let preset)? = parts["preset"] else { return }
-            if preset == "custom" {
+            guard case .string(let preset)? = parts["preset"], let option = HotkeyOption(rawValue: preset) else { return }
+            if option == .custom {
                 // Values from another Mac are checked before they reach the hotkey monitor.
                 guard case .number(let rawKey)? = parts["keyCode"], let keyCode = Int(exactly: rawKey),
                       (0...0xFFFF).contains(keyCode) else { return }
@@ -77,8 +92,13 @@ nonisolated enum HumSyncEngine {
                     modifiers = Int(NSEvent.ModifierFlags(rawValue: mods)
                         .intersection(CustomShortcutStorage.relevantModifiers).rawValue)
                 }
+                guard !option.conflicts(with: meetingShortcut, customKeyCode: keyCode, customModifiers: modifiers) else {
+                    return
+                }
                 defaults.set(keyCode, forKey: CustomShortcutStorage.keyCodeKey)
                 defaults.set(modifiers, forKey: CustomShortcutStorage.modifiersKey)
+            } else if option.conflicts(with: meetingShortcut, customKeyCode: 0, customModifiers: 0) {
+                return
             }
             defaults.set(preset, forKey: field.localKey)
         default: break  // A value of the wrong type from another version is ignored.
@@ -215,7 +235,8 @@ nonisolated enum HumSyncEngine {
 /// Pull on launch, on wake and every 5 minutes; push 2 seconds after a local change.
 @MainActor
 final class HumSync: ObservableObject {
-    static let shared = HumSync(meetingHistory: { HistoryService.shared })
+    static let shared = HumSync(
+        meetingHistory: { HistoryService.shared }, accountSession: { HumAccount.shared.session })
 
     enum Status: Equatable {
         case off
@@ -245,6 +266,7 @@ final class HumSync: ObservableObject {
     private let meetingHistory: @MainActor () -> HistoryService?
     /// Which account the stored sync state belongs to (nil when signed out).
     var accountID: @MainActor () -> String?
+    private let accountSession: @MainActor () -> Int
     var now: () -> Date
 
     static let accountKey = "humSyncAccount"
@@ -272,6 +294,7 @@ final class HumSync: ObservableObject {
         accountID: @escaping @MainActor () -> String? = {
             HumAccount.shared.isSignedIn ? HumAccount.shared.profile?.email.lowercased() : nil
         },
+        accountSession: @escaping @MainActor () -> Int = { 0 },
         now: @escaping () -> Date = { .now }
     ) {
         self.makeAPI = makeAPI
@@ -282,9 +305,14 @@ final class HumSync: ObservableObject {
         self.historyItems = historyItems
         self.meetingHistory = meetingHistory
         self.accountID = accountID
+        self.accountSession = accountSession
         self.now = now
         historyEnabled = meta.bool(forKey: Self.historyEnabledKey)
         hasSyncedHistory = meta.bool(forKey: Self.hasSyncedHistoryKey)
+        if let legacyOwner = meta.string(forKey: Self.deletePendingKey) {
+            setDeletePending(true, for: legacyOwner)
+            meta.removeObject(forKey: Self.deletePendingKey)
+        }
     }
 
     /// Sync state belongs to one account. Signing out, or into another account, forgets the
@@ -297,7 +325,7 @@ final class HumSync: ObservableObject {
             if let stored, stored != current { resetState() }
             meta.set(current, forKey: Self.accountKey)
             // This account still has a delete waiting: keep its button.
-            if meta.string(forKey: Self.deletePendingKey) == current { hasSyncedHistory = true }
+            if pendingDeletes.contains(current) { hasSyncedHistory = true }
         } else if stored != nil {
             resetState()
         }
@@ -305,6 +333,10 @@ final class HumSync: ObservableObject {
 
     private func resetState() {
         pushTask?.cancel()
+        bindingGeneration += 1
+        historyGeneration += 1
+        rejectedHistory.removeAll()
+        isDeletingHistory = false
         for key in [Self.accountKey, Self.documentKey, Self.firstChoiceKey, Self.historyEnabledKey,
                     Self.historyUpdatedAtKey, Self.historyRevisionKey, Self.uploadedHistoryKey,
                     Self.hasSyncedHistoryKey, Self.meetingVersionsKey] {
@@ -411,28 +443,41 @@ final class HumSync: ObservableObject {
 
     private var runAgain = false
 
-    /// Signed out or switched accounts while a request was out: drop its result.
-    private func stillOwned(by owner: String?) -> Bool { accountID() == owner && isEligible() }
+    private struct Owner: Sendable {
+        let id: String
+        let session: Int
+        let binding: Int
+    }
+
+    private var bindingGeneration = 0
+    private var historyGeneration = 0
+
+    private var currentOwner: Owner? {
+        guard isEligible(), let id = accountID() else { return nil }
+        return Owner(id: id, session: accountSession(), binding: bindingGeneration)
+    }
+
+    private func stillOwned(by owner: Owner, history epoch: Int? = nil) -> Bool {
+        guard let current = currentOwner,
+              current.id == owner.id, current.binding == owner.binding, current.session == owner.session else { return false }
+        return epoch == nil || epoch == historyGeneration
+    }
 
     // MARK: Sync
 
     func syncNow() async {
         bindToAccount()
-        guard isEligible() else { status = .off; return }
-        guard status != .needsFirstChoice else { return }
-        let owner = accountID()
+        guard let owner = currentOwner else { status = .off; return }
+        guard status != .needsFirstChoice || pendingDeletes.contains(owner.id) else { return }
         let (stamped, _) = stampedLocal()
         localDocument = stamped
         status = .syncing
         let api = makeAPI()
         do {
-            let remote = try await call(api) { try await $0.getSync(token: $1) }
+            // Pull after retrying a delete, so the switch and revision reflect the deletion.
+            await retryPendingDelete(api: api, owner: owner)
+            let remote = try await call(api, owner: owner) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
-            // A delete that didn't go through runs first, even before the first-sync question.
-            if let pending = meta.string(forKey: Self.deletePendingKey), pending == owner {
-                await retryPendingDelete(api: api)
-            }
-
             if !meta.bool(forKey: Self.firstChoiceKey) {
                 if remote.isEmpty {
                     meta.set(true, forKey: Self.firstChoiceKey)
@@ -443,7 +488,7 @@ final class HumSync: ObservableObject {
             }
             try await exchangeRetryingConflict(local: stamped, remote: remote, api: api, owner: owner)
         } catch HumAPIError.noLocalToken {
-            status = .off
+            if stillOwned(by: owner) { status = .off }
         } catch {
             if stillOwned(by: owner) { status = .failed }
         }
@@ -452,22 +497,22 @@ final class HumSync: ObservableObject {
     /// 409 `conflict`: the account changed underneath (history deleted on another Mac).
     /// Pull again and redo the exchange once.
     private func exchangeRetryingConflict(
-        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: String?
+        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: Owner
     ) async throws {
         do {
             try await exchange(local: local, remote: remote, api: api, owner: owner)
         } catch HumAPIError.conflict {
-            let fresh = try await call(api) { try await $0.getSync(token: $1) }
+            let fresh = try await call(api, owner: owner) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
             try await exchange(local: localDocument, remote: fresh, api: api, owner: owner)
         }
     }
 
     private func exchange(
-        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: String?
+        local: HumSyncDocument, remote: HumSyncDocument, api: HumAPI, owner: Owner
     ) async throws {
-        var merged = HumSyncEngine.merge(local: local, remote: remote)
-        var outgoing = HumSyncEngine.outgoing(local: local, remote: remote)
+        let merged = apply(HumSyncEngine.merge(local: local, remote: remote))
+        var outgoing = HumSyncEngine.outgoing(local: merged, remote: remote)
         if let change = resolveHistory(remote: remote) {
             outgoing.historyEnabled = change.enabled
             outgoing.historyUpdatedAt = change.at
@@ -475,14 +520,13 @@ final class HumSync: ObservableObject {
         // A pushed "on" carries the revision this Mac saw when the user turned it on, so the
         // server refuses it (409) if history was deleted since.
         outgoing.historyRevision = outgoing.historyEnabled == true ? storedHistoryRevision : remote.historyRevision
-        apply(merged)
         if !outgoing.isEmpty || outgoing.historyEnabled != nil {
             let changes = outgoing
-            let echoed = try await call(api) { try await $0.putSync(token: $1, changes: changes) }
+            let epoch = historyGeneration
+            let echoed = try await call(api, owner: owner) { try await $0.putSync(token: $1, changes: changes) }
             guard stillOwned(by: owner) else { return }
-            merged = HumSyncEngine.merge(local: merged, remote: echoed)
-            apply(merged)
-            _ = resolveHistory(remote: echoed)
+            apply(HumSyncEngine.merge(local: merged, remote: echoed))
+            if stillOwned(by: owner, history: epoch) { _ = resolveHistory(remote: echoed) }
         }
         if historyEnabled { try await syncHistory(api: api, owner: owner) }
         if stillOwned(by: owner) { status = .synced(now()) }
@@ -511,10 +555,27 @@ final class HumSync: ObservableObject {
 
     /// Writes the merged values into the app's settings without treating them as local edits.
     /// Edits made while the request was out are stamped first and win over the older merge.
-    private func apply(_ result: HumSyncDocument) {
+    @discardableResult
+    private func apply(_ result: HumSyncDocument) -> HumSyncDocument {
+        let baseline = localDocument
         let (fresh, _) = stampedLocal()
-        // `merge` gives ties to its second argument: here that is the user's fresh edit.
-        writeSettings(HumSyncEngine.merge(local: result, remote: fresh))
+        // Only edits made since the baseline get priority on a tie.
+        let priorWords = HumSyncEngine.byWord(baseline.dictionary)
+        var edited = HumSyncDocument(
+            settings: fresh.settings.filter { baseline.settings[$0.key] != $0.value },
+            dictionary: fresh.dictionary.filter { priorWords[$0.key.lowercased()]?.entry != $0.value })
+        // The wire uses milliseconds. Give a genuinely new edit one millisecond on a tie
+        // so the server will also accept it when we send the merge back.
+        for (key, setting) in edited.settings where result.settings[key]?.updatedAt == setting.updatedAt {
+            edited.settings[key]?.updatedAt = setting.updatedAt.addingTimeInterval(0.001)
+        }
+        let mergedWords = HumSyncEngine.byWord(result.dictionary)
+        for (word, entry) in edited.dictionary where mergedWords[word.lowercased()]?.entry.updatedAt == entry.updatedAt {
+            edited.dictionary[word]?.updatedAt = entry.updatedAt.addingTimeInterval(0.001)
+        }
+        let merged = HumSyncEngine.merge(local: result, remote: edited)
+        writeSettings(merged)
+        return merged
     }
 
     private func writeSettings(_ merged: HumSyncDocument) {
@@ -530,6 +591,13 @@ final class HumSync: ObservableObject {
             settings.set(next, forKey: DictationHints.dictionaryKey)
         }
         var stored = merged
+        if let incoming = merged.settings["hotkey"] {
+            // Remember the effective local shortcut at the incoming timestamp if we rejected
+            // a collision, so the next sync does not publish this Mac's fallback as an edit.
+            stored.settings["hotkey"] = HumSyncEngine.readValues(settings)["hotkey"].map {
+                HumSyncSetting(value: $0, updatedAt: incoming.updatedAt)
+            }
+        }
         stored.historyEnabled = nil
         stored.historyUpdatedAt = nil
         stored.historyRevision = nil
@@ -540,12 +608,11 @@ final class HumSync: ObservableObject {
     /// The first-sync question: keep this Mac's settings, or use the account's.
     func chooseFirstSync(keepThisMac: Bool) async {
         bindToAccount()
-        guard isEligible() else { return }
-        let owner = accountID()
+        guard let owner = currentOwner else { return }
         let api = makeAPI()
         status = .syncing
         do {
-            let remote = try await call(api) { try await $0.getSync(token: $1) }
+            let remote = try await call(api, owner: owner) { try await $0.getSync(token: $1) }
             guard stillOwned(by: owner) else { return }
             let (stamped, _) = stampedLocal()
             meta.set(true, forKey: Self.firstChoiceKey)
@@ -561,7 +628,7 @@ final class HumSync: ObservableObject {
                 try await exchangeRetryingConflict(local: adopted, remote: remote, api: api, owner: owner)
             }
         } catch HumAPIError.noLocalToken {
-            status = .off
+            if stillOwned(by: owner) { status = .off }
         } catch {
             if stillOwned(by: owner) { status = .failed }
         }
@@ -571,34 +638,33 @@ final class HumSync: ObservableObject {
 
     func setHistoryEnabled(_ enabled: Bool) async {
         bindToAccount()
-        guard isEligible() else { return }
-        let owner = accountID()
+        guard let owner = currentOwner, !isDeletingHistory else { return }
         setHistoryLocally(enabled, at: now(), revision: lastHistoryRevision)
-        // Turning history back on cancels an earlier delete that hadn't gone through yet.
-        if enabled { meta.removeObject(forKey: Self.deletePendingKey) }
+        let epoch = historyGeneration
+        if enabled { setDeletePending(false, for: owner.id) }
         let api = makeAPI()
         do {
-            try await pushHistorySwitch(api: api, owner: owner)
-            if historyEnabled { try await syncHistory(api: api, owner: owner) }
+            try await pushHistorySwitch(api: api, owner: owner, epoch: epoch)
+            if historyEnabled, stillOwned(by: owner, history: epoch) { try await syncHistory(api: api, owner: owner) }
         } catch HumAPIError.noLocalToken {
             return
         } catch {
-            if stillOwned(by: owner) { status = .failed }
+            if stillOwned(by: owner, history: epoch) { status = .failed }
         }
     }
 
     /// Sends the user's history switch with the revision this Mac last saw. On 409 (history was
     /// deleted on another Mac since that pull) pull again: if the account's change is newer it
     /// wins, otherwise the user's just-made choice is sent again with the fresh revision.
-    private func pushHistorySwitch(api: HumAPI, owner: String?) async throws {
+    private func pushHistorySwitch(api: HumAPI, owner: Owner, epoch: Int) async throws {
         var change = HumSyncDocument(historyEnabled: historyEnabled, historyUpdatedAt: historyUpdatedAt ?? now())
         change.historyRevision = storedHistoryRevision
         do {
             let sent = change
-            _ = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
+            _ = try await call(api, owner: owner, history: epoch) { try await $0.putSync(token: $1, changes: sent) }
         } catch HumAPIError.conflict {
-            let fresh = try await call(api) { try await $0.getSync(token: $1) }
-            guard stillOwned(by: owner) else { return }
+            let fresh = try await call(api, owner: owner, history: epoch) { try await $0.getSync(token: $1) }
+            guard stillOwned(by: owner, history: epoch) else { return }
             if let at = fresh.historyUpdatedAt, let mine = historyUpdatedAt, at > mine {
                 if fresh.historyEnabled == false, historyEnabled {
                     meta.removeObject(forKey: Self.uploadedHistoryKey)
@@ -609,48 +675,66 @@ final class HumSync: ObservableObject {
             meta.set(fresh.historyRevision, forKey: Self.historyRevisionKey)
             change.historyRevision = fresh.historyRevision
             let sent = change
-            _ = try await call(api) { try await $0.putSync(token: $1, changes: sent) }
+            _ = try await call(api, owner: owner, history: epoch) { try await $0.putSync(token: $1, changes: sent) }
         }
     }
 
     /// Deletes the account's copy and turns history sync off on every Mac. A delete that fails
-    /// is retried on the next sync, and the button stays until it has gone through.
+    /// is retried on the next sync.
     func deleteSyncedHistory() async {
         bindToAccount()
-        guard isEligible(), !isDeletingHistory else { return }
+        guard let owner = currentOwner, !isDeletingHistory else { return }
         isDeletingHistory = true
-        defer { isDeletingHistory = false }
-        let owner = accountID()
+        defer {
+            if stillOwned(by: owner) { isDeletingHistory = false }
+        }
         let api = makeAPI()
         // Off everywhere first, so no Mac re-uploads between the two calls.
         setHistoryLocally(false, at: now(), revision: lastHistoryRevision)
+        let epoch = historyGeneration
         meta.removeObject(forKey: Self.uploadedHistoryKey)
         // Kept per account through sign-out, and retried when that account syncs again.
-        meta.set(owner, forKey: Self.deletePendingKey)
+        setDeletePending(true, for: owner.id)
         hasSyncedHistory = true
         do {
-            try await pushHistorySwitch(api: api, owner: owner)
-            try await deleteRemoteHistory(api: api)
+            try await pushHistorySwitch(api: api, owner: owner, epoch: epoch)
+            try await deleteRemoteHistory(api: api, owner: owner, epoch: epoch)
         } catch {
-            status = .failed
+            if stillOwned(by: owner, history: epoch) { status = .failed }
         }
     }
 
-    private func deleteRemoteHistory(api: HumAPI) async throws {
-        try await call(api) { try await $0.deleteHistory(token: $1) }
-        meta.removeObject(forKey: Self.deletePendingKey)
+    private func deleteRemoteHistory(api: HumAPI, owner: Owner, epoch: Int) async throws {
+        guard stillOwned(by: owner, history: epoch), pendingDeletes.contains(owner.id) else { return }
+        try await call(api, owner: owner, history: epoch) { try await $0.deleteHistory(token: $1) }
+        guard stillOwned(by: owner, history: epoch) else { return }
+        setDeletePending(false, for: owner.id)
         meta.removeObject(forKey: Self.hasSyncedHistoryKey)
         hasSyncedHistory = false
     }
 
-    private func retryPendingDelete(api: HumAPI) async {
-        try? await deleteRemoteHistory(api: api)
+    private func retryPendingDelete(api: HumAPI, owner: Owner) async {
+        guard pendingDeletes.contains(owner.id), !isDeletingHistory else { return }
+        isDeletingHistory = true
+        defer {
+            if stillOwned(by: owner) { isDeletingHistory = false }
+        }
+        try? await deleteRemoteHistory(api: api, owner: owner, epoch: historyGeneration)
+    }
+
+    private var pendingDeletes: Set<String> { Set(meta.stringArray(forKey: Self.pendingDeletesKey) ?? []) }
+
+    private func setDeletePending(_ pending: Bool, for owner: String) {
+        var accounts = pendingDeletes
+        if pending { accounts.insert(owner) } else { accounts.remove(owner) }
+        meta.set(accounts.sorted(), forKey: Self.pendingDeletesKey)
     }
 
     static let historyUpdatedAtKey = "humSyncHistoryUpdatedAt"
     static let historyRevisionKey = "humSyncHistoryRevision"
     static let hasSyncedHistoryKey = "humSyncHasSyncedHistory"
     static let deletePendingKey = "humSyncHistoryDeletePending"
+    static let pendingDeletesKey = "humSyncHistoryPendingDeletes"
 
     /// When the history switch last changed (here, or the account's change this Mac adopted).
     private var historyUpdatedAt: Date? {
@@ -661,19 +745,23 @@ final class HumSync: ObservableObject {
     private var storedHistoryRevision: String? { meta.string(forKey: Self.historyRevisionKey) }
 
     private func setHistoryLocally(_ enabled: Bool, at date: Date?, revision: String? = nil) {
+        historyGeneration += 1
         historyEnabled = enabled
         meta.set(enabled, forKey: Self.historyEnabledKey)
         if let date { meta.set(date, forKey: Self.historyUpdatedAtKey) } else { meta.removeObject(forKey: Self.historyUpdatedAtKey) }
         if let revision { meta.set(revision, forKey: Self.historyRevisionKey) }
     }
 
-    private func syncHistory(api: HumAPI, owner: String?) async throws {
-        try await uploadHistory(api: api, owner: owner)
-        guard historyEnabled, stillOwned(by: owner), let owner, let history = meetingHistory() else { return }
+    private func syncHistory(api: HumAPI, owner: Owner) async throws {
+        let epoch = historyGeneration
         do {
-            try await syncMeetings(api: api, owner: owner, history: history)
+            try await uploadHistory(api: api, owner: owner, epoch: epoch)
+            guard historyEnabled, stillOwned(by: owner, history: epoch), let history = meetingHistory() else { return }
+            try await syncMeetings(api: api, owner: owner, epoch: epoch, history: history)
+        } catch is CancellationError where !stillOwned(by: owner, history: epoch) {
+            return
         } catch HumAPIError.historyDisabled {
-            guard stillOwned(by: owner) else { return }
+            guard stillOwned(by: owner, history: epoch) else { return }
             setHistoryLocally(false, at: nil)
             scheduleCycle()
         }
@@ -681,12 +769,12 @@ final class HumSync: ObservableObject {
 
     private var syncingMeetings = false
 
-    private func syncMeetings(api: HumAPI, owner: String, history: HistoryService) async throws {
+    private func syncMeetings(api: HumAPI, owner: Owner, epoch: Int, history: HistoryService) async throws {
         guard !syncingMeetings else { return }
         syncingMeetings = true
         defer { syncingMeetings = false }
         await history.waitForStartup()
-        guard stillOwned(by: owner), historyEnabled else { return }
+        guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
 
         var known = meta.data(forKey: Self.meetingVersionsKey)
             .flatMap { try? JSONDecoder().decode([UUID: HumMeetingVersion].self, from: $0) } ?? [:]
@@ -694,7 +782,7 @@ final class HumSync: ObservableObject {
         let allIDs = Set(history.items.map(\.id))
         let localItems = history.items.filter {
             $0.isMeeting == true && !$0.isFailed &&
-                ($0.meetingDetails?.account == nil || $0.meetingDetails?.account == owner)
+                ($0.meetingDetails?.account == nil || $0.meetingDetails?.account == owner.id)
         }
         let expected = Dictionary(uniqueKeysWithValues: localItems.map { ($0.id, $0) })
         let clock = HumMeetingNote.milliseconds(now())
@@ -710,15 +798,15 @@ final class HumSync: ObservableObject {
             }
             return notes
         }.value
-        guard stillOwned(by: owner), historyEnabled else { return }
+        guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
 
         var cursor: String?
         repeat {
             let next = cursor
-            let page = try await call(api) { try await $0.meetings(token: $1, cursor: next) }
-            guard stillOwned(by: owner), historyEnabled else { return }
+            let page = try await call(api, owner: owner, history: epoch) { try await $0.meetings(token: $1, cursor: next) }
+            guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
             for remote in page.items {
-                guard stillOwned(by: owner), historyEnabled else { return }
+                guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
                 let id = remote.clientId
                 let local = pending[id]
                 if let local, local.wins(over: remote) { continue }
@@ -727,9 +815,9 @@ final class HumSync: ObservableObject {
                 // must never be replaced by an incoming record.
                 if allIDs.contains(id) && expected[id] == nil { continue }
                 if local != remote {
-                    let applied = await history.applySyncedMeeting(remote, expected: expected[id], owner: owner,
+                    let applied = await history.applySyncedMeeting(remote, expected: expected[id], owner: owner.id,
                                                                    sidecarsReadBefore: scanStarted)
-                    guard stillOwned(by: owner), historyEnabled else { return }
+                    guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
                     guard applied else { continue }
                 }
                 known[id] = HumMeetingVersion(remote)
@@ -750,16 +838,16 @@ final class HumSync: ObservableObject {
         let outgoing = await Task.detached(priority: .utility) {
             candidates.filter(\.fitsWireLimits)
         }.value
-        guard stillOwned(by: owner), historyEnabled else { return }
+        guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
 
         // Remember locally observed versions before sending so a lost response
         // still yields a tombstone if the user deletes a just-uploaded meeting.
         for item in outgoing { known[item.clientId] = HumMeetingVersion(item) }
         if let data = try? JSONEncoder().encode(known) { meta.set(data, forKey: Self.meetingVersionsKey) }
         for batch in outgoing.chunked(into: 5) {
-            guard stillOwned(by: owner), historyEnabled else { return }
-            try await call(api) { try await $0.uploadMeetings(token: $1, items: batch) }
-            guard stillOwned(by: owner), historyEnabled else { return }
+            guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
+            try await call(api, owner: owner, history: epoch) { try await $0.uploadMeetings(token: $1, items: batch) }
+            guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
             markHistorySynced()
         }
         if outgoing.count != candidates.count { throw HumAPIError.tooLarge }
@@ -770,31 +858,41 @@ final class HumSync: ObservableObject {
         hasSyncedHistory = true
     }
 
-    private func uploadHistory(api: HumAPI, owner: String?) async throws {
+    // Keep fingerprints in memory so rejected transcripts are never copied into preferences.
+    private var rejectedHistory: [String: Int] = [:]
+
+    private func uploadHistory(api: HumAPI, owner: Owner, epoch: Int) async throws {
+        guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
         var uploaded = Set(meta.stringArray(forKey: Self.uploadedHistoryKey) ?? [])
-        var queue = historyItems().filter { !uploaded.contains($0.clientId) }
-            .chunked(into: 50)
+        let items = historyItems()
+        let ids = Set(items.map(\.clientId))
+        rejectedHistory = rejectedHistory.filter { ids.contains($0.key) }
+        var queue = items.filter {
+            !uploaded.contains($0.clientId) && rejectedHistory[$0.clientId] != $0.hashValue
+        }.chunked(into: 50)
         while !queue.isEmpty {
-            guard stillOwned(by: owner), historyEnabled else { return }
+            guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
             let batch = queue.removeFirst()
             do {
-                try await call(api) { try await $0.uploadHistory(token: $1, items: batch) }
-            } catch HumAPIError.tooLarge where batch.count > 1 {
-                // Too large: send it in two halves.
-                let half = batch.count / 2
-                queue.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
-                continue
+                try await call(api, owner: owner, history: epoch) { try await $0.uploadHistory(token: $1, items: batch) }
             } catch HumAPIError.tooLarge {
-                // One entry the server will never take: skip it rather than block the rest.
+                guard stillOwned(by: owner, history: epoch) else { return }
+                if batch.count == 1, let item = batch.first {
+                    rejectedHistory[item.clientId] = item.hashValue
+                } else {
+                    let half = batch.count / 2
+                    queue.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
+                }
+                continue
             } catch HumAPIError.historyDisabled {
-                // The account has history off (another Mac deleted it): stop, and let the next
-                // pull bring the account's switch and its time.
+                guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
+                // Pull the account's updated switch and its timestamp on the next cycle.
                 meta.removeObject(forKey: Self.uploadedHistoryKey)
                 setHistoryLocally(false, at: nil)
                 scheduleCycle()
                 return
             }
-            guard stillOwned(by: owner) else { return }
+            guard stillOwned(by: owner, history: epoch), historyEnabled else { return }
             uploaded.formUnion(batch.map(\.clientId))
             meta.set(Array(uploaded), forKey: Self.uploadedHistoryKey)
             markHistorySynced()
@@ -802,8 +900,13 @@ final class HumSync: ObservableObject {
     }
 
     static func completedHistory() -> [HumHistoryUpload] {
-        HistoryService.shared.items
-            .filter { $0.isMeeting != true && !$0.isFailed && !$0.transcript.isEmpty }
+        let history = HistoryService.shared
+        return completedHistory(items: history.items, processing: history.retryingItemIDs)
+    }
+
+    static func completedHistory(items: [HistoryItem], processing: Set<UUID>) -> [HumHistoryUpload] {
+        items
+            .filter { $0.isMeeting != true && !$0.isFailed && !$0.transcript.isEmpty && !processing.contains($0.id) }
             .map {
                 HumHistoryUpload(
                     clientId: $0.id.uuidString, text: $0.transcript,
@@ -814,16 +917,24 @@ final class HumSync: ObservableObject {
     /// Last `X-Hum-History-Revision` seen from a pull.
     private var lastHistoryRevision: String?
 
-    /// One authorized call off the main thread, with the rotated-token fallback. Remembers the
-    /// history revision of every sync reply.
+    /// Check ownership on both sides of the Keychain read and before the fallback token.
     @discardableResult
     private func call<T: Sendable>(
-        _ api: HumAPI, _ body: @escaping @Sendable (HumAPI, String) async throws -> T
+        _ api: HumAPI, owner: Owner, history epoch: Int? = nil,
+        _ body: @escaping @Sendable (HumAPI, String) async throws -> T
     ) async throws -> T {
+        guard stillOwned(by: owner, history: epoch) else { throw CancellationError() }
         let store = tokenStore
+        let credential = await Task.detached(priority: .utility) { store.read() }.value
+        guard stillOwned(by: owner, history: epoch) else { throw CancellationError() }
+        guard let credential else { throw HumAPIError.noLocalToken }
         let result = try await Task.detached(priority: .utility) {
-            try await store.withToken { try await body(api, $0) }
+            try await store.withToken(credential) { token in
+                guard await self.stillOwned(by: owner, history: epoch) else { throw CancellationError() }
+                return try await body(api, token)
+            }
         }.value
+        guard stillOwned(by: owner, history: epoch) else { throw CancellationError() }
         if let doc = result as? HumSyncDocument, let revision = doc.historyRevision { lastHistoryRevision = revision }
         return result
     }

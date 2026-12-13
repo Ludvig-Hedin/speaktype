@@ -28,10 +28,15 @@ extension Notification.Name {
 
 extension HotkeyOption {
     func conflicts(with shortcut: KeyboardShortcuts.Shortcut?) -> Bool {
+        conflicts(with: shortcut, customKeyCode: CustomShortcutStorage.keyCode,
+                  customModifiers: CustomShortcutStorage.modifiers)
+    }
+
+    func conflicts(with shortcut: KeyboardShortcuts.Shortcut?, customKeyCode: Int, customModifiers: Int) -> Bool {
         guard let shortcut, usesKeyDownEvents else { return false }
         if self == .custom {
-            return shortcut.carbonKeyCode == CustomShortcutStorage.keyCode
-                && Int(shortcut.modifiers.intersection(CustomShortcutStorage.relevantModifiers).rawValue) == CustomShortcutStorage.modifiers
+            return shortcut.carbonKeyCode == customKeyCode
+                && Int(shortcut.modifiers.intersection(CustomShortcutStorage.relevantModifiers).rawValue) == customModifiers
         }
         return shortcut.carbonKeyCode == Int(keyCode)
     }

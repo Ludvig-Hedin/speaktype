@@ -82,6 +82,18 @@ make test           # Run tests
 make dmg            # Create DMG installer
 ```
 
+### Hum account sign-in in Debug
+
+The Mac opens `http://localhost:8767/account/connect` in Debug. Serve the
+account site from a checkout of the [Hum backend and sign-in branch](https://github.com/Ludvig-Hedin/speaktype/tree/t3/hum-pro-backend-signin).
+Follow [Sandbox setup](https://github.com/Ludvig-Hedin/speaktype/blob/t3/hum-pro-backend-signin/backend/README.md#sandbox-setup)
+for `site/account/dev-config.json`, using the personal `earnest-greyhound-204`
+deployment and the Clerk development publishable key. Start the server from that checkout.
+
+```sh
+python3 -m http.server 8767 --bind localhost --directory site
+```
+
 ### Current Issues
 
 ⚠️ When loading a model for the first time / switching to another model, there is a startup delay of 30-60 seconds. 

@@ -11,6 +11,7 @@ class ModelDownloadService: ObservableObject {
     
     private var activeTasks: [String: Task<Void, Never>] = [:] // Track running download tasks
     private var modelScanGeneration = 0
+    private var modelScan: Task<Void, Never>?
     
     private init() {
         // Directory creation only — no Documents access, so nothing triggers a TCC prompt.
@@ -18,11 +19,25 @@ class ModelDownloadService: ObservableObject {
         ModelStorage.ensureDirectoryExists()
     }
     
-    // Check which models are already downloaded and update progress dictionary
+    /// Wait for the latest scan to publish before making a decision about a saved model.
+    func waitForModelInventory() async {
+        if modelScanGeneration == 0 { await refreshDownloadedModels() }
+        while let modelScan { await modelScan.value }
+    }
+
     func refreshDownloadedModels() async {
-        print("🔍 Checking for already-downloaded models...")
         modelScanGeneration += 1
         let generation = modelScanGeneration
+        let scan = Task {
+            await scanAndPublishDownloadedModels(generation: generation)
+            if generation == modelScanGeneration { modelScan = nil }
+        }
+        modelScan = scan
+        await scan.value
+    }
+
+    private func scanAndPublishDownloadedModels(generation: Int) async {
+        print("🔍 Checking for already-downloaded models...")
         ModelStorage.startMigrationIfNeeded(for: TranscriptionModeUserDefaults.mode)
         let preserveSavedSelection = !ModelStorage.legacyMigrationFinished
 

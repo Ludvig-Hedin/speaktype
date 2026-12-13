@@ -1,4 +1,6 @@
+import AppKit
 import AVFoundation
+import KeyboardShortcuts
 import XCTest
 @testable import speaktype
 
@@ -14,13 +16,14 @@ final class HumStubProtocol: URLProtocol {
     }
 
     nonisolated(unsafe) static var handler: ((URLRequest, Data) -> (Int, Data))?
+    nonisolated(unsafe) static var holdResponse: ((URLRequest) -> HumHeldResponse?)?
     nonisolated(unsafe) static var recorded: [Recorded] = []
     /// Headers on every stubbed reply (for example `X-Hum-History-Revision`).
     nonisolated(unsafe) static var responseHeaders: [String: String] = [:]
     private static let lock = NSLock()
 
     static func reset() {
-        lock.lock(); recorded = []; handler = nil; responseHeaders = [:]; lock.unlock()
+        lock.lock(); recorded = []; handler = nil; holdResponse = nil; responseHeaders = [:]; lock.unlock()
     }
 
     static var requests: [Recorded] { lock.lock(); defer { lock.unlock() }; return recorded }
@@ -35,13 +38,21 @@ final class HumStubProtocol: URLProtocol {
             method: request.httpMethod ?? "GET", url: request.url!,
             headers: request.allHTTPHeaderFields ?? [:], body: body))
         let handler = Self.handler
+        let holdResponse = Self.holdResponse
         let headers = Self.responseHeaders
         Self.lock.unlock()
         let (status, data) = handler?(request, body) ?? (404, Data())
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        let reply = {
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: data)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        if let gate = holdResponse?(request) {
+            gate.hold(reply)
+        } else {
+            reply()
+        }
     }
 
     override func stopLoading() {}
@@ -67,6 +78,32 @@ final class HumStubProtocol: URLProtocol {
     }
 }
 
+final class HumHeldResponse {
+    let started = XCTestExpectation(description: "The stub received the request")
+    private let lock = NSLock()
+    private var reply: (() -> Void)?
+    private var released = false
+
+    func hold(_ reply: @escaping () -> Void) {
+        let alreadyReleased = lock.withLock {
+            if !released { self.reply = reply }
+            return released
+        }
+        started.fulfill()
+        if alreadyReleased { reply() }
+    }
+
+    func release() {
+        let reply = lock.withLock {
+            released = true
+            let reply = self.reply
+            self.reply = nil
+            return reply
+        }
+        reply?()
+    }
+}
+
 private func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object) }
 
 private struct StubAuthenticator: HumWebAuthenticating {
@@ -78,10 +115,10 @@ private let devBase = URL(string: "https://dev-deployment.hum.invalid")!
 
 private func meJSON(
     plan: String = "pro", used: Double = 600, limit: Double = 54_000, notice: String? = nil,
-    rotated: String? = nil
+    rotated: String? = nil, email: String = "anna@example.com"
 ) -> Data {
     var body: [String: Any] = [
-        "email": "anna@example.com", "signInMethod": "apple", "plan": plan, "interval": "month",
+        "email": email, "signInMethod": "apple", "plan": plan, "interval": "month",
         "periodEnd": 1_798_977_600_000, "trialEndsAt": NSNull(),
         "usage": ["usedSeconds": used, "limitSeconds": limit, "resetsAt": 1_798_977_600_000],
         "notice": notice ?? NSNull(), "syncEnabled": true,
@@ -544,21 +581,77 @@ final class HumAccountTests: XCTestCase {
         XCTAssertNil(account.signInProblem)
     }
 
+    func testFailedSecondSignInKeepsTheOriginalProfileRetry() async {
+        let account = makeAccount { self.callback(for: $0) }
+        HumStubProtocol.handler = { request, _ in
+            request.url?.path == "/v1/devices/redeem" ? (200, json(["token": "original"])) : (503, Data())
+        }
+        await account.signIn()
+        XCTAssertTrue(account.awaitingProfile)
+
+        HumStubProtocol.handler = { _, _ in (400, json(["error": "invalid_code"])) }
+        await account.signIn()
+        XCTAssertTrue(account.awaitingProfile)
+        XCTAssertEqual(store.read()?.token, "original")
+
+        HumStubProtocol.handler = { _, _ in (200, meJSON()) }
+        await account.refresh()
+        XCTAssertTrue(account.isSignedIn)
+        XCTAssertFalse(account.awaitingProfile)
+    }
+
+    func testStalePortalRepliesCannotOpenCheckoutOrSignOutTheNewAccount() async {
+        for status in [401, 404, 200] {
+            opened = []
+            HumStubProtocol.reset()
+            store.save(HumDeviceCredential(token: "original", expiresAt: nil))
+            suite.set(meJSON(), forKey: HumAccount.profileKey)
+            let account = makeAccount { self.callback(for: $0) }
+            let gate = HumHeldResponse()
+            HumStubProtocol.holdResponse = { $0.url?.path == "/v1/portal" ? gate : nil }
+            HumStubProtocol.handler = { request, _ in
+                switch request.url?.path {
+                case "/v1/portal":
+                    return (status, json(["error": "no_subscription", "url": "https://sandbox.polar.sh/portal"]))
+                case "/v1/devices/redeem": return (200, json(["token": "replacement"]))
+                case "/v1/me": return (200, meJSON(email: "bo@example.com"))
+                default: return (204, Data())
+                }
+            }
+            let portal = Task { await account.openPortal() }
+            await fulfillment(of: [gate.started], timeout: 5)
+            await account.signOut()
+            await account.signIn()
+            gate.release()
+            await portal.value
+            XCTAssertEqual(account.profile?.email, "bo@example.com")
+            XCTAssertEqual(store.read()?.token, "replacement")
+            XCTAssertTrue(opened.isEmpty)
+            XCTAssertFalse(HumStubProtocol.requests.contains { $0.url.path == "/v1/checkout" })
+        }
+    }
+
+    func testRetryAfterIgnoresNegativeAndNonFiniteDelays() {
+        for header in ["-1", "-1e100", "NaN", "inf", "1e1000"] {
+            XCTAssertEqual(HumAPIError.from(status: 429, body: Data(), retryAfter: header), .busy(retryAfter: nil))
+        }
+        XCTAssertEqual(HumAPIError.from(status: 429, body: Data(), retryAfter: "2"), .busy(retryAfter: 2))
+    }
+
     /// PR review: a refresh that returns after sign-out must not bring the account back.
     func testRefreshFinishingAfterSignOutIsDropped() async {
         store.save(HumDeviceCredential(token: "t", expiresAt: nil))
         suite.set(meJSON(), forKey: HumAccount.profileKey)
         let account = makeAccount { $0 }
+        let gate = HumHeldResponse()
+        HumStubProtocol.holdResponse = { $0.url?.path == "/v1/me" ? gate : nil }
         HumStubProtocol.handler = { request, _ in
-            if request.url!.path == "/v1/me" {
-                Thread.sleep(forTimeInterval: 0.4)
-                return (200, meJSON(rotated: "late"))
-            }
-            return (204, Data())
+            request.url?.path == "/v1/me" ? (200, meJSON(rotated: "late")) : (204, Data())
         }
         let refresh = Task { await account.refresh() }
-        try? await Task.sleep(for: .milliseconds(100))
+        await fulfillment(of: [gate.started], timeout: 5)
         await account.signOut()
+        gate.release()
         await refresh.value
         XCTAssertFalse(account.isSignedIn)
         XCTAssertNil(account.profile)
@@ -772,6 +865,36 @@ final class HumCloudRoutingTests: XCTestCase {
         }
     }
 
+    func testCloudClientsRetryThePreviousToken() async throws {
+        let wav = try makeWav(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        let model = try XCTUnwrap(RemoteTranscriptionModel.defaultModel(for: .humCloud))
+        let store = HumDeviceTokenStore.live
+        let rotated = HumDeviceCredential(token: "new", expiresAt: nil, previousToken: "old")
+        for path in ["/v1/transcribe", "/v1/polish"] {
+            HumStubProtocol.reset()
+            HumCloudAccess.state = .init(signedIn: true, planAllowsCloud: true, session: 99)
+            XCTAssertTrue(store.save(rotated))
+            HumStubProtocol.handler = { request, _ in
+                if request.value(forHTTPHeaderField: "Authorization") == "Bearer new" { return (401, Data()) }
+                if path == "/v1/transcribe" { return (200, json(["text": "Hello"])) }
+                return (200, json(["choices": [["message": ["content": "Hello"]]]]))
+            }
+            if path == "/v1/transcribe" {
+                let result = try await RemoteTranscriptionClient(provider: .humCloud, model: model)
+                    .transcribeDetailed(audioFile: wav, language: "en")
+                XCTAssertEqual(result.text, "Hello")
+            } else {
+                let result = try await RemoteCleanupClient.cleanup(provider: .humCloud, modelID: "x", transcript: "hello")
+                XCTAssertEqual(result, "Hello")
+            }
+            XCTAssertEqual(HumStubProtocol.requests.map { $0.url.path }, [path, path])
+            XCTAssertEqual(HumStubProtocol.requests.compactMap { $0.headers["Authorization"] }, ["Bearer new", "Bearer old"])
+            XCTAssertEqual(store.read()?.token, "old")
+            XCTAssertNil(store.read()?.previousToken)
+        }
+    }
+
     func testHumCloudPolishNeedsAUsableAccount() {
         XCTAssertTrue(CleanupProvider.humCloud.hasKey())
         HumCloudAccess.state = .init(signedIn: true, planAllowsCloud: true, suspendedUntil: Date().addingTimeInterval(60))
@@ -796,6 +919,7 @@ final class HumCloudRoutingTests: XCTestCase {
 
 // MARK: - Sync
 
+@MainActor
 final class HumSyncEngineTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_000)
     private let t1 = Date(timeIntervalSince1970: 2_000)
@@ -944,6 +1068,23 @@ final class HumSyncEngineTests: XCTestCase {
         HumSyncEngine.writeValue(.object(["preset": .string("custom"), "keyCode": .number(12), "modifiers": .number(Double(1_048_576 | 65_536))]),
                                  remoteKey: "hotkey", to: other)
         XCTAssertEqual(other.integer(forKey: CustomShortcutStorage.modifiersKey), 1_048_576, "Caps Lock bit dropped")
+    }
+
+    func testIncomingHotkeysCannotReplaceTheLocalMeetingShortcut() {
+        let name = "com.ludvighedin.speaktype.tests.hotkey.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("fn", forKey: "selectedHotkey")
+        defaults.set(50, forKey: CustomShortcutStorage.keyCodeKey)
+        let meeting = KeyboardShortcuts.Shortcut(.m, modifiers: [.control, .option])
+        let modifiers = NSEvent.ModifierFlags([.control, .option]).rawValue
+        HumSyncEngine.writeValue(.object([
+            "preset": .string("custom"), "keyCode": .number(Double(meeting.carbonKeyCode)), "modifiers": .number(Double(modifiers)),
+        ]), remoteKey: "hotkey", to: defaults, meetingShortcut: meeting)
+        HumSyncEngine.writeValue(.string("f13"), remoteKey: "hotkey", to: defaults,
+                                 meetingShortcut: .init(.f13, modifiers: [.control]))
+        XCTAssertEqual(defaults.string(forKey: "selectedHotkey"), "fn")
+        XCTAssertEqual(defaults.integer(forKey: CustomShortcutStorage.keyCodeKey), 50)
     }
 
     func testWireFormatUsesEpochMilliseconds() throws {
@@ -1201,6 +1342,129 @@ final class HumSyncServiceTests: XCTestCase {
         XCTAssertEqual(HumSyncEngine.words(in: settings.string(forKey: DictationHints.dictionaryKey) ?? ""), ["Hum", "Polar"])
     }
 
+    func testAccountDictionaryWinsTiesUnlessTheMacActuallyEditedIt() async {
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        let timestamp = Date(timeIntervalSince1970: 5_000)
+        let sync = makeSync()
+        sync.localDocument = HumSyncDocument(dictionary: ["Polar": HumSyncWord(deleted: true, updatedAt: timestamp)])
+        HumStubProtocol.handler = { _, _ in
+            (200, json(["settings": [:], "dictionary": ["polar": ["deleted": false, "updatedAt": 5_000_000]]]))
+        }
+        await sync.syncNow()
+        XCTAssertEqual(settings.string(forKey: DictationHints.dictionaryKey), "polar")
+        XCTAssertEqual(sync.localDocument.dictionary["polar"]?.deleted, false)
+    }
+
+    func testDeleteCannotUseTheNextAccountsCredentialAndPendingDeletesStaySeparate() async {
+        let sync = makeSync()
+        let gate = HumHeldResponse()
+        HumStubProtocol.holdResponse = {
+            $0.httpMethod == "PUT" && $0.value(forHTTPHeaderField: "Authorization") == "Bearer t" ? gate : nil
+        }
+        HumStubProtocol.handler = { request, body in
+            switch request.httpMethod {
+            case "PUT": return (200, body)
+            case "DELETE": return (503, Data())
+            default: return (204, Data())
+            }
+        }
+        let delete = Task { await sync.deleteSyncedHistory() }
+        await fulfillment(of: [gate.started], timeout: 5)
+        currentAccount = "bo@example.com"
+        sync.bindToAccount()
+        store.save(HumDeviceCredential(token: "bo-token", expiresAt: nil))
+        gate.release()
+        await delete.value
+        XCTAssertFalse(HumStubProtocol.requests.contains { $0.method == "DELETE" })
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com"])
+        XCTAssertFalse(sync.isDeletingHistory)
+
+        await sync.setHistoryEnabled(true)
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com"])
+        await sync.deleteSyncedHistory()
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com", "bo@example.com"])
+        await sync.setHistoryEnabled(true)
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com"])
+    }
+
+    func testLateUploadSuccessCannotRestoreDeletedBookkeepingAfterOptingBackIn() async {
+        let item = HumHistoryUpload(clientId: "1", text: "dictation", createdAt: 1, appName: nil, wordCount: 1)
+        let sync = makeSync(history: [item])
+        let gate = HumHeldResponse()
+        HumStubProtocol.holdResponse = { $0.httpMethod == "POST" ? gate : nil }
+        HumStubProtocol.handler = { request, body in request.httpMethod == "PUT" ? (200, body) : (204, Data()) }
+        let upload = Task { await sync.setHistoryEnabled(true) }
+        await fulfillment(of: [gate.started], timeout: 5)
+        await sync.deleteSyncedHistory()
+        sync.historyItems = { [] }
+        await sync.setHistoryEnabled(true)
+        gate.release()
+        await upload.value
+        XCTAssertTrue(sync.historyEnabled)
+        XCTAssertFalse(sync.hasSyncedHistory)
+        XCTAssertNil(meta.stringArray(forKey: HumSync.uploadedHistoryKey))
+    }
+
+    func testLateHistoryDisabledReplyCannotDisableAnotherAccount() async {
+        let item = HumHistoryUpload(clientId: "1", text: "dictation", createdAt: 1, appName: nil, wordCount: 1)
+        let sync = makeSync(history: [item])
+        let gate = HumHeldResponse()
+        HumStubProtocol.holdResponse = {
+            $0.httpMethod == "POST" && $0.value(forHTTPHeaderField: "Authorization") == "Bearer t" ? gate : nil
+        }
+        HumStubProtocol.handler = { request, body in
+            if request.httpMethod == "PUT" { return (200, body) }
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer t" {
+                return (403, json(["error": "history_disabled"]))
+            }
+            return (204, Data())
+        }
+        let upload = Task { await sync.setHistoryEnabled(true) }
+        await fulfillment(of: [gate.started], timeout: 5)
+        currentAccount = "bo@example.com"
+        sync.bindToAccount()
+        store.save(HumDeviceCredential(token: "bo-token", expiresAt: nil))
+        await sync.setHistoryEnabled(true)
+        gate.release()
+        await upload.value
+        XCTAssertTrue(sync.historyEnabled)
+        XCTAssertTrue(sync.hasSyncedHistory)
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.uploadedHistoryKey), ["1"])
+    }
+
+    func testRejectedHistoryPayloadBecomesEligibleAfterEditing() async {
+        let item = HumHistoryUpload(clientId: "1", text: "long text", createdAt: 1, appName: nil, wordCount: 2)
+        let sync = makeSync(history: [item])
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        HumStubProtocol.handler = { request, body in
+            switch request.httpMethod {
+            case "GET": return (200, json(["settings": [:], "dictionary": [:], "historyEnabled": true]))
+            case "PUT": return (200, body)
+            default: return (String(decoding: body, as: UTF8.self).contains("long text") ? 413 : 204, Data())
+            }
+        }
+        await sync.setHistoryEnabled(true)
+        XCTAssertNil(meta.stringArray(forKey: HumSync.uploadedHistoryKey))
+        XCTAssertFalse(sync.hasSyncedHistory)
+        await sync.syncNow()
+        XCTAssertEqual(HumStubProtocol.requests.filter { $0.method == "POST" }.count, 1)
+        var shorter = item
+        shorter.text = "short"
+        shorter.wordCount = 1
+        let edited = shorter
+        sync.historyItems = { [edited] }
+        await sync.syncNow()
+        XCTAssertEqual(HumStubProtocol.requests.filter { $0.method == "POST" }.count, 2)
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.uploadedHistoryKey), ["1"])
+    }
+
+    func testRawCheckpointStaysLocalUntilPolishCompletes() {
+        var item = HistoryItem(id: UUID(), date: .now, transcript: "raw checkpoint", duration: 1, audioFileURL: nil)
+        XCTAssertTrue(HumSync.completedHistory(items: [item], processing: [item.id]).isEmpty)
+        item.transcript = "Polished."
+        XCTAssertEqual(HumSync.completedHistory(items: [item], processing: []).map(\.text), ["Polished."])
+    }
+
     func testDeleteSyncedHistoryStopsOtherMacsToo() async throws {
         meta.set(true, forKey: HumSync.firstChoiceKey)
         let items = [HumHistoryUpload(clientId: "1", text: "hej", createdAt: 1, appName: nil, wordCount: 1)]
@@ -1384,9 +1648,9 @@ final class HumSyncServiceTests: XCTestCase {
         }
         let sync = makeSync(history: [HumHistoryUpload(clientId: "1", text: "x", createdAt: 1, appName: nil, wordCount: 1)])
         await sync.deleteSyncedHistory()
-        XCTAssertEqual(meta.string(forKey: HumSync.deletePendingKey), "anna@example.com")
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com"])
         await sync.setHistoryEnabled(true)
-        XCTAssertNil(meta.string(forKey: HumSync.deletePendingKey))
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), [])
         let deletesBefore = HumStubProtocol.requests.filter { $0.method == "DELETE" }.count
         await sync.syncNow()
         XCTAssertEqual(HumStubProtocol.requests.filter { $0.method == "DELETE" }.count, deletesBefore, "no stale delete")
@@ -1399,7 +1663,8 @@ final class HumSyncServiceTests: XCTestCase {
         let sync = makeSync()
         currentAccount = nil
         sync.accountChanged()
-        XCTAssertEqual(meta.string(forKey: HumSync.deletePendingKey), "anna@example.com")
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), ["anna@example.com"])
+        XCTAssertNil(meta.string(forKey: HumSync.deletePendingKey), "migrated the old single-account marker")
         XCTAssertFalse(sync.hasSyncedHistory)
 
         // Back in as the same account: the button is there again, and the delete runs on the
@@ -1413,7 +1678,7 @@ final class HumSyncServiceTests: XCTestCase {
         await sync.syncNow()
         XCTAssertEqual(sync.status, .needsFirstChoice)
         XCTAssertTrue(HumStubProtocol.requests.contains { $0.method == "DELETE" })
-        XCTAssertNil(meta.string(forKey: HumSync.deletePendingKey))
+        XCTAssertEqual(meta.stringArray(forKey: HumSync.pendingDeletesKey), [])
         XCTAssertFalse(sync.hasSyncedHistory)
     }
 
@@ -1491,7 +1756,7 @@ final class HumSyncServiceTests: XCTestCase {
         }
         let sync = makeSync(history: items)
         await sync.syncNow()
-        XCTAssertEqual(Set(meta.stringArray(forKey: HumSync.uploadedHistoryKey) ?? []), ["1", "2", "3"])
+        XCTAssertEqual(Set(meta.stringArray(forKey: HumSync.uploadedHistoryKey) ?? []), ["1", "2"])
         let first = try XCTUnwrap(HumStubProtocol.requests.first { $0.method == "POST" })
         XCTAssertTrue(String(data: first.body, encoding: .utf8)!.contains("\"appName\":\"\""), "the server needs appName as a string")
         XCTAssertNotEqual(sync.status, .failed)
