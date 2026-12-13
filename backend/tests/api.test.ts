@@ -120,7 +120,7 @@ describe("device and browser authentication", () => {
     expect(me.status).toBe(200);
     const { rotatedToken, plan, notice, syncEnabled } = await me.json();
     expect(rotatedToken).toMatch(/^[\w-]{43}$/);
-    expect([plan, notice, syncEnabled]).toEqual(["free", "trial_over", false]);
+    expect([plan, notice, syncEnabled]).toEqual(["free", "trial_over", true]);
     const device = await t.run((ctx) => ctx.db.query("devices").first());
     expect(device?.expiresAt).toBe(Date.now() + 90 * day);
     const retried = await t.fetch("/v1/me", request("GET", undefined, token));
@@ -413,10 +413,10 @@ describe("sync", () => {
     expect(await a.t.run((ctx) => ctx.db.query("dictionary").collect())).toMatchObject([{ word: "new", deleted: false }]);
   });
 
-  it("allows paid accounts, merges entries, and retains per-word deletion markers", async () => {
+  it("allows every account, merges entries, and retains per-word deletion markers", async () => {
     const a = await account();
-    await error(await a.t.fetch("/v1/sync", request("GET", undefined, a.token)), 403, "no_entitlement");
-    await paid(a);
+    // Free accounts sync too (owner, 2026-12-13).
+    expect((await a.t.fetch("/v1/sync", request("GET", undefined, a.token))).status).toBe(200);
     const now = Date.now();
     const update = (value: object) => a.t.fetch("/v1/sync", request("PUT", value, a.token));
     expect((await update({
@@ -861,7 +861,7 @@ describe("sandbox billing", () => {
     orders = [{ status: "refunded" }];
     const refund = body.replace("subscription.updated", "order.refunded");
     expect((await a.t.fetch("/polar/webhook", await signed(refund, "refund"))).status).toBe(204);
-    expect(await me()).toMatchObject({ plan: "free", notice: "pro_ended", syncEnabled: false });
+    expect(await me()).toMatchObject({ plan: "free", notice: "pro_ended", syncEnabled: true });
     expect((await send("late-old-paid-event")).status).toBe(204);
     expect(await me()).toMatchObject({ plan: "free" });
   });

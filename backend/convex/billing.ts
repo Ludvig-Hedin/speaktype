@@ -81,7 +81,7 @@ export const beginCheckout = internalMutation({
     const now = Date.now();
     const user = await ctx.db.get(userId);
     if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined ||
-      (await loadAccess(ctx, user, now)).snapshot.syncEnabled) return null;
+      (await loadAccess(ctx, user, now)).paid) return null;
     if ((user.checkoutUntil ?? 0) > now) {
       if (!user.checkoutId) return null;
       if (user.checkoutInterval === interval || (!user.checkoutInterval && user.checkoutId !== replaceLegacyId)) {

@@ -62,9 +62,10 @@ export async function loadAccess(ctx: QueryCtx, user: Doc<"users">, now: number)
       trialEndsAt: trial?.periodEnd ?? null,
       usage: { usedSeconds, limitSeconds, resetsAt: window?.resetsAt ?? null },
       notice,
-      syncEnabled: Boolean(paid),
+      // Sync is free for every account; only Hum Cloud is paid (owner, 2026-12-13).
+      syncEnabled: true,
     },
-    window, usageRow, trialOver, effective,
+    window, usageRow, trialOver, effective, paid: Boolean(paid),
   };
 }
 
