@@ -5,17 +5,41 @@ import Foundation
 struct WordPredictions {
     private let personal: [String: Int]
     private var byInitial: [Character: [String]] = [:]
+    // Short prefixes are the busiest ones. Personal-only words have no language
+    // weighting, so their best three can be selected once as the list loads.
+    private var short: [String: Candidates] = [:]
+    private var byPair: [String: [String]] = [:]
+    private var common: [Character: [String]] = [:]
+    private static let phraseWords = Set(phrases.values.joined())
 
     init(personal: [String: Int]) {
         self.personal = personal
         for word in Self.vocabulary.keys {
-            if let first = word.first { byInitial[first, default: []].append(word) }
+            if let first = word.first {
+                byInitial[first, default: []].append(word)
+                common[first, default: []].append(word)
+            }
         }
         for (word, count) in personal where count >= AutoCorrect.knownCount && Self.vocabulary[word] == nil {
             guard let first = word.first, word.utf8.count <= 48,
                   word.allSatisfy({ AutoCorrect.position[$0] != nil }) else { continue }
             byInitial[first, default: []].append(word)
+            if Self.phraseWords.contains(word) {
+                common[first, default: []].append(word)
+                continue
+            }
+            let score = Self.personalWeight(count)
+            if word.count > 1 { short[String(first), default: Candidates()].add(word, score: score) }
+            if word.count > 2 {
+                let pair = String(word.prefix(2))
+                short[pair, default: Candidates()].add(word, score: score)
+                byPair[pair, default: []].append(word)
+            }
         }
+    }
+
+    private static func personalWeight(_ count: Int) -> Double {
+        min(5, log(Double(count)) * 0.8)
     }
 
     /// The latest unambiguous word can switch language in the middle of a sentence.
@@ -64,7 +88,7 @@ struct WordPredictions {
         }
         if let rank = context.likely.firstIndex(of: word) { score += 6 - Double(rank) }
         if let count = personal[word], count >= AutoCorrect.knownCount {
-            score += min(5, log(Double(count)) * 0.8)
+            score += Self.personalWeight(count)
         }
         return score
     }
@@ -83,8 +107,13 @@ struct WordPredictions {
                 startsSentence || ($0 == "i" && context.language != "sv") ? $0.capitalized : $0
             }
         }
-        var best = Candidates()
-        for word in byInitial[first] ?? [] where word != prefix && word.hasPrefix(prefix) {
+        var best = short[prefix] ?? Candidates()
+        if prefix.count > 2 {
+            for word in byPair[String(prefix.prefix(2))] ?? [] where word != prefix && word.hasPrefix(prefix) {
+                best.add(word, score: weight(word, context: context))
+            }
+        }
+        for word in common[first] ?? [] where word != prefix && word.hasPrefix(prefix) {
             best.add(word, score: weight(word, context: context))
         }
         return best.words.map { AutoCorrect.matchCase($0, like: typed) }

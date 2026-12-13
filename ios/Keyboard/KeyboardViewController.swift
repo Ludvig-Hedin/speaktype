@@ -34,8 +34,12 @@ final class KeyboardViewController: UIInputViewController {
         self.host = host
         self.height = height
         // The strip above the keys comes and goes; the keyboard grows only while it shows.
-        watchHeight = model.objectWillChange.merge(with: typing.objectWillChange)
-            .receive(on: DispatchQueue.main)
+        watchHeight = Publishers.MergeMany([
+            model.$mode.map { _ in () }.eraseToAnyPublisher(),
+            model.$waitingText.map { _ in () }.eraseToAnyPublisher(),
+            typing.$panel.map { _ in () }.eraseToAnyPublisher(),
+            typing.$showPredictions.map { _ in () }.eraseToAnyPublisher()
+        ]).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateHeight() }
     }
 
@@ -54,7 +58,9 @@ final class KeyboardViewController: UIInputViewController {
         guard !SnapshotMode.active else { return }
         model.disappear()
         model.appear()
-        typing.corrector.load()
+        typing.corrector.load(fullAccess: { [weak self] in self?.hasFullAccess == true }) { [weak self] in
+            self?.typing.refreshSuggestions(force: true)
+        }
         typing.updateAutoCapital()
     }
 

@@ -38,17 +38,47 @@ final class Corrector {
     }
 
     /// Reads the user's words (only reachable with Full Access).
-    func load() {
-        let saved = PersonalWords.load()
-        engine.personal = saved.personal
-        engine.fixes = saved.fixes
-        for (word, count) in learned { engine.personal[word, default: 0] += count }
-        for word in kept { engine.fixes[word] = word }
-        predictions = WordPredictions(personal: engine.personal)
+    private var loading: Task<Void, Never>?
+    private var canLearn: @MainActor () -> Bool = { false }
+
+    func load(fullAccess: @escaping @MainActor () -> Bool, ready: @escaping @MainActor () -> Void) {
+        loading?.cancel()
+        loading = nil
+        canLearn = fullAccess
+        guard fullAccess() else {
+            engine.personal = [:]
+            engine.fixes = [:]
+            predictions = WordPredictions(personal: [:])
+            return
+        }
+        loading = Task { [weak self] in
+            let (saved, index) = await Task.detached(priority: .userInitiated) {
+                let words = PersonalWords.load()
+                return (words, WordPredictions(personal: words.personal))
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            loading = nil
+            guard fullAccess() else {
+                engine.personal = [:]
+                engine.fixes = [:]
+                predictions = WordPredictions(personal: [:])
+                ready()
+                return
+            }
+            engine.personal = saved.personal
+            engine.fixes = saved.fixes
+            // Preserve pending edits if a previous save failed.
+            for (word, count) in learned { engine.personal[word, default: 0] += count }
+            for word in kept { engine.fixes[word] = word }
+            predictions = index
+            ready()
+        }
     }
 
     func save() {
-        guard !learned.isEmpty || !kept.isEmpty else { return }
+        loading?.cancel()
+        loading = nil
+        guard canLearn(), !learned.isEmpty || !kept.isEmpty else { return }
         // Keep what was learned when the save fails, so the next close tries again.
         guard PersonalWords.merge(into: .learned, counts: learned, keep: kept) else { return }
         learned = [:]
@@ -64,15 +94,19 @@ final class Corrector {
     func wordEnded(proxy: UITextDocumentProxy, separator: String) -> String {
         lastFix = nil
         let before = proxy.documentContextBeforeInput ?? ""
-        guard isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
+        guard loading == nil, isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
         let prefix = String(before.dropLast(typed.count + punctuation.count).suffix(96))
-        if let preferred = WordPredictions.preferredLanguage(before: prefix),
-           let locale = languages.first(where: { $0.hasPrefix(preferred) }) {
-            engine.fitsLanguage = { [weak self] in self?.isWord($0, language: locale) == true }
-        } else {
-            engine.fitsLanguage = nil
+        let correction = engine.correction(for: typed) { [self] word in
+            let preferred = WordPredictions.preferredLanguage(before: prefix)
+            let range = NSRange(word.startIndex..., in: word)
+            var result = AutoCorrect.Guesses()
+            for language in languages {
+                let suggestions = checker.guesses(forWordRange: range, in: word, language: language) ?? []
+                result.add(suggestions, preferredLanguage: preferred.map { language.hasPrefix($0) } ?? false)
+            }
+            return result
         }
-        if let corrected = engine.correction(for: typed), corrected != typed {
+        if let corrected = correction, corrected != typed {
             let removedCount = typed.count + punctuation.count
             let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
             let context = KeyboardContext(document: proxy.documentIdentifier, before: after,
@@ -101,7 +135,7 @@ final class Corrector {
         let word = fix.typed.lowercased()
         learn(fix.typed, by: AutoCorrect.knownCount)
         engine.fixes[word] = word
-        kept.insert(word)
+        if canLearn() { kept.insert(word) }
         return true
     }
 
@@ -123,7 +157,7 @@ final class Corrector {
     private func learn(_ typed: String, by count: Int) {
         let word = typed.lowercased()
         guard word.count >= 2, word.allSatisfy({ AutoCorrect.position[$0] != nil }) else { return }
-        learned[word, default: 0] += count
+        if canLearn() { learned[word, default: 0] += count }
         engine.personal[word, default: 0] += count
     }
 

@@ -10,7 +10,8 @@ let package = Package(
     products: [.library(name: "HumCore", targets: ["HumCore"])],
     targets: [
         .target(name: "HumCore", path: ".", sources: ["Core", "Shared/TextJoin.swift", "Shared/AutoCorrect.swift",
-            "Shared/EmojiCatalog.swift", "Shared/WordPredictions.swift", "Keyboard/PredictionInput.swift"]),
+            "Shared/EmojiCatalog.swift", "Shared/WordPredictions.swift", "Keyboard/PredictionInput.swift",
+            "Keyboard/KeyAlternatives.swift"]),
         .testTarget(name: "HumCoreTests", dependencies: ["HumCore"], path: "Tests/HumCoreTests"),
     ]
 )

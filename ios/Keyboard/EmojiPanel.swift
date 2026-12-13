@@ -22,23 +22,84 @@ enum Reactions {
 
 struct EmojiMatches: View {
     @ObservedObject var typing: Typing
+    @State private var response: (query: String, hits: [String])?
 
     var body: some View {
-        let hits = EmojiCatalog.results(query: typing.search ?? "", recent: typing.recent)
-        if hits.isEmpty {
-            Text("No emoji found").font(.system(size: 14)).foregroundStyle(Theme.secondary)
-        } else {
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 0) {
-                    ForEach(hits, id: \.self) { emoji in
-                        Button(emoji) { typing.chooseEmoji(emoji) }
-                            .font(.system(size: 26)).frame(width: 44, height: 36)
+        let query = typing.search ?? ""
+        let recent = typing.recent
+        let hits = query.isEmpty ? EmojiCatalog.results(category: .recent, recent: recent)
+            : (response?.query == query ? response?.hits : nil)
+        Group {
+            if let hits, hits.isEmpty {
+                Text("No emoji found").font(.system(size: 14)).foregroundStyle(Theme.secondary)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(hits ?? [], id: \.self) { emoji in
+                            Button { typing.chooseEmoji(emoji) } label: {
+                                Text(emoji).font(.system(size: 26))
+                                    .frame(width: 44, height: 36).contentShape(Rectangle())
+                            }
+                        }
                     }
                 }
+                .scrollIndicators(.hidden)
+                .id(query)
             }
-            .scrollIndicators(.hidden)
-            .id(typing.search)
         }
+        .task(id: query) {
+            // The first query also creates the bilingual index. Keep it off the touch thread.
+            guard !query.isEmpty else { return }
+            let results = await Task.detached(priority: .userInitiated) {
+                EmojiCatalog.results(query: query, recent: recent)
+            }.value
+            guard !Task.isCancelled, typing.search == query else { return }
+            response = (query, results)
+        }
+    }
+}
+
+/// The leading column determines the highlighted category. Keeping one horizontal
+/// strip lets a swipe continue from the last emoji of one group into the next.
+private enum EmojiSection: Hashable {
+    case emoji(EmojiCatalog.Category), me, retro
+
+    static let all = EmojiCatalog.Category.allCases.map(EmojiSection.emoji) + [.me, .retro]
+
+    var panel: Typing.Panel {
+        switch self {
+        case .emoji: return .emoji
+        case .me: return .me
+        case .retro: return .retro
+        }
+    }
+
+    var icon: (symbol: String, name: String) {
+        switch self {
+        case .emoji(.recent): return ("clock", "Recent")
+        case .emoji(.faces): return ("face.smiling", "Smileys and people")
+        case .emoji(.animals): return ("dog", "Animals and nature")
+        case .emoji(.food): return ("carrot", "Food and drink")
+        case .emoji(.activities): return ("soccerball", "Activities")
+        case .emoji(.travel): return ("car", "Travel and places")
+        case .emoji(.objects): return ("lightbulb", "Objects")
+        case .emoji(.symbols): return ("heart", "Symbols")
+        case .emoji(.flags): return ("flag", "Flags")
+        case .me: return ("person.crop.circle", "Me")
+        case .retro: return ("arcade.stick", "Retro")
+        }
+    }
+}
+
+private struct EmojiColumn: Hashable {
+    let section: EmojiSection
+    var offset = 0
+
+    static let first = EmojiColumn(section: .emoji(.recent))
+    static let all: [EmojiColumn] = EmojiSection.all.flatMap { section -> [EmojiColumn] in
+        guard case let .emoji(category) = section else { return [EmojiColumn(section: section)] }
+        let count = EmojiCatalog.results(category: category, recent: []).count
+        return stride(from: 0, to: count, by: 4).map { EmojiColumn(section: section, offset: $0) }
     }
 }
 
@@ -49,80 +110,178 @@ struct EmojiPanel: View {
     @State private var face: Data?
     @State private var feedback: String?
     @State private var copying: Task<Void, Never>?
-    private var selection: Binding<Typing.Panel> {
-        Binding(get: { typing.panel ?? .emoji }, set: { if typing.panel != nil { typing.panel = $0 } })
-    }
+    @State private var column: EmojiColumn? = .first
+    @State private var section: EmojiSection = .emoji(.recent)
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("Reactions", selection: selection) {
-                    ForEach(Typing.Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                if typing.panel == .emoji {
-                    Button(action: typing.searchEmoji) {
-                        Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Search emoji")
-                } else {
-                    Picker("Format", selection: $animated) {
-                        Text("Still").tag(false)
-                        Text("GIF").tag(true)
-                    }
-                    .pickerStyle(.segmented).frame(width: 112)
-                }
-            }.frame(height: 48).padding(.horizontal, 10)
-            TabView(selection: selection) {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 42), spacing: 0)], spacing: 0) {
-                        ForEach(EmojiCatalog.results(query: "", recent: typing.recent), id: \.self) { emoji in
-                            Button { typing.chooseEmoji(emoji) } label: {
-                                Text(emoji).font(.system(size: 31))
-                                    .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
-                            }
-                        }
-                    }.padding(.horizontal, 5)
-                }
-                .tag(Typing.Panel.emoji)
-                Group {
-                    if !model.hasFullAccess {
-                        Text("Allow Full Access to use your reactions.").font(.system(size: 15))
-                    } else if let face {
-                        reactionGrid(face: face)
-                    } else {
-                        Button("Choose a selfie in Hum") {
-                            model.showReactions { success in
-                                if !success { feedback = "Hum › Settings › Hum keyboard" }
-                            }
-                        }
-                        .font(.system(size: 16, weight: .medium)).padding()
-                        .background(Theme.key, in: Capsule())
-                    }
-                }.tag(Typing.Panel.me)
-                reactionGrid(face: nil).tag(Typing.Panel.retro)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            header.frame(height: 48).padding(.horizontal, 9)
+            browser
             HStack(spacing: 0) {
-                SpecialKey(action: typing.toggleEmoji) { Text("ABC").font(.system(size: 17)) }
-                    .frame(width: 58).accessibilityLabel("Letters")
+                Button(action: typing.toggleEmoji) {
+                    Text("ABC").font(.system(size: 15))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Letters")
                 if model.showsGlobe {
-                    SpecialKey(action: model.nextKeyboard) { Image(systemName: "globe") }
-                        .frame(width: 46).accessibilityLabel("Next keyboard")
+                    Button(action: model.nextKeyboard) {
+                        Image(systemName: "globe").font(.system(size: 18))
+                            .frame(width: 32, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("Next keyboard")
                 }
-                Text(feedback ?? instruction)
-                    .font(.system(size: 14)).multilineTextAlignment(.center)
-                    .lineLimit(2).minimumScaleFactor(0.82)
-                    .frame(maxWidth: .infinity).padding(.horizontal, 4)
-                DeleteKey(action: typing.delete).frame(width: 54)
+                categories
+                DeleteKey(action: typing.delete, plain: true).frame(width: 40)
             }
-            .frame(height: KeyboardView.rowHeight).padding(.horizontal, 3)
+            .frame(height: 46).padding(.horizontal, 3)
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.ink)
-        .onAppear { if model.hasFullAccess { face = Reactions.face() } }
-        .onChange(of: typing.panel) { cancelCopy() }
+        .onChange(of: typing.panel, initial: true) { _, panel in
+            cancelCopy()
+            guard let panel else { return }
+            if section.panel != panel {
+                switch panel {
+                case .emoji: column = .first
+                case .me: column = EmojiColumn(section: .me)
+                case .retro: column = EmojiColumn(section: .retro)
+                }
+                section = column?.section ?? .emoji(.recent)
+            }
+        }
         .onChange(of: animated) { cancelCopy() }
         .onDisappear { cancelCopy() }
+    }
+
+    @ViewBuilder private var header: some View {
+        if typing.panel == .emoji {
+            Button(action: typing.searchEmoji) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 18))
+                    Text("Search Emoji").font(.system(size: 17))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.ink.opacity(0.52))
+                .padding(.horizontal, 13).frame(height: 40)
+                .background(Theme.ink.opacity(0.11), in: Capsule())
+                .frame(height: 46).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Search emoji")
+        } else {
+            HStack(spacing: 6) {
+                Text(feedback ?? instruction)
+                    .font(.system(size: 14)).multilineTextAlignment(.leading)
+                    .lineLimit(2).minimumScaleFactor(0.82)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 5)
+                Picker("Format", selection: $animated) {
+                    Text("Still").tag(false)
+                    Text("GIF").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 112)
+            }
+        }
+    }
+
+    private var browser: some View {
+        GeometryReader { geo in
+            let cell = geo.size.width / 7
+            let row = geo.size.height / 4
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(EmojiColumn.all, id: \.self) { item in
+                        Group {
+                            switch item.section {
+                            case let .emoji(category):
+                                emojiColumn(category, offset: item.offset, width: cell, height: row)
+                            case .me:
+                                personal.frame(width: geo.size.width)
+                                    .onAppear { if model.hasFullAccess { face = Reactions.face() } }
+                            case .retro:
+                                reactionGrid(face: nil).frame(width: geo.size.width)
+                            }
+                        }
+                        .frame(height: geo.size.height)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+            .scrollPosition(id: $column, anchor: .leading)
+            .onChange(of: column?.section) { _, current in
+                guard let current, typing.panel != nil else { return }
+                section = current
+                if typing.panel != current.panel { typing.panel = current.panel }
+            }
+        }
+        .padding(.horizontal, 11)
+    }
+
+    private func emojiColumn(_ category: EmojiCatalog.Category, offset: Int, width: CGFloat, height: CGFloat) -> some View {
+        let symbols = EmojiCatalog.results(category: category, recent: typing.recent)
+        return VStack(spacing: 0) {
+            ForEach(0..<4, id: \.self) { row in
+                if symbols.indices.contains(offset + row) {
+                    let emoji = symbols[offset + row]
+                    Button { typing.chooseEmoji(emoji) } label: {
+                        Text(emoji).font(.system(size: min(35, min(width, height) * 0.72)))
+                            .frame(width: width, height: height).contentShape(Rectangle())
+                    }
+                } else {
+                    Color.clear.frame(width: width, height: height)
+                }
+            }
+        }
+    }
+
+    private var categories: some View {
+        GeometryReader { geo in
+            let width = max(24, geo.size.width / CGFloat(EmojiSection.all.count))
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(EmojiSection.all, id: \.self) { item in
+                            let selected = item == section
+                            Button { column = EmojiColumn(section: item) } label: {
+                                Image(systemName: item.icon.symbol)
+                                    .font(.system(size: 16, weight: .regular))
+                                    .frame(width: width, height: 44)
+                                    .background {
+                                        if selected {
+                                            Circle().fill(Theme.ink.opacity(0.14))
+                                                .frame(width: min(width, 31))
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(item.icon.name)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(item)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .onChange(of: section) { _, current in
+                    reader.scrollTo(current)
+                }
+            }
+        }
+        .frame(height: 44)
+    }
+
+    @ViewBuilder private var personal: some View {
+        if !model.hasFullAccess {
+            Text("Allow Full Access to use your reactions.").font(.system(size: 15))
+        } else if let face {
+            reactionGrid(face: face)
+        } else {
+            Button("Choose a selfie in Hum") {
+                model.showReactions { success in
+                    if !success { feedback = "Hum › Settings › Hum keyboard" }
+                }
+            }
+            .font(.system(size: 16, weight: .medium)).padding()
+            .background(Theme.key, in: Capsule())
+        }
     }
 
     private var instruction: String {
@@ -135,7 +294,13 @@ struct EmojiPanel: View {
             let side = min((geo.size.width - 12) / 5, (geo.size.height - 4) / 2)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 5), spacing: 4) {
                 ForEach(Reactions.moods, id: \.self) { mood in
-                    Button { copy(mood, face: face) } label: {
+                    Button {
+                        // The end of the flags can share the screen with a partial Me page.
+                        // A tap there finishes navigating before any clipboard action.
+                        let target: EmojiSection = face == nil ? .retro : .me
+                        if section == target { copy(mood, face: face) }
+                        else { column = EmojiColumn(section: target) }
+                    } label: {
                         ReactionThumbnail(mood: mood, face: face)
                             .frame(width: side, height: side).contentShape(Rectangle())
                     }

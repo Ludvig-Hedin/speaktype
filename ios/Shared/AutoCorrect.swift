@@ -15,6 +15,21 @@ struct AutoCorrect {
     /// Prefer the sentence language when ranking candidates, while accepting either language.
     var fitsLanguage: ((String) -> Bool)?
 
+    /// Fetch suggestions once per dictionary, only when the typed word is unknown.
+    /// Keep language membership here so scoring never needs to call the checker again.
+    struct Guesses {
+        private(set) var words: Set<String> = []
+        private(set) var preferred: Set<String> = []
+
+        mutating func add(_ suggestions: [String], preferredLanguage: Bool) {
+            for suggestion in suggestions.prefix(8) {
+                let word = suggestion.lowercased()
+                words.insert(word)
+                if preferredLanguage { preferred.insert(word) }
+            }
+        }
+    }
+
     init(personal: [String: Int] = [:], fixes: [String: String] = [:], isWord: @escaping (String) -> Bool) {
         self.personal = personal
         self.fixes = fixes
@@ -24,14 +39,14 @@ struct AutoCorrect {
     // MARK: - Correcting
 
     /// What `typed` should become, or nil when it should stay as typed.
-    func correction(for typed: String) -> String? {
+    func correction(for typed: String, guesses: ((String) -> Guesses)? = nil) -> String? {
         let word = typed.lowercased()
         // Long words cost many dictionary lookups and are rarely slips worth guessing at.
         guard (2...Self.longest).contains(word.count), word.allSatisfy({ Self.position[$0] != nil }) else { return nil }
         // A fix to itself marks a word the user undid a correction of: theirs, never changed.
         if let fix = fixes[word] { return fix == word ? nil : Self.matchCase(fix, like: typed) }
         if isKnown(word) { return nil }
-        guard let best = bestCandidate(for: word) else { return nil }
+        guard let best = bestCandidate(for: word, guesses: guesses?(word)) else { return nil }
         return Self.matchCase(best, like: typed)
     }
 
@@ -57,25 +72,41 @@ struct AutoCorrect {
         return best?.word
     }
 
-    private func bestCandidate(for word: String) -> String? {
+    private func bestCandidate(for word: String, guesses: Guesses?) -> String? {
         var best: (word: String, score: Double)?
         func consider(_ candidate: String, cost: Double) {
             let count = personal[candidate] ?? 0
-            let inDictionary = isWord(candidate)
+            let inDictionary = guesses?.words.contains(candidate) ?? isWord(candidate)
             guard inDictionary || count >= Self.knownCount else { return }
             let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) - 2 * cost
-            let ranked = score + (fitsLanguage?(candidate) == true ? 1.4 : 0)
-            if ranked > (best?.score ?? -.infinity) { best = (candidate, ranked) }
+            let matchesLanguage = guesses?.preferred.contains(candidate) ?? (fitsLanguage?(candidate) == true)
+            let ranked = score + (matchesLanguage ? 1.4 : 0)
+            if let best, ranked < best.score || (ranked == best.score && candidate >= best.word) { return }
+            best = (candidate, ranked)
         }
         for (candidate, cost) in Self.variants(of: word) where candidate.count >= 1 {
             consider(candidate, cost: cost)
         }
-        // Two neighbouring keys wrong in a longer word: only words the user writes often.
-        if best == nil, word.count >= 5 {
-            for (first, cost) in Self.substitutions(of: word) {
-                for (second, more) in Self.substitutions(of: first) where (personal[second] ?? 0) >= 3 {
-                    consider(second, cost: cost + more)
+        // A personal word may be missing from both system dictionaries. Check each
+        // pair of positions once, in place, without any further spell-check requests.
+        if best == nil, word.count >= 5, !personal.isEmpty {
+            let original = Array(word)
+            var letters = original
+            for i in original.indices {
+                for (first, d1) in Self.neighbours[original[i]] ?? [] {
+                    letters[i] = first
+                    for j in (i + 1)..<original.count {
+                        for (second, d2) in Self.neighbours[original[j]] ?? [] {
+                            letters[j] = second
+                            let candidate = String(letters)
+                            if (personal[candidate] ?? 0) >= Self.knownCount {
+                                consider(candidate, cost: 1 + 0.4 * (d1 + d2))
+                            }
+                        }
+                        letters[j] = original[j]
+                    }
                 }
+                letters[i] = original[i]
             }
         }
         return best?.word

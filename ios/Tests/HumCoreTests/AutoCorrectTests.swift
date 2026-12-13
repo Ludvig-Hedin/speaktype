@@ -14,6 +14,44 @@ final class AutoCorrectTests: XCTestCase {
         XCTAssertEqual(engine.correction(for: "kanse"), "kanske")
     }
 
+    func testBoundedDictionaryQueriesAtWordEnd() {
+        var checked: [String] = []
+        var requested: [String] = []
+        var bounded = AutoCorrect { word in
+            checked.append(word)
+            return word == "hej"
+        }
+        bounded.fitsLanguage = { _ in XCTFail("Guesses already contain the language"); return false }
+        let guesses: (String) -> AutoCorrect.Guesses = { word in
+            requested.append(word)
+            var result = AutoCorrect.Guesses()
+            result.add(["hen", "something"], preferredLanguage: false)
+            result.add(["Hej"], preferredLanguage: true)
+            return result
+        }
+        XCTAssertNil(bounded.correction(for: "hej", guesses: guesses))
+        XCTAssertEqual(bounded.correction(for: "He", guesses: guesses), "Hej")
+        XCTAssertNil(bounded.correction(for: "qwertyuiop", guesses: guesses))
+        XCTAssertEqual(checked, ["hej", "he", "qwertyuiop"])
+        XCTAssertEqual(requested, ["he", "qwertyuiop"])
+    }
+
+    func testBoundedGuessesMustStillMatchTheKeyboardAndPersonalWords() {
+        let bounded = AutoCorrect(personal: ["jag": 500, "kommer": 30], isWord: { _ in false })
+        var guesses = AutoCorrect.Guesses()
+        guesses.add(["kommer", "kan", "kanske"], preferredLanguage: true)
+        XCTAssertEqual(bounded.correction(for: "jg") { _ in guesses }, "jag")
+        XCTAssertEqual(bounded.correction(for: "kinmer") { _ in guesses }, "kommer")
+        XCTAssertEqual(bounded.correction(for: "kinmer") { _ in .init() }, "kommer")
+        XCTAssertNil(bounded.correction(for: "kinner") { _ in guesses })
+        XCTAssertNil(bounded.correction(for: "kollor") { _ in guesses })
+        XCTAssertNil(bounded.correction(for: "komxyz") { _ in guesses })
+        XCTAssertNil(bounded.correction(for: "kanse") { _ in .init() })
+        var longList = AutoCorrect.Guesses()
+        longList.add(Array(repeating: "hej", count: 8) + ["jag"], preferredLanguage: true)
+        XCTAssertEqual(longList.words, ["hej"])
+    }
+
     func testNeighbouringKey() {
         XCTAssertEqual(engine.correction(for: "hrj"), "hej")
         XCTAssertEqual(engine.correction(for: "ocj"), "och")

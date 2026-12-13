@@ -24,6 +24,7 @@ final class Typing: ObservableObject {
         self.controller = controller
     }
 
+    var surface: UIView? { controller?.viewIfLoaded }
     private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
 
     var isUpper: Bool { shift != .off }
@@ -32,7 +33,7 @@ final class Typing: ObservableObject {
         panel = nil
         generatedSpace = nil
         search = nil
-        trace = nil
+        cancelLookup()
         proposal = nil
         swipeResult = nil
         lastSpace = nil
@@ -47,8 +48,24 @@ final class Typing: ObservableObject {
     @Published private(set) var showPredictions = true
     @Published private(set) var search: String?
     @Published private(set) var recent: [String] = []
-    @Published private(set) var proposal: PredictionInput?
-    @Published private(set) var trace: LetterTrace?
+    final class Suggestions: ObservableObject {
+        @Published var words: [String] = []
+    }
+    let suggestions = Suggestions()
+    private var proposal: PredictionInput? {
+        didSet {
+            let words = proposal?.words ?? []
+            if suggestions.words != words { suggestions.words = words }
+        }
+    }
+    private var lastQuery: KeyboardContext?
+    private var lookup: Task<Void, Never>?
+
+    private func cancelLookup() {
+        lookup?.cancel()
+        lookup = nil
+        lastQuery = nil
+    }
     private var swipeResult: PredictionInput?
 
     private var generatedSpace: PredictionInput?
@@ -60,7 +77,7 @@ final class Typing: ObservableObject {
         lastShiftTap = nil
         lastSpace = nil
         swipeResult = nil
-        trace = nil
+        cancelLookup()
         generatedSpace = nil
         if panel == nil {
             if !isPreview { recent = UserDefaults.standard.stringArray(forKey: "recentEmoji") ?? [] }
@@ -95,21 +112,42 @@ final class Typing: ObservableObject {
 
     // MARK: - Predictions and swipe writing
 
-    func refreshSuggestions() {
+    func refreshSuggestions(force: Bool = false) {
         guard !isPreview, panel == nil, let proxy else { return }
         let allowed = corrector.isAllowed(in: proxy)
         if showPredictions != allowed { showPredictions = allowed }
-        guard allowed else { proposal = nil; swipeResult = nil; generatedSpace = nil; return }
+        guard allowed else { cancelLookup(); proposal = nil; swipeResult = nil; generatedSpace = nil; return }
         let context = KeyboardContext(proxy)
+        if let proposal, proposal.context.document != context.document { self.proposal = nil }
         if let space = generatedSpace, !space.matches(context), !space.pending(context) { generatedSpace = nil }
         if let result = swipeResult, result.matches(context) || result.pending(context) {
             proposal = result
             return
         }
         swipeResult = nil
+        if !force, let previous = lastQuery, previous.document == context.document,
+           previous.before == context.before, previous.following == context.following { return }
+        cancelLookup()
+        lastQuery = context
         guard let prefix = PredictionInput.prefix(in: context.before) else { proposal = nil; return }
-        let words = corrector.predictions.suggestions(before: String(context.before.suffix(120)))
-        proposal = words.isEmpty ? nil : PredictionInput(context: context, replacing: prefix, words: words)
+        let engine = corrector.predictions
+        let tail = String(context.before.suffix(120))
+        // Proxy callbacks often repeat the same edit. Only publish the latest result
+        // in the original document. Never pass the proxy or the whole field to a worker.
+        lookup = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let words = await Task.detached(priority: .userInitiated) {
+                engine.suggestions(before: tail)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            guard panel == nil, let proxy = self.proxy, proxy.documentIdentifier == context.document,
+                  corrector.isAllowed(in: proxy), context.matches(KeyboardContext(proxy)) else {
+                lastQuery = nil
+                proposal = nil
+                return
+            }
+            proposal = words.isEmpty ? nil : PredictionInput(context: context, replacing: prefix, words: words)
+        }
     }
 
     func display(_ word: String) -> String {
@@ -135,26 +173,15 @@ final class Typing: ObservableObject {
         refreshSuggestions()
     }
 
-    func trace(start: String, point: CGPoint, unit: CGFloat) {
-        if trace?.start != start { trace = LetterTrace(start: start, keys: start) }
-        trace?.add(point, unit: unit)
-    }
-
-    func cancelTrace(start: String) {
-        if trace?.start == start { trace = nil }
-    }
-
-    func finishTrace(start: String, point: CGPoint, unit: CGFloat) {
-        defer { cancelTrace(start: start) }
-        guard var path = trace, path.start == start else { type(start); return }
-        path.add(point, unit: unit)
+    func finishTrace(_ path: LetterTrace, unit: CGFloat) {
+        let start = path.start
         guard path.distance >= unit * 0.9, path.keys.count >= 2, search == nil,
-              let proxy, corrector.isAllowed(in: proxy) else { type(start); return }
+              let proxy, corrector.isAllowed(in: proxy) else { type(start, playSound: false); return }
         let context = KeyboardContext(proxy)
-        guard PredictionInput.prefix(in: context.before) != nil else { type(start); return }
+        guard PredictionInput.prefix(in: context.before) != nil else { type(start, playSound: false); return }
         let options = corrector.predictions.swipe(keys: path.keys, before: String(context.before.suffix(120))).map(display)
-        guard let word = options.first else { type(start); return }
-        click()
+        guard let word = options.first else { type(start, playSound: false); return }
+        cancelLookup()
         lastShiftTap = nil
         lastSpace = nil
         corrector.otherKey()
@@ -170,8 +197,8 @@ final class Typing: ObservableObject {
 
     // MARK: - Keys
 
-    func type(_ key: String) {
-        click()
+    func type(_ key: String, playSound: Bool = true, literal: Bool = false) {
+        if playSound { click() }
         if let query = search {
             if query.count < 48 { search?.append(key) }
             return
@@ -182,7 +209,7 @@ final class Typing: ObservableObject {
         }
         generatedSpace = nil
         swipeResult = nil
-        let text = isUpper && page == .letters ? key.uppercased() : key
+        let text = !literal && isUpper && page == .letters ? key.uppercased() : key
         // Punctuation waits: the word before it is checked at the next space or return, so
         // "jg.example@…" is never touched.
         corrector.otherKey()
@@ -320,7 +347,7 @@ final class Typing: ObservableObject {
     // MARK: - Sound
 
     /// Apple's key click, which follows the user's "Keyboard Clicks" setting.
-    private func click() { UIDevice.current.playInputClick() }
+    func click() { UIDevice.current.playInputClick() }
 }
 
 /// The keyboard's own view, so iOS plays the standard key click.

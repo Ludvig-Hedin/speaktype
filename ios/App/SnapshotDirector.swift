@@ -14,6 +14,7 @@ final class SnapshotDirector {
     private let now = Date()
     private weak var window: UIWindow?
     private var keyboard: KeyboardViewController?
+    private var keyPreview: KeyPreview?
 
     func applySetup(_ setup: SetupState) {
         setup.setPreview(keyboard: setupComplete, fullAccess: setupComplete, speech: setupComplete)
@@ -137,6 +138,16 @@ final class SnapshotDirector {
                 self.keyboard?.typing.searchEmoji()
                 self.keyboard?.typing.type("hjärta")
             },
+            Shot(name: "29-key-press") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: false)
+                self.showPress(holding: false)
+            },
+            Shot(name: "30-key-accents") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: false)
+                self.showPress(holding: true)
+            },
         ]
 
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
@@ -197,7 +208,27 @@ final class SnapshotDirector {
         controller.view.superview?.isHidden = false
     }
 
+    private func showPress(holding: Bool) {
+        guard let surface = keyboard?.view else { return }
+        window?.layoutIfNeeded()
+        let unit = (surface.bounds.width - 6) / 11
+        let key = CGRect(x: 3 + unit * 2, y: 3 + KeyboardView.stripHeight + KeyboardView.rowHeight,
+                         width: unit, height: KeyboardView.rowHeight)
+        let preview = KeyPreview()
+        surface.addSubview(preview)
+        preview.show(label: "e", key: key)
+        if holding {
+            let options = KeyAlternatives.Row(choices: KeyAlternatives.choices(for: "e", uppercase: false),
+                                               center: key.midX, available: surface.bounds.width, pitch: unit)
+            preview.show(options: options, key: key)
+            if let index = options.labels.firstIndex(of: "é") { preview.select(index) }
+        }
+        keyPreview = preview
+    }
+
     private func hideKeyboard() {
+        keyPreview?.removeFromSuperview()
+        keyPreview = nil
         keyboard?.view.superview?.isHidden = true
     }
 

@@ -23,7 +23,7 @@ struct KeyboardView: View {
             if model.hasStrip && typing.search == nil {
                 strip.frame(height: Self.stripHeight)
             } else if !showsPanel && typing.panel == nil && typing.showPredictions {
-                predictions.frame(height: Self.stripHeight)
+                PredictionStrip(typing: typing, suggestions: typing.suggestions).frame(height: Self.stripHeight)
             } else if typing.search != nil && !showsPanel {
                 EmojiMatches(typing: typing).frame(height: Self.stripHeight)
             }
@@ -43,22 +43,6 @@ struct KeyboardView: View {
         .padding(.top, Self.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.easeOut(duration: 0.15), value: showsPanel)
-    }
-
-    private var predictions: some View {
-        HStack(spacing: 0) {
-            ForEach(Array((typing.proposal?.words ?? []).enumerated()), id: \.offset) { index, word in
-                if index > 0 { Rectangle().fill(Theme.ink.opacity(0.16)).frame(width: 0.5, height: 18) }
-                Button { typing.accept(word) } label: {
-                    Text(typing.display(word)).font(.system(size: 16)).foregroundStyle(Theme.ink)
-                        .lineLimit(1).minimumScaleFactor(0.78)
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 8)
     }
 
     private var showsPanel: Bool { model.showsPanel }
@@ -142,14 +126,6 @@ struct KeyboardView: View {
                         row(Self.letters[1], unit: unit, letters: true)
                         thirdRow(Self.letters[2], unit: unit)
                     }
-                    .coordinateSpace(name: "letters")
-                    .overlay {
-                        if let path = typing.trace, path.distance > unit * 0.65, typing.search == nil {
-                            Path { $0.addLines(path.points) }
-                                .stroke(Theme.blue.opacity(0.47), style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
-                                .allowsHitTesting(false)
-                        }
-                    }
                 case .numbers:
                     row(Self.numbers[0], unit: unit)
                     row(Self.numbers[1], unit: unit)
@@ -169,19 +145,16 @@ struct KeyboardView: View {
     private func row(_ keys: [String], unit: CGFloat, letters: Bool = false) -> some View {
         HStack(spacing: 0) {
             ForEach(keys, id: \.self) { key in
-                keyView(key, unit: unit, letter: letters).frame(width: unit)
+                keyView(key, letter: letters).frame(width: unit)
             }
         }
         .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
     }
 
     @ViewBuilder
-    private func keyView(_ key: String, unit: CGFloat, letter: Bool) -> some View {
-        if letter && typing.search == nil {
-            SwipeLetter(key: key, label: label(key), unit: unit, typing: typing)
-        } else {
-            CharacterKey(label: label(key), accessibility: key) { typing.type(key) }
-        }
+    private func keyView(_ key: String, letter: Bool) -> some View {
+        CharacterTouchKey(key: key, label: label(key), typing: typing,
+                          isLetter: letter && typing.search == nil)
     }
 
     private func label(_ key: String) -> String {
@@ -211,7 +184,7 @@ struct KeyboardView: View {
             .frame(width: wide)
             Spacer(minLength: 0)
             ForEach(keys, id: \.self) { key in
-                keyView(key, unit: unit, letter: typing.page == .letters).frame(width: letterWidth)
+                keyView(key, letter: typing.page == .letters).frame(width: letterWidth)
             }
             Spacer(minLength: 0)
             DeleteKey(action: typing.delete)
@@ -253,9 +226,11 @@ struct KeyboardView: View {
                 .opacity(typing.search == nil ? 1 : 0.4)
                 .frame(width: unit * (model.showsGlobe ? 1.08 : 1.22))
             CharacterKey(label: "", accessibility: "Space") { typing.space() }
-            CharacterKey(label: ".", accessibility: "Full stop") { typing.type(".") }
+            CharacterTouchKey(key: ".", label: ".", typing: typing, isLetter: false)
+                .accessibilityLabel("Full stop")
                 .frame(width: unit)
-            CharacterKey(label: "@", accessibility: "At") { typing.type("@") }
+            CharacterTouchKey(key: "@", label: "@", typing: typing, isLetter: false)
+                .accessibilityLabel("At")
                 .frame(width: unit)
             SpecialKey(action: typing.newline) {
                 Image(systemName: "return").font(.system(size: 19))
@@ -289,6 +264,27 @@ struct KeyboardView: View {
         ["_", "\\", "|", "~", "<", ">", "€", "$", "£", "¥", "·"],
         [".", ",", "?", "!", "'"],
     ]
+}
+
+private struct PredictionStrip: View {
+    @ObservedObject var typing: Typing
+    @ObservedObject var suggestions: Typing.Suggestions
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(suggestions.words.enumerated()), id: \.offset) { index, word in
+                if index > 0 { Rectangle().fill(Theme.ink.opacity(0.16)).frame(width: 0.5, height: 18) }
+                Button { typing.accept(word) } label: {
+                    Text(typing.display(word)).font(.system(size: 16)).foregroundStyle(Theme.ink)
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
 }
 
 // MARK: - Dictation panel (while Hum listens)
@@ -454,14 +450,24 @@ private struct MicKey: View {
 /// finger lifts, when iOS cancels the touch, and when the key goes away.
 struct DeleteKey: View {
     let action: () -> Void
+    var plain = false
     @State private var held = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
-        KeyFace(pressed: held) {
-            Image(systemName: held ? "delete.left.fill" : "delete.left")
-                .font(.system(size: 18.5))
-                .offset(y: 1)
+        Group {
+            if plain {
+                Image(systemName: held ? "delete.left.fill" : "delete.left")
+                    .font(.system(size: 19))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            } else {
+                KeyFace(pressed: held) {
+                    Image(systemName: held ? "delete.left.fill" : "delete.left")
+                        .font(.system(size: 18.5))
+                        .offset(y: 1)
+                }
+            }
         }
         // UIKit touches always end or cancel, so the repeat can never be left running.
         .overlay(TouchTracker { down in down ? start() : stop() })

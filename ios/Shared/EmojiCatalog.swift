@@ -3,59 +3,115 @@ import Foundation
 /// A keyboard-local index. Each entry is one extended grapheme cluster, including flags,
 /// skin tones and joined characters. No network, contacts, keyboard history or locale changes.
 enum EmojiCatalog {
+    enum Category: String, CaseIterable, Hashable {
+        case recent, faces, animals, food, activities, travel, objects, symbols, flags
+    }
+
     private static let recentLimit = 24
-    private static let featured = "😂❤️🥹🤣😍😘😊🙏👍🔥🙌🥰😭😅😎😁👏🥳✨🤔👀💯🤩😬😇😴🤷‍♂️🤦‍♂️💪🤝🫶😉💕🎉😮‍💨😢😤🤗🥺😏🤪😋👋😆🤯😳😌😜😐💀😱🥲😑😡😔🫠"
+    private static let featured = "😂❤️🥹🤣😍😘😊🙏👍🔥🙌🥰😭😅😎😁👏🥳✨🤔👀💯🤩😬😇😴🤷‍♂️🤦‍♂️💪🤝🫶😉💕🎉😮‍💨😢😤🤗🥺😏🤪😋👋😆🤯😳😌😜😐💀😱🥲😑😡😔🫠".map(String.init)
 
     private struct Entry {
         let symbol: String
-        let keywords: [String]
+        let category: Category
+        let keywords: String
     }
 
+    /// Build just the pages for browsing. Defer translation and keyword indexing until search.
     private static let entries: [Entry] = {
         var entries: [Entry] = []
         var seen = Set<String>()
-        func add(_ symbol: String, _ keywords: [String]) {
-            if seen.insert(symbol).inserted {
-                entries.append(Entry(symbol: symbol, keywords: keywords))
-            }
+        func add(_ entry: Entry) {
+            if seen.insert(entry.symbol).inserted { entries.append(entry) }
         }
         let tones = ["🏻", "🏼", "🏽", "🏾", "🏿"]
-        var variants: [(String, [String])] = []
+        var variants: [Entry] = []
+        var category = Category.faces
         for line in groups.split(separator: "\n") {
             let parts = line.split(separator: " ", maxSplits: 1)
-            let keywords = words(String(parts[1]))
+            if parts.count == 1 {
+                guard let section = Category(rawValue: String(line)) else { preconditionFailure("Unknown emoji section") }
+                category = section
+                continue
+            }
+            let keywords = String(parts[1])
             for character in parts[0] {
                 let symbol = String(character)
-                add(symbol, keywords)
-                // Keep the main grid compact. Group the variants together later in the list.
+                add(Entry(symbol: symbol, category: category, keywords: keywords))
+                // Keep all skin tones in the same section as their unmodified emoji, after the base set.
                 if !"👪👯🤼".contains(character), symbol.unicodeScalars.count <= 2,
                    let base = symbol.unicodeScalars.first, base.properties.isEmojiModifierBase,
                    symbol.unicodeScalars.dropFirst().allSatisfy({ $0.value == 0xFE0F }) {
-                    for tone in tones { variants.append((String(base) + tone, keywords)) }
+                    for tone in tones {
+                        variants.append(Entry(symbol: String(base) + tone, category: category, keywords: keywords))
+                    }
                 }
             }
         }
-        let swedish = Locale(identifier: "sv")
-        let english = Locale(identifier: "en")
         for code in countryCodes.split(whereSeparator: { $0.isWhitespace }).map(String.init) {
             let flag = String(String.UnicodeScalarView(code.unicodeScalars.compactMap { UnicodeScalar($0.value + 127397) }))
-            let sv = swedish.localizedString(forRegionCode: code) ?? ""
-            let en = english.localizedString(forRegionCode: code) ?? ""
-            add(flag, words("flagga flag " + code + " " + sv + " " + en))
+            add(Entry(symbol: flag, category: .flags, keywords: code))
         }
-        for (symbol, keywords) in variants { add(symbol, keywords) }
+        for variant in variants { add(variant) }
         return entries
     }()
 
+    private static let pages: [Category: [String]] = {
+        var result: [Category: [String]] = [:]
+        for entry in entries { result[entry.category, default: []].append(entry.symbol) }
+        return result
+    }()
+
+    static func results(category: Category, recent: [String]) -> [String] {
+        guard category == .recent else { return pages[category] ?? [] }
+        // Fill four rows of seven even on the first visit. Only actual taps are persisted.
+        var symbols = bounded(recent)
+        var seen = Set(symbols)
+        for emoji in featured where seen.insert(emoji).inserted {
+            symbols.append(emoji)
+            if symbols.count == 28 { break }
+        }
+        return symbols
+    }
+
     static let all: [String] = {
-        var seen = Set<String>()
-        let symbols = entries.map(\.symbol)
-        let popular = featured.map(String.init)
-        return (popular + symbols).filter { seen.insert($0).inserted }
+        let popular = Set(featured)
+        return featured + entries.compactMap { popular.contains($0.symbol) ? nil : $0.symbol }
     }()
 
     private static let available = Set(all)
-    private static let vocabulary = Set(entries.flatMap(\.keywords))
+
+    /// A keyword points to ranks in the original result order. Match whole groups at once,
+    /// including tone variants. Country codes get searchable Swedish and English names here.
+    private static let ranks: [String: IndexSet] = {
+        let order = Dictionary(uniqueKeysWithValues: all.enumerated().map { ($0.element, $0.offset) })
+        let swedish = Locale(identifier: "sv")
+        let english = Locale(identifier: "en")
+        var result: [String: IndexSet] = [:]
+        for (keywords, group) in Dictionary(grouping: entries, by: \.keywords) {
+            var labels = keywords
+            if group.first?.category == .flags && keywords.count == 2 {
+                let sv = swedish.localizedString(forRegionCode: keywords) ?? ""
+                let en = english.localizedString(forRegionCode: keywords) ?? ""
+                labels = "flagga flag " + keywords + " " + sv + " " + en
+            }
+            let indices = IndexSet(group.compactMap { order[$0.symbol] })
+            for word in words(labels) { result[word, default: IndexSet()].formUnion(indices) }
+        }
+        return result
+    }()
+
+    private static let byInitial = Dictionary(grouping: ranks.keys, by: { $0.first })
+
+    private static func matching(_ term: String) -> IndexSet {
+        // Prefer exact matches, e.g. "hund" is a dog, not "hundra".
+        if let exact = ranks[term] { return exact }
+        guard let candidates = byInitial[term.first] else { return [] }
+        var result = IndexSet()
+        for word in candidates where word.hasPrefix(term) {
+            if let hits = ranks[word] { result.formUnion(hits) }
+        }
+        return result
+    }
 
     /// Recent choices belong to the caller. Ignore unknown or malformed persisted values.
     static func recording(_ emoji: String, in recent: [String]) -> [String] {
@@ -72,16 +128,17 @@ enum EmojiCatalog {
             let pinned = Set(choices)
             return choices + all.filter { !pinned.contains($0) }
         }
-        // Each word can match a separate keyword, e.g. "tummen upp" or "red heart".
-        // Once a word is complete prefer exact matches ("hund" is a dog, not "hundra").
-        let exact = terms.filter(vocabulary.contains)
-        let prefixes = terms.filter { !vocabulary.contains($0) }
-        let matches = Set(entries.lazy.filter { entry in
-            exact.allSatisfy(entry.keywords.contains) &&
-                prefixes.allSatisfy { term in entry.keywords.contains { $0.hasPrefix(term) } }
-        }.map(\.symbol))
+        // Each term can match a separate keyword, e.g. "tummen upp" or "red heart".
+        var matches = matching(terms[0])
+        for term in terms.dropFirst() {
+            if matches.isEmpty { return [] }
+            matches.formIntersection(matching(term))
+        }
+        let symbols = matches.map { all[$0] }
+        guard !choices.isEmpty else { return symbols }
         let pinned = Set(choices)
-        return choices.filter(matches.contains) + all.filter { !pinned.contains($0) && matches.contains($0) }
+        let found = Set(symbols)
+        return choices.filter(found.contains) + symbols.filter { !pinned.contains($0) }
     }
 
     private static func bounded(_ symbols: [String]) -> [String] {
@@ -110,8 +167,9 @@ enum EmojiCatalog {
     UG UM UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW
     """
 
-    // One row per keyword group. A character can contain several scalars. Never split by scalar.
+    // A category heading followed by one row per keyword group. Split emoji by Character.
     private static let groups = """
+    faces
     😀😃😄😁😆 glad le ler leende smile smiling grin happy face skratta
     😂🤣😹 skratta skratt gapskratt rolig haha lol laugh laughing tears funny joy glädje tårar
     😅😓 svett svettas nervös sweat nervous relief
@@ -148,6 +206,7 @@ enum EmojiCatalog {
     💩 bajs skit poop poo shit
     👻💀☠️👽👾🤖🎃 spöke död skalle robot monster alien pumpa ghost dead skull space halloween pumpkin
     😺😸🙀 glad skratt rädd cat smile scared laugh
+    symbols
     ❤️♥️ hjärta hjärtan kärlek älskar heart hearts love red röd rött
     🩷 hjärta hjärtan kärlek älskar heart hearts love rosa pink
     🧡 hjärta hjärtan kärlek älskar heart hearts love orange
@@ -166,6 +225,7 @@ enum EmojiCatalog {
     💕💞💓💗💖💘💝💟❣️💌 kärlek hjärta hjärtan älskar brev love hearts letter cupid
     💯 hundra poäng 100 points
     💢💥💫💦💨💬💭🗯️💤🕳️ smäll stjärnor vatten prata sömn boom stars water chat speech dream sleep
+    faces
     👋🤚🖐️✋🖖🫱🫲🫳🫴🫷🫸 vinka hej hejdå stopp hand wave hello hi bye stop push
     👌🤌🤏✌️🤞🫰🤟🤘🤙 okej ok perfekt fred seger lycka rock ring hand peace victory fingers crossed luck call
     👈👉👆👇☝️🫵🖕 peka pekar finger upp ner vänster höger du point finger up down left right you middle
@@ -196,6 +256,7 @@ enum EmojiCatalog {
     🧘🛀🛌 yoga bada sova vila bath sleep rest
     🧑‍🤝‍🧑👭👫👬💏💑👩‍❤️‍👩👨‍❤️‍👨👩‍❤️‍👨👩‍❤️‍💋‍👨👨‍❤️‍💋‍👨👩‍❤️‍💋‍👩 par puss kärlek vänner couple kiss love friends
     👪👨‍👩‍👧‍👦👨‍👩‍👧👨‍👩‍👦👩‍👩‍👧‍👦👨‍👨‍👧‍👦👩‍👧👩‍👦👨‍👧👨‍👦🗣️👤👥🫂 familj föräldrar pappa mamma barn kram family parent dad mom child hug people
+    animals
     🐶🐕🦮🐕‍🦺🐩🐾 hund valp tass dog puppy paw
     🐱🐈🐈‍⬛ katt kattunge cat kitten
     🐭🐁🐀🐹🐰🐇🐿️🦫🦔🦇 mus råtta hamster kanin ekorre bäver igelkott fladdermus mouse rat bunny rabbit squirrel beaver hedgehog bat
@@ -210,6 +271,7 @@ enum EmojiCatalog {
     🐌🦋🐛🐜🐝🪲🐞🦗🪳🕷️🕸️🦂🦟🪰🪱🦠 insekt snigel fjäril myra bi spindel mygga bug snail butterfly ant bee spider mosquito
     💐🌸💮🪷🏵️🌹🥀🌺🌻🌼🌷🪻 blomma blommor bukett ros tulpan flower bouquet rose sunflower tulip
     🌱🪴🌲🌳🌴🌵🌾🌿☘️🍀🍁🍂🍃🪹🪺🍄🍄‍🟫 växt träd palm kaktus klöver tur löv svamp plant tree cactus leaf clover luck mushroom
+    food
     🍇🍈🍉🍊🍋🍋‍🟩🍌🍍🥭🍎🍏🍐🍑🍒🍓🫐🥝🍅🥥 frukt druva melon citron lime banan ananas äpple persika jordgubbe fruit grape lemon banana pineapple apple peach cherry strawberry
     🥑🍆🥔🥕🌽🌶️🫑🥒🥬🥦🧄🧅🥜🫘🌰🫚🫛 grönsak avokado aubergine potatis morot chili gurka lök vegetable avocado eggplant potato carrot pepper cucumber onion
     🍞🥐🥖🫓🥨🥯🥞🧇🧀 bröd frukost pannkaka våffla ost bread croissant breakfast pancake waffle cheese
@@ -232,6 +294,7 @@ enum EmojiCatalog {
     🍺🍻 öl skål beer cheers drink
     🍾🍷🍸🍹🥂🥃🍶 vin skål champagne drink cocktail wine cheers
     🥢🍽️🍴🥄🔪🫙🏺 äta kniv bestick mat eat knife fork spoon food
+    travel
     🌍🌎🌏🌐🗺️🗾🧭 jord värld karta kompass earth world map compass
     🏔️⛰️🌋🗻🏕️🏖️🏜️🏝️🏞️ berg natur semester strand ö camping mountain nature beach island vacation
     🏟️🏛️🏗️🧱🪨🪵🛖🏘️🏚️🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩️🕋 hus hem kontor sjukhus skola hotell kyrka slott house home office hospital school hotel castle church building
@@ -244,7 +307,9 @@ enum EmojiCatalog {
     🏍️🛵🦽🦼🛺🚲🛴🛹🛼 cykel motorcykel rullstol bike motorcycle ride wheelchair
     🚏🛣️🛤️🛢️⛽🛞🚨🚥🚦🛑🚧⚓🛟⛵🛶🚤🛳️⛴️🛥️🚢 väg stopp båt skepp ankare road traffic stop boat ship anchor
     ✈️🛩️🛫🛬🪂💺🚁🚟🚠🚡🛰️🚀🛸 flyg flygplan resa helikopter raket rymd plane flight travel helicopter rocket space
+    objects
     🛎️🧳⌛⏳⌚⏰⏱️⏲️🕰️🕛🕐🕑🕒🕓🕔🕕🕖🕗🕘🕙🕚🕧🕜🕝🕞🕟🕠🕡🕢🕣🕤🕥🕦 tid klocka vänta larm time clock wait alarm
+    animals
     🌑🌒🌓🌔🌕🌖🌗🌘🌙🌚🌛🌜🌡️ måne natt moon night
     ☀️🌞 sol sun sunny
     🌝🪐⭐🌟🌠🌌☄️✨ stjärna stjärnor glittra rymd star sparkle space
@@ -252,13 +317,16 @@ enum EmojiCatalog {
     🌈 regnbåge rainbow pride
     🔥 eld het fire hot flame
     🌊🫧 vatten våg hav bubblor water wave ocean bubbles
+    objects
     🎃🎄🎆🎇🧨🎈🎉🎊🎋🎍🎎🎏🎐🎑🧧🎀🎁🎗️ jul nyår fest grattis present firande ballong christmas new year party congratulations gift balloon birthday
+    activities
     🎟️🎫🎖️🏆🏅🥇🥈🥉 biljett medalj pris vinnare ticket medal trophy winner
     ⚽⚾🥎🏀🏐🏈🏉🎾🥏🎱🏓🏸🥅🏒🏑🥍🏏🪃 sport boll fotboll basket tennis hockey pingis biljard ball football soccer basketball pool
     🎳 bowling strike
     ⛳🪁🏹🎣🤿🥊🥋🎽🛹🛷⛸️🥌🎿⛷️🏂🏋️🤺🤼🤸🤾🏌️🏇🏊🤽🚣🏄🚴🚵🤹 sport golf fiske boxning skidor simma träna cykel fishing boxing ski swim surf bike gym
     🎯🪀🎮🕹️🎰🎲🧩🧸🪅🪩🪆♠️♥️♦️♣️♟️🃏🀄🎴 lek spela spel tärning kort nalle schack disco game play target dice cards teddy chess
     🎭🖼️🎨🧵🪡🧶🪢 konst teater måla garn art theater paint
+    objects
     👓🕶️🥽🥼🦺👔👕👖🧣🧤🧥🧦👗👘🥻🩱🩲🩳👙👚🪭👛👜👝🛍️🎒🩴👞👟🥾🥿👠👡🩰👢🪮👑👒🎩🎓🧢🪖⛑️📿💄💍💎 kläder glasögon väska skor krona hatt ring diamant clothes glasses bag shoes crown hat diamond
     🔇🔈🔉🔊📢📣📯🔔🔕🎼🎵🎶🎙️🎚️🎛️🎤🎧📻🎷🪗🎸🎹🎺🎻🪕🥁🪘🪇🪈 musik ljud mikrofon hörlurar noter gitarr piano trumma music sound microphone headphones guitar drum
     📱📲☎️📞📟📠🔋🪫🔌💻🖥️🖨️⌨️🖱️🖲️💽💾💿📀🧮 telefon dator batteri tangentbord mobil phone computer laptop battery keyboard mouse
@@ -271,6 +339,7 @@ enum EmojiCatalog {
     🔨🪓⛏️⚒️🛠️🗡️⚔️🔫🪃🛡️🪚🔧🪛🔩⚙️🗜️⚖️🦯🔗⛓️‍💥⛓️🪝🧰🧲🪜 verktyg verkstad hammare svärd kedja tools hammer sword chain
     ⚗️🧪🧫🧬🔬🔭📡💉🩸💊🩹🩼🩺🩻 vetenskap medicin sjuk läkare science medicine pill doctor
     🚪🛗🪞🪟🛏️🛋️🪑🚽🪠🚿🛁🪤🪒🧴🧷🧹🧺🧻🪣🧼🪥🧽🧯🛒🚬⚰️🪦⚱️🧿🪬🗿🪧🪪 hus säng toalett dusch tvål shopping house bed toilet shower soap
+    symbols
     🏧🚮🚰♿🚹🚺🚻🚼🚾🛂🛃🛄🛅⚠️🚸⛔🚫🚳🚭🚯🚱🚷📵🔞☢️☣️ varning förbjudet stopp warning danger forbidden stop toilet
     ⬆️↗️➡️↘️⬇️↙️⬅️↖️↕️↔️↩️↪️⤴️⤵️🔃🔄🔙🔚🔛🔜🔝 pil upp ner höger vänster arrow up down right left back
     🛐⚛️🕉️✡️☸️☯️✝️☦️☪️☮️🕎🔯🪯♈♉♊♋♌♍♎♏♐♑♒♓⛎ religion fred stjärntecken religion peace zodiac
@@ -279,6 +348,7 @@ enum EmojiCatalog {
     #️⃣*️⃣0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣🔟🔠🔡🔢🔣🔤 siffror nummer bokstäver symbol number digit letters
     🅰️🆎🅱️🆑🆒🆓ℹ️🆔Ⓜ️🆕🆖🅾️🆗🅿️🆘🆙🆚🈁🈂️🈷️🈶🈯️🉑🉐㊗️㊙️🈺🈵🈴🈲🈸🈹🈳🈚 symbol bokstäver letters japanese
     🔴🟠🟡🟢🔵🟣🟤⚫⚪🟥🟧🟨🟩🟦🟪🟫⬛⬜◼️◻️◾◽▪️▫️🔶🔷🔸🔹🔺🔻💠🔘🔳🔲 cirkel fyrkant färg form circle square color shape
+    flags
     🏴󠁧󠁢󠁥󠁮󠁧󠁿 flag flagga England
     🏴󠁧󠁢󠁳󠁣󠁴󠁿 flag flagga Skottland Scotland
     🏴󠁧󠁢󠁷󠁬󠁳󠁿 flag flagga Wales
