@@ -33,6 +33,8 @@ final class Typing: ObservableObject {
         let text = isUpper && page == .letters ? key.uppercased() : key
         proxy?.insertText(text)
         lastSpace = nil
+        // A letter in between ends a shift double tap.
+        lastShiftTap = nil
         if shift == .once { shift = .off }
         // Apple goes back to letters after an apostrophe on the symbol pages.
         if page != .letters, key == "'" { page = .letters }
@@ -45,7 +47,7 @@ final class Typing: ObservableObject {
         let before = proxy?.documentContextBeforeInput ?? ""
         // Two quick spaces after a word make a full stop, like Apple's keyboard. Only when the
         // cursor is still right after the first space; a moved cursor types a plain space.
-        if let last = lastSpace, Date().timeIntervalSince(last.at) < 0.45, before == last.context,
+        if let last = lastSpace, Date().timeIntervalSince(last.at) < 0.45, Self.sameSpot(before, last.context),
            before.hasSuffix(" "), let previous = before.dropLast().last,
            previous.isLetter || previous.isNumber {
             proxy?.deleteBackward()
@@ -111,6 +113,14 @@ final class Typing: ObservableObject {
         case .sentences: return Self.startsSentence(before)
         @unknown default: return Self.startsSentence(before)
         }
+    }
+
+    /// Whether the cursor is still right after the space typed last. iOS only shows the
+    /// keyboard a window of the text, so in long text that window can have dropped its first
+    /// characters since; the end still matches.
+    static func sameSpot(_ before: String, _ afterSpace: String) -> Bool {
+        if before == afterSpace { return true }
+        return before.count >= 20 && afterSpace.hasSuffix(before)
     }
 
     static func startsSentence(_ before: String) -> Bool {

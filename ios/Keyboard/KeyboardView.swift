@@ -391,6 +391,7 @@ private struct MicKey: View {
 struct DeleteKey: View {
     let action: () -> Void
     @GestureState private var touching = false
+    @State private var held = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
@@ -400,28 +401,35 @@ struct DeleteKey: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .updating($touching) { _, state, _ in state = true }
-        )
-        // @GestureState resets on end and on cancel alike, so this covers both.
-        .onChange(of: touching) { _, isTouching in
-            repeater?.cancel()
-            repeater = nil
-            guard isTouching else { return }
-            action()
-            repeater = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(450))
-                while !Task.isCancelled {
+                // The touch itself always deletes once, however quick the tap.
+                .onChanged { _ in
+                    guard !held else { return }
+                    held = true
                     action()
-                    try? await Task.sleep(for: .milliseconds(90))
+                    repeater = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        while !Task.isCancelled {
+                            action()
+                            try? await Task.sleep(for: .milliseconds(90))
+                        }
+                    }
                 }
-            }
+                .onEnded { _ in stop() }
+        )
+        // @GestureState also resets when iOS cancels the touch, which skips onEnded.
+        .onChange(of: touching) { _, isTouching in
+            if !isTouching { stop() }
         }
-        .onDisappear {
-            repeater?.cancel()
-            repeater = nil
-        }
+        .onDisappear { stop() }
         .accessibilityLabel("Delete")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { action() }
+    }
+
+    private func stop() {
+        held = false
+        repeater?.cancel()
+        repeater = nil
     }
 }
 
