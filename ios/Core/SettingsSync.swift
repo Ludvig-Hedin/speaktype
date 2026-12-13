@@ -77,7 +77,7 @@ enum SettingsSync {
     static func stamp(known: SyncDocument, values: [String: SyncValue], dictionaryText: String, now: Double) -> SyncDocument {
         var doc = known
         for (key, value) in values where doc.settings[key]?.value != value {
-            doc.settings[key] = SyncSetting(value: value, updatedAt: now)
+            doc.settings[key] = SyncSetting(value: value, updatedAt: max(now, (doc.settings[key]?.updatedAt ?? 0) + 1))
         }
         let current = words(in: dictionaryText)
         let currentLower = Set(current.map { $0.lowercased() })
@@ -85,11 +85,11 @@ enum SettingsSync {
             let existing = doc.dictionary.first { $0.key.lowercased() == word.lowercased() }
             if existing == nil || existing?.value.deleted == true {
                 if let existing, existing.key != word { doc.dictionary.removeValue(forKey: existing.key) }
-                doc.dictionary[word] = SyncWord(deleted: false, updatedAt: now)
+                doc.dictionary[word] = SyncWord(deleted: false, updatedAt: max(now, (existing?.value.updatedAt ?? 0) + 1))
             }
         }
         for (word, entry) in doc.dictionary where !entry.deleted && !currentLower.contains(word.lowercased()) {
-            doc.dictionary[word] = SyncWord(deleted: true, updatedAt: now)
+            doc.dictionary[word] = SyncWord(deleted: true, updatedAt: max(now, entry.updatedAt + 1))
         }
         return doc
     }
@@ -134,6 +134,29 @@ enum SettingsSync {
         return out
     }
 
+    /// Replays only edits made during the request, with stamps newer than the returned entries.
+    /// The word at the start of the round can already be on the server when the user deletes it.
+    static func replayEdits(on merged: SyncDocument, from valuesAtStart: [String: SyncValue],
+                            to currentValues: [String: SyncValue], from dictionaryAtStart: String,
+                            to currentDictionary: String, now: Double) -> SyncDocument {
+        var result = merged
+        for (key, value) in currentValues where value != valuesAtStart[key] {
+            let stamp = max(now, (merged.settings[key]?.updatedAt ?? 0) + 1)
+            result.settings[key] = SyncSetting(value: value, updatedAt: stamp)
+        }
+        let before = Dictionary(uniqueKeysWithValues: words(in: dictionaryAtStart).map { ($0.lowercased(), $0) })
+        let current = Dictionary(uniqueKeysWithValues: words(in: currentDictionary).map { ($0.lowercased(), $0) })
+        let mergedWords = byWord(merged.dictionary)
+        for lower in Set(before.keys).union(current.keys) where before[lower] != current[lower] {
+            let entry = mergedWords[lower]
+            guard let spelling = current[lower] ?? entry?.key ?? before[lower] else { continue }
+            if let entry { result.dictionary.removeValue(forKey: entry.key) }
+            let stamp = max(now, (entry?.entry.updatedAt ?? 0) + 1)
+            result.dictionary[spelling] = SyncWord(deleted: current[lower] == nil, updatedAt: stamp)
+        }
+        return result
+    }
+
     /// Entries the account lacks or has older.
     static func outgoing(local: SyncDocument, remote: SyncDocument) -> SyncDocument {
         var out = SyncDocument()
@@ -149,14 +172,26 @@ enum SettingsSync {
 
     /// The dictionary after a merge: the user's own words keep their order, new words from
     /// other devices go at the end, deleted words go away.
-    static func dictionaryText(current: String, merged: SyncDocument) -> String {
+    static func dictionaryText(current: String, merged: SyncDocument, keeping deviceOnly: Set<String> = []) -> String {
         let alive = merged.dictionary.filter { !$0.value.deleted }
         let aliveLower = Set(alive.keys.map { $0.lowercased() })
-        var result = words(in: current).filter { aliveLower.contains($0.lowercased()) }
+        var result = words(in: current).filter { deviceOnly.contains($0) || aliveLower.contains($0.lowercased()) }
         let present = Set(result.map { $0.lowercased() })
         let added = alive.keys.filter { !present.contains($0.lowercased()) }
             .sorted { (alive[$0]!.updatedAt, $0) < (alive[$1]!.updatedAt, $1) }
         result += added
         return result.joined(separator: "\n")
+    }
+
+    static func downloadedWords(previous: String, applied: String, tracked: Set<String>) -> Set<String> {
+        let before = Set(words(in: previous))
+        let after = Set(words(in: applied))
+        return tracked.intersection(before).intersection(after).union(after.subtracting(before))
+    }
+
+    static func removingWords(from text: String, matching excluded: Set<String>) -> String {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let kept = lines.filter { !excluded.contains($0.trimmingCharacters(in: .whitespaces)) }
+        return kept.count == lines.count ? text : kept.joined(separator: "\n")
     }
 }

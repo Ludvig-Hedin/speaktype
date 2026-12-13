@@ -111,6 +111,31 @@ final class TranscriptionRequestTests: XCTestCase {
 }
 
 final class SyncMergeTests: XCTestCase {
+    func testDownloadedMeetingEditsStayWithTheirAccountAfterReload() throws {
+        var item = HistoryItem(kind: .meeting, transcript: "Phone transcript", audioFileName: "audio.caf")
+        XCTAssertTrue(item.canSyncMeeting(with: "account-b"))
+        var note = MeetingNote(item)
+        note.title = "Private title"
+        note.notes = "Private notes"
+        note.summary = "Private summary"
+        note.apply(to: &item, accountID: "account-a")
+
+        let saved = try JSONDecoder().decode(HistoryItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(saved.audioFileName, "audio.caf")
+        XCTAssertEqual(saved.transcript, "Phone transcript")
+        XCTAssertEqual(saved.notes, "Private notes")
+        XCTAssertTrue(saved.canSyncMeeting(with: "account-a"))
+        XCTAssertFalse(saved.canSyncMeeting(with: "account-b"))
+    }
+
+    func testLegacyMeetingWithoutProvenanceIsLocalOnly() throws {
+        var item = HistoryItem(kind: .meeting, audioFileName: "audio.caf")
+        item.meetingSyncScope = nil
+        let saved = try JSONDecoder().decode(HistoryItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(saved.audioFileName, "audio.caf")
+        XCTAssertFalse(saved.canSyncMeeting(with: "account"))
+    }
+
     func note(_ id: String, _ updated: Double, deleted: Bool = false, title: String? = nil) -> MeetingNote {
         var note = MeetingNote(HistoryItem(id: UUID(), date: Date(timeIntervalSince1970: 0), kind: .meeting))
         note.clientId = id
@@ -193,6 +218,52 @@ final class TextJoinTests: XCTestCase {
 }
 
 final class SettingsSyncTests: XCTestCase {
+    func testFirstRoundReplaysAnEditWithANewerStampAndKeepsUnchangedRemoteSettings() {
+        let initial: [String: SyncValue] = ["spokenLanguage": .string("sv,en"), "polishEnabled": .bool(false)]
+        let local = SettingsSync.stamp(known: SyncDocument(), values: initial, dictionaryText: "", now: 1)
+        var remote = SyncDocument()
+        remote.settings["spokenLanguage"] = SyncSetting(value: .string("en"), updatedAt: 200)
+        remote.settings["polishEnabled"] = SyncSetting(value: .bool(true), updatedAt: 200)
+        let merged = SettingsSync.merge(local: local, remote: remote)
+        let replayed = SettingsSync.replayEdits(on: merged, from: initial,
+                                               to: ["spokenLanguage": .string("sv"), "polishEnabled": .bool(false)],
+                                               from: "", to: "", now: 100)
+        let outgoing = SettingsSync.outgoing(local: replayed, remote: remote)
+
+        XCTAssertEqual(outgoing.settings, ["spokenLanguage": SyncSetting(value: .string("sv"), updatedAt: 201)])
+        XCTAssertEqual(replayed.settings["polishEnabled"], remote.settings["polishEnabled"])
+    }
+
+    func testDeletingAWordDuringFirstUploadSendsATombstoneOnRetry() {
+        var remote = SyncDocument()
+        remote.dictionary = ["Phone": SyncWord(deleted: false, updatedAt: 1),
+                             "Mac": SyncWord(deleted: false, updatedAt: 20)]
+        let replayed = SettingsSync.replayEdits(on: remote, from: [:], to: [:],
+                                               from: "Phone", to: "", now: 30)
+        let outgoing = SettingsSync.outgoing(local: replayed, remote: remote)
+
+        XCTAssertEqual(outgoing.dictionary, ["Phone": SyncWord(deleted: true, updatedAt: 30)])
+        XCTAssertEqual(SettingsSync.dictionaryText(current: "", merged: replayed), "Mac")
+    }
+
+    func testSignOutKeepsLocalWordsAndCaseEdits() {
+        let tracked = SettingsSync.downloadedWords(previous: "Phone", applied: "Phone\nACME\nMac", tracked: [])
+        XCTAssertEqual(tracked, ["ACME", "Mac"])
+        XCTAssertEqual(SettingsSync.removingWords(from: "Phone\nAcme\nMac", matching: tracked), "Phone\nAcme")
+        let afterSync = SettingsSync.downloadedWords(previous: "Phone\nAcme\nMac", applied: "Phone\nAcme\nMac",
+                                                     tracked: tracked)
+        XCTAssertEqual(afterSync, ["Mac"])
+    }
+
+    func testUnverifiedLegacyWordsCanStayOnThePhoneThroughAMerge() {
+        var remote = SyncDocument()
+        remote.dictionary = ["legacy": SyncWord(deleted: true, updatedAt: 20),
+                             "Mac": SyncWord(deleted: false, updatedAt: 20)]
+        let merged = SettingsSync.dictionaryText(current: "Legacy", merged: remote, keeping: ["Legacy"])
+        XCTAssertEqual(merged, "Legacy\nMac")
+        XCTAssertEqual(SettingsSync.removingWords(from: merged, matching: ["Legacy"]), "Mac")
+    }
+
     func testStampMarksChangesAndRemovedWords() {
         var known = SyncDocument()
         known.settings["polishEnabled"] = SyncSetting(value: .bool(false), updatedAt: 1)

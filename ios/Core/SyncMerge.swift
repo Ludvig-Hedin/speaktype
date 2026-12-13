@@ -34,6 +34,18 @@ struct MeetingNote: Codable, Equatable {
         note.deleted = true
         return note
     }
+
+    func apply(to item: inout HistoryItem, accountID: String) {
+        item.title = title
+        item.transcript = transcript
+        item.summary = summary
+        item.notes = notes
+        item.folder = folder
+        item.duration = durationSeconds
+        if !transcript.isEmpty { item.failureReason = nil }
+        item.updatedAt = Date(timeIntervalSince1970: updatedAt / 1000)
+        item.meetingSyncScope = .account(accountID)
+    }
 }
 
 /// One dictation as it travels (`/v1/sync/history`), the Mac's shape.

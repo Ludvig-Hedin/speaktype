@@ -14,7 +14,9 @@ final class Library: ObservableObject {
     let root: URL
     /// Items that were being written down when Hum last quit. The app resumes them.
     private(set) var interrupted: [UUID] = []
+    private let file: LibraryFile
     private let saveQueue = DispatchQueue(label: "com.ludvighedin.hum.library")
+    private var latestSave: Task<Bool, Never>?
 
     static let maxDictations = 2000
 
@@ -29,16 +31,11 @@ final class Library: ObservableObject {
         return support.appendingPathComponent("Hum", isDirectory: true)
     }
 
-    private struct Saved: Codable {
-        var items: [HistoryItem]
-        var tombstones: [String: Date]?
-    }
-
     init(root: URL) {
         self.root = root
+        file = LibraryFile(root: root)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        guard let data = try? Data(contentsOf: fileURL),
-              let saved = try? JSONDecoder.hum.decode(Saved.self, from: data) else { return }
+        guard let saved = try? file.load() else { return }
         items = saved.items.map { item in
             var item = item
             // Hum was closed mid-recording: keep what reached the disk and write it down.
@@ -53,9 +50,8 @@ final class Library: ObservableObject {
             return item
         }
         tombstones = saved.tombstones ?? [:]
+        if saved.pendingRemovals?.isEmpty == false { save() }
     }
-
-    private var fileURL: URL { root.appendingPathComponent("library.json") }
 
     var dictations: [HistoryItem] { items.filter { $0.kind == .dictation } }
     /// Meetings and files, without one that is being recorded right now.
@@ -72,10 +68,20 @@ final class Library: ObservableObject {
     // MARK: - Changes
 
     func add(_ item: HistoryItem) {
+        insert(item)
+        save()
+    }
+
+    /// Commits the in-progress entry before the recorder can write audio.
+    func addRecording(_ item: HistoryItem) async -> Bool {
+        insert(item)
+        return await save().value
+    }
+
+    private func insert(_ item: HistoryItem) {
         items.insert(item, at: 0)
         items.sort { $0.date > $1.date }
         trimDictations()
-        save()
     }
 
     /// Changes one item and marks it updated now, so sync sends it.
@@ -92,15 +98,17 @@ final class Library: ObservableObject {
     func delete(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
-        if item.isMeetingLike { tombstones[id.uuidString] = Date() }
+        if let accountID = HumAccount.shared.accountID, item.canSyncMeeting(with: accountID) {
+            tombstones[id.uuidString] = Date()
+        }
         // The audio goes only once the list without this item is safely on disk.
-        save(thenRemove: folderURL(id))
+        save(thenRemove: id)
     }
 
     /// Drops a recording that was discarded or too short. Never synced, so no deletion mark.
     func discardRecording(_ id: UUID) {
         items.removeAll { $0.id == id }
-        save(thenRemove: folderURL(id))
+        save(thenRemove: id)
     }
 
     /// After signing out: removes what other devices sent and the deletion marks, so none of
@@ -117,35 +125,32 @@ final class Library: ObservableObject {
     }
 
     /// Saves a meeting that came from another device (no audio), or applies its deletion.
-    func applySynced(_ note: MeetingNote) {
+    func applySynced(_ note: MeetingNote, accountID: String) {
         guard let id = UUID(uuidString: note.clientId) else { return }
+        let index = items.firstIndex(where: { $0.id == id })
+        if let index {
+            let item = items[index]
+            // A legacy entry can rejoin sync when this account already has an identical copy.
+            guard item.canSyncMeeting(with: accountID) ||
+                    (item.meetingSyncScope == nil && item.isMeetingLike && MeetingNote(item) == note)
+            else { return }
+        }
         let updated = Date(timeIntervalSince1970: note.updatedAt / 1000)
         if note.deleted {
-            let existed = items.contains { $0.id == id }
-            items.removeAll { $0.id == id }
+            if let index { items.remove(at: index) }
             tombstones[note.clientId] = updated
-            save(thenRemove: existed ? folderURL(id) : nil)
+            save(thenRemove: index == nil ? nil : id)
             return
         }
-        if let index = items.firstIndex(where: { $0.id == id }) {
+        if let index {
             var item = items[index]
-            item.title = note.title
-            item.transcript = note.transcript
-            item.summary = note.summary
-            item.notes = note.notes
-            item.folder = note.folder
-            item.duration = note.durationSeconds
-            if !note.transcript.isEmpty { item.failureReason = nil }
-            item.updatedAt = updated
+            note.apply(to: &item, accountID: accountID)
             items[index] = item
         } else {
             var item = HistoryItem(id: id, date: Date(timeIntervalSince1970: note.createdAt / 1000), kind: .meeting,
                                    transcript: note.transcript, duration: note.durationSeconds, title: note.title)
-            item.summary = note.summary
-            item.notes = note.notes
-            item.folder = note.folder
             item.fromSync = true
-            item.updatedAt = updated
+            note.apply(to: &item, accountID: accountID)
             items.append(item)
             items.sort { $0.date > $1.date }
         }
@@ -192,7 +197,7 @@ final class Library: ObservableObject {
     // MARK: - Files
 
     func folderURL(_ id: UUID) -> URL {
-        root.appendingPathComponent("Items", isDirectory: true).appendingPathComponent(id.uuidString, isDirectory: true)
+        file.folderURL(id)
     }
 
     func audioURL(_ item: HistoryItem) -> URL? {
@@ -207,40 +212,35 @@ final class Library: ObservableObject {
     /// Writes the list off the main thread, in order, atomically. `folder` (an item's audio)
     /// is removed only after the write succeeded, so a failed write never strands an item
     /// without its audio.
-    private func save(thenRemove folder: URL? = nil) {
-        let saved = Saved(items: items, tombstones: tombstones)
-        let url = fileURL
-        saveQueue.async { [weak self] in
-            var ok = false
-            if let data = try? JSONEncoder.hum.encode(saved) {
-                ok = (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+    @discardableResult
+    private func save(thenRemove id: UUID? = nil) -> Task<Bool, Never> {
+        let snapshot = LibraryFile.Snapshot(items: items, tombstones: tombstones)
+        let previous = latestSave
+        let task = Task { [weak self, file, saveQueue] in
+            _ = await previous?.value
+            let ok: Bool = await withCheckedContinuation { continuation in
+                saveQueue.async {
+                    do {
+                        try file.write(snapshot, removing: id)
+                        continuation.resume(returning: true)
+                    } catch {
+                        continuation.resume(returning: false)
+                    }
+                }
             }
-            if ok, let folder { try? FileManager.default.removeItem(at: folder) }
-            Task { @MainActor in
-                if self?.saveFailed != !ok { self?.saveFailed = !ok }
-            }
+            if self?.saveFailed != !ok { self?.saveFailed = !ok }
+            return ok
         }
+        latestSave = task
+        return task
     }
 
-    /// Waits until every queued save is on disk (tests and screenshots).
-    func flush() { saveQueue.sync {} }
+    /// Waits for queued writes and their published result.
+    func flush() async { _ = await latestSave?.value }
 
     #if DEBUG
     func replaceForSnapshots(_ items: [HistoryItem]) {
         self.items = items.sorted { $0.date > $1.date }
     }
     #endif
-}
-
-extension JSONEncoder {
-    static var hum: JSONEncoder {
-        // Dates as plain numbers keep sub-second precision, which sync compares.
-        JSONEncoder()
-    }
-}
-
-extension JSONDecoder {
-    static var hum: JSONDecoder {
-        JSONDecoder()
-    }
 }
