@@ -372,7 +372,8 @@ struct MeetingDetailView: View {
 
     @ViewBuilder
     private func transcript(_ item: HistoryItem) -> some View {
-        let paragraphs = (item.transcript.isEmpty ? (item.partTexts ?? []).joined(separator: "\n") : item.transcript)
+        let shown = item.transcript.isEmpty ? (item.partTexts ?? []).joined(separator: "\n") : item.transcript
+        let paragraphs = shown
             .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if paragraphs.isEmpty {
             Text(item.isProcessing == true ? "The transcript appears here part by part." : "No transcript.")
@@ -384,7 +385,7 @@ struct MeetingDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button(copied ? "Copied" : "Copy") {
-                    UIPasteboard.general.string = item.transcript
+                    UIPasteboard.general.string = shown
                     copied = true
                 }
                 .buttonStyle(.humSecondary)
