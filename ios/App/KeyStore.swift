@@ -102,13 +102,9 @@ enum KeyStore {
         guard let data = try? Data(contentsOf: file) else { return }
         let words = AutoCorrect.decode(data)
         guard !words.personal.isEmpty else { return }
-        // The file stays until the words are safely saved, so a failed save tries again. Read
-        // back too: the keyboard may have saved over it at the same moment.
-        guard PersonalWords.merge(counts: words.personal, fixes: words.fixes) else { return }
-        let saved = PersonalWords.load().personal
-        let landed = words.personal.sorted { $0.value > $1.value }.prefix(50)
-            .allSatisfy { saved[$0.key, default: 0] >= $0.value }
-        guard landed else { return }
+        // The file stays until the words are safely saved, so a failed save tries again. The
+        // keyboard saves to its own list, so it can't overwrite this one.
+        guard PersonalWords.merge(into: .imported, counts: words.personal, fixes: words.fixes) else { return }
         try? FileManager.default.removeItem(at: file)
     }
 }

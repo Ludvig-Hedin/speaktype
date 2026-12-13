@@ -33,6 +33,7 @@ final class KeyboardViewController: UIInputViewController {
         ])
         self.host = host
         self.height = height
+        typing.corrector.controllerBefore = { [weak self] in self?.textDocumentProxy.documentContextBeforeInput }
         // The strip above the keys comes and goes; the keyboard grows only while it shows.
         watchHeight = model.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -55,11 +56,13 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        typing.corrector.cursorMoved()
         typing.updateAutoCapital()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        typing.corrector.cursorMoved()
         typing.updateAutoCapital()
     }
 

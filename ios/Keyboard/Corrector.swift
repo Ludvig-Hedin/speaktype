@@ -8,8 +8,11 @@ final class Corrector {
     struct Fix {
         let typed: String
         let corrected: String
-        /// The text before the cursor right after the fix, so undo only acts at that spot.
+        /// The text before and after the cursor right after the fix, and when it was made, so
+        /// undo only acts at that spot, right away.
         let after: String
+        let following: String
+        let made: Date
         /// What follows the word: punctuation typed after it, then the separator.
         let tail: String
     }
@@ -44,7 +47,7 @@ final class Corrector {
     func save() {
         guard !learned.isEmpty || !kept.isEmpty else { return }
         // Keep what was learned when the save fails, so the next close tries again.
-        guard PersonalWords.merge(counts: learned, keep: kept) else { return }
+        guard PersonalWords.merge(into: .learned, counts: learned, keep: kept) else { return }
         learned = [:]
         kept = []
     }
@@ -63,7 +66,8 @@ final class Corrector {
             for _ in 0..<(typed.count + punctuation.count) { proxy.deleteBackward() }
             proxy.insertText(corrected + punctuation)
             let after = String(before.dropLast(typed.count + punctuation.count)) + corrected + punctuation + separator
-            lastFix = Fix(typed: typed, corrected: corrected, after: after, tail: punctuation + separator)
+            lastFix = Fix(typed: typed, corrected: corrected, after: after,
+                          following: proxy.documentContextAfterInput ?? "", made: Date(), tail: punctuation + separator)
             return after
         }
         learn(typed, by: 1)
@@ -77,7 +81,8 @@ final class Corrector {
         guard let fix = lastFix else { return false }
         lastFix = nil
         let before = proxy.documentContextBeforeInput ?? ""
-        guard Self.sameSpot(before, fix.after), (proxy.selectedText ?? "").isEmpty else { return false }
+        guard Self.sameSpot(before, fix.after), (proxy.documentContextAfterInput ?? "") == fix.following,
+              Date().timeIntervalSince(fix.made) < Self.undoWindow, (proxy.selectedText ?? "").isEmpty else { return false }
         for _ in 0..<(fix.corrected.count + fix.tail.count) { proxy.deleteBackward() }
         proxy.insertText(fix.typed + fix.tail.dropLast())
         let word = fix.typed.lowercased()
@@ -88,6 +93,19 @@ final class Corrector {
     }
 
     func otherKey() { lastFix = nil }
+
+    /// The user moved the cursor: the fix can no longer be undone with delete.
+    func cursorMoved() {
+        guard let fix = lastFix else { return }
+        let before = controllerBefore?() ?? fix.after
+        if !Self.sameSpot(before, fix.after) { lastFix = nil }
+    }
+
+    /// Reads the text before the cursor (set by the keyboard).
+    var controllerBefore: (() -> String?)?
+
+    /// Undo works this long after a fix, like Apple's.
+    static let undoWindow: TimeInterval = 15
 
     // MARK: - Helpers
 
