@@ -194,7 +194,7 @@ struct KeyboardView: View {
                 .frame(width: unit * 1.37)
             CharacterKey(label: "", accessibility: "Space") { typing.space() }
             SpecialKey(action: typing.newline) {
-                Image(systemName: "return").font(.system(size: 20))
+                Image(systemName: "return").font(.system(size: 19))
             }
             .frame(width: unit * 2.76)
             .accessibilityLabel("Return")
@@ -216,7 +216,7 @@ struct KeyboardView: View {
 
     static let numbers = [
         ["-", "/", ":", ";", "(", ")", "kr", "&", "@", "\"", "+"],
-        ["?", "!", "'", ",", "€", "$", "%", "*", "=", "#", "_"],
+        ["€", "$", "£", "%", "*", "=", "#", "_", "<", ">", "~"],
         [".", ",", "?", "!", "'"],
     ]
 
@@ -348,12 +348,12 @@ private struct KeyPress: ButtonStyle {
 private struct CharacterKey: View {
     let label: String
     let accessibility: String
-    var labelFont: Font = .system(size: 23)
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(label).font(labelFont)
+            // Apple's key letters: a touch smaller than 23 pt, sitting a point above centre.
+            Text(label).font(.system(size: 22.5)).offset(y: -1)
         }
         .buttonStyle(KeyPress())
         .accessibilityLabel(accessibility)
@@ -390,46 +390,69 @@ private struct MicKey: View {
 /// finger lifts, when iOS cancels the touch, and when the key goes away.
 struct DeleteKey: View {
     let action: () -> Void
-    @GestureState private var touching = false
     @State private var held = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
-        KeyFace(pressed: touching) {
-            Image(systemName: touching ? "delete.left.fill" : "delete.left").font(.system(size: 20))
+        KeyFace(pressed: held) {
+            Image(systemName: held ? "delete.left.fill" : "delete.left")
+                .font(.system(size: 18.5))
+                .offset(y: 1)
         }
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .updating($touching) { _, state, _ in state = true }
-                // The touch itself always deletes once, however quick the tap.
-                .onChanged { _ in
-                    guard !held else { return }
-                    held = true
-                    action()
-                    repeater = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(450))
-                        while !Task.isCancelled {
-                            action()
-                            try? await Task.sleep(for: .milliseconds(90))
-                        }
-                    }
-                }
-                .onEnded { _ in stop() }
-        )
-        // @GestureState also resets when iOS cancels the touch, which skips onEnded.
-        .onChange(of: touching) { _, isTouching in
-            if !isTouching { stop() }
-        }
+        // UIKit touches always end or cancel, so the repeat can never be left running.
+        .overlay(TouchTracker { down in down ? start() : stop() })
         .onDisappear { stop() }
         .accessibilityLabel("Delete")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { action() }
     }
 
+    private func start() {
+        guard !held else { return }
+        held = true
+        action()
+        repeater = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            while !Task.isCancelled {
+                action()
+                try? await Task.sleep(for: .milliseconds(90))
+            }
+        }
+    }
+
     private func stop() {
         held = false
         repeater?.cancel()
         repeater = nil
+    }
+}
+
+/// Reports finger down and up from UIKit, which always ends or cancels a touch it began.
+private struct TouchTracker: UIViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeUIView(context: Context) -> TrackerView {
+        let view = TrackerView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = false
+        view.changed = changed
+        return view
+    }
+
+    func updateUIView(_ view: TrackerView, context: Context) {
+        view.changed = changed
+    }
+
+    final class TrackerView: UIView {
+        var changed: ((Bool) -> Void)?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { changed?(true) }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { changed?(false) }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { changed?(false) }
+        override func willMove(toWindow newWindow: UIWindow?) {
+            super.willMove(toWindow: newWindow)
+            if newWindow == nil { changed?(false) }
+        }
     }
 }
 
