@@ -20,23 +20,37 @@ final class HumSync: ObservableObject {
     private var again = false
     private var revision: String?
     private var cancellables: Set<AnyCancellable> = []
-    /// Changes when the account changes, so answers for the old account are thrown away.
-    private var generation = 0
-
     private enum Key {
         static let known = "humSyncKnown"
         static let uploaded = "humSyncUploadedHistory"
         static let historyEnabled = "humSyncHistoryEnabled"
+        static let downloadedWords = "humSyncDownloadedWords"
+        static let unverifiedWords = "humSyncUnverifiedWords"
     }
 
     init(defaults: UserDefaults = AppSettings.store) {
         self.defaults = defaults
         historyEnabled = defaults.bool(forKey: Key.historyEnabled)
+        if defaults.object(forKey: Key.unverifiedWords) == nil {
+            // Older versions saved a merged dictionary without recording where each word came from.
+            let oldWords = known?.dictionary.filter { !$0.value.deleted }.keys
+            let current = SettingsSync.words(in: defaults.string(forKey: AppSettings.Key.dictionary) ?? "")
+            unverifiedWords = Set(current.filter { oldWords?.contains($0) == true })
+        }
     }
 
     /// Hooks settings and meeting changes up to a quiet, delayed sync.
     func start() {
-        AppSettings.shared.onSyncedChange = { [weak self] in self?.schedule(after: 2) }
+        AppSettings.shared.onSyncedChange = { [weak self] in
+            guard let self else { return }
+            let tracked = self.downloadedWords
+            let current = Set(SettingsSync.words(in: AppSettings.shared.dictionary))
+            let remaining = tracked.intersection(current)
+            if remaining != tracked { self.downloadedWords = remaining }
+            let unverified = self.unverifiedWords
+            if !unverified.isSubset(of: current) { self.unverifiedWords = unverified.intersection(current) }
+            self.schedule(after: 2)
+        }
         Library.shared.$items
             .map { items in items.filter(\.isMeetingLike).map(\.updatedAt) }
             .removeDuplicates()
@@ -46,31 +60,18 @@ final class HumSync: ObservableObject {
         schedule(after: 0)
     }
 
-    func accountChanged() {
-        generation += 1
+    func resetAccount() {
         scheduled?.cancel()
         revision = nil
-        if !HumAccount.shared.isSignedIn {
-            // Dictionary words that came from the account leave with it.
-            if let known {
-                let accountWords = Set(known.dictionary.filter { !$0.value.deleted }.keys.map { $0.lowercased() })
-                let settings = AppSettings.shared
-                let kept = settings.dictionary.split(whereSeparator: \.isNewline)
-                    .filter { !accountWords.contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
-                    .joined(separator: "\n")
-                if kept != settings.dictionary { settings.applyRemote { $0.dictionary = kept } }
-            }
-            defaults.removeObject(forKey: Key.known)
-            defaults.removeObject(forKey: Key.uploaded)
-            historyEnabled = false
-            defaults.set(false, forKey: Key.historyEnabled)
-            status = .idle
-            // What came from that account stays with it, so a different account signing in
-            // next never receives it.
-            Library.shared.forgetSynced()
-            return
-        }
-        schedule(after: 0)
+        let settings = AppSettings.shared
+        let kept = SettingsSync.removingWords(from: settings.dictionary, matching: downloadedWords)
+        if kept != settings.dictionary { settings.applyRemote { $0.dictionary = kept } }
+        defaults.removeObject(forKey: Key.downloadedWords)
+        defaults.removeObject(forKey: Key.known)
+        defaults.removeObject(forKey: Key.uploaded)
+        setHistory(false)
+        status = .idle
+        Library.shared.forgetSynced()
     }
 
     func dictationAdded() {
@@ -78,37 +79,41 @@ final class HumSync: ObservableObject {
     }
 
     func schedule(after seconds: Double) {
-        guard HumAccount.shared.isSignedIn else { return }
+        guard HumAccount.shared.accountID != nil else { return }
         scheduled?.cancel()
         scheduled = Task { [weak self] in
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
-            guard !Task.isCancelled else { return }
-            await self?.syncNow()
+            guard !Task.isCancelled, let self else { return }
+            // Debouncing new edits must not cancel an in-flight upload.
+            self.scheduled = nil
+            await self.syncNow()
         }
     }
 
     func syncNow() async {
-        guard HumAccount.shared.isSignedIn else { return }
+        guard HumAccount.shared.accountID != nil else { return }
         guard !running else {
             again = true
             return
         }
         running = true
-        status = .syncing
         defer { running = false }
         repeat {
             again = false
+            let session = HumAccount.shared.sessionID
+            guard let accountID = HumAccount.shared.accountID else { return }
+            status = .syncing
             do {
-                try await settingsRound()
-                if historyEnabled {
-                    try await historyRound()
-                    try await meetingsRound()
+                try await settingsRound(session: session)
+                if historyEnabled, !again {
+                    try await historyRound(session: session)
+                    try await meetingsRound(session: session, accountID: accountID)
                 }
-                status = .synced(Date())
+                if session == HumAccount.shared.sessionID, !again { status = .synced(Date()) }
             } catch {
-                status = .failed((error as? LocalizedError)?.errorDescription ?? "Couldn't sync. Hum tries again later.")
-                // A sign-in during the failed round asked for another one.
-                if !again || !HumAccount.shared.isSignedIn { return }
+                if session == HumAccount.shared.sessionID {
+                    status = .failed((error as? LocalizedError)?.errorDescription ?? "Couldn't sync. Hum tries again later.")
+                }
             }
         } while again
     }
@@ -126,15 +131,34 @@ final class HumSync: ObservableObject {
         set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.known) }
     }
 
-    private func settingsRound() async throws {
-        let first = known == nil
+    private var downloadedWords: Set<String> {
+        get { Set(defaults.stringArray(forKey: Key.downloadedWords) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Key.downloadedWords) }
+    }
+
+    private var unverifiedWords: Set<String> {
+        get { Set(defaults.stringArray(forKey: Key.unverifiedWords) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Key.unverifiedWords) }
+    }
+
+    private var dictionaryForSync: String {
+        SettingsSync.removingWords(from: AppSettings.shared.dictionary, matching: unverifiedWords)
+    }
+
+    private func settingsRound(session: UUID) async throws {
+        let blocked = Set(unverifiedWords.map { $0.lowercased() })
+        let baseline = known.map { document in
+            var document = document
+            document.dictionary = document.dictionary.filter { !blocked.contains($0.key.lowercased()) }
+            return document
+        }
         // The first time, this iPhone's defaults must not beat what the account already has.
-        let now = first ? 1 : (Date().timeIntervalSince1970 * 1000).rounded()
+        let now = baseline == nil ? 1 : (Date().timeIntervalSince1970 * 1000).rounded()
         let valuesAtStart = currentValues()
-        let dictionaryAtStart = AppSettings.shared.dictionary
-        let local = SettingsSync.stamp(known: known ?? SyncDocument(), values: valuesAtStart,
+        let dictionaryAtStart = dictionaryForSync
+        let local = SettingsSync.stamp(known: baseline ?? SyncDocument(), values: valuesAtStart,
                                        dictionaryText: dictionaryAtStart, now: now)
-        let (data, status, headers) = try await request("GET", "/v1/sync")
+        let (data, status, headers) = try await request("GET", "/v1/sync", session: session)
         guard (200...299).contains(status), var remote = try? JSONDecoder().decode(SyncDocument.self, from: data) else {
             throw SyncError.server
         }
@@ -145,27 +169,28 @@ final class HumSync: ObservableObject {
             var trimmed = body as? [String: Any] ?? [:]
             trimmed.removeValue(forKey: "historyEnabled")
             trimmed.removeValue(forKey: "historyEnabledUpdatedAt")
-            let (merged, putStatus, _) = try await request("PUT", "/v1/sync", body: trimmed)
+            let (merged, putStatus, _) = try await request("PUT", "/v1/sync", session: session, body: trimmed)
             guard (200...299).contains(putStatus), let result = try? JSONDecoder().decode(SyncDocument.self, from: merged) else {
                 throw SyncError.server
             }
             remote = result
         }
         let merged = SettingsSync.merge(local: local, remote: remote)
-        // Changed on this iPhone while the answer was on its way: keep that change and send it
-        // in another round instead of putting the older values back.
-        guard currentValues() == valuesAtStart, AppSettings.shared.dictionary == dictionaryAtStart else {
-            again = true
-            return
-        }
-        apply(merged)
-        known = merged
+        let rebased = SettingsSync.replayEdits(on: merged, from: valuesAtStart, to: currentValues(),
+                                             from: dictionaryAtStart, to: dictionaryForSync,
+                                             now: (Date().timeIntervalSince1970 * 1000).rounded())
+        // Keep the new stamps and tombstones even if the retry has to wait for connectivity.
+        known = rebased
+        apply(rebased)
+        if rebased != merged { again = true }
         setHistory(merged.historyEnabled ?? false)
     }
 
     private func apply(_ merged: SyncDocument) {
         let settings = AppSettings.shared
-        let text = SettingsSync.dictionaryText(current: settings.dictionary, merged: merged)
+        let text = SettingsSync.dictionaryText(current: settings.dictionary, merged: merged, keeping: unverifiedWords)
+        downloadedWords = SettingsSync.downloadedWords(previous: settings.dictionary, applied: text,
+                                                       tracked: downloadedWords)
         settings.applyRemote { settings in
             if case .string(let language)? = merged.settings["spokenLanguage"]?.value, settings.language != language {
                 settings.language = language
@@ -187,14 +212,15 @@ final class HumSync: ObservableObject {
 
     /// Turns history sync on or off for the whole account (every device).
     func setHistoryEnabled(_ enabled: Bool) async {
-        guard HumAccount.shared.isSignedIn else { return }
+        guard HumAccount.shared.accountID != nil else { return }
+        let session = HumAccount.shared.sessionID
         let previous = historyEnabled
         setHistory(enabled)
         do {
             var headers: [String: String] = [:]
             if let revision { headers["X-Hum-History-Revision"] = revision }
             let now = (Date().timeIntervalSince1970 * 1000).rounded()
-            let (_, status, _) = try await request("PUT", "/v1/sync",
+            let (_, status, _) = try await request("PUT", "/v1/sync", session: session,
                                                    body: ["historyEnabled": enabled, "historyEnabledUpdatedAt": now],
                                                    headers: headers)
             if status == 409 {
@@ -206,6 +232,7 @@ final class HumSync: ObservableObject {
             guard (200...299).contains(status) else { throw SyncError.server }
             if enabled { await syncNow() }
         } catch {
+            guard session == HumAccount.shared.sessionID else { return }
             setHistory(previous)
             status = .failed("Couldn't change history sync. Try again.")
         }
@@ -218,14 +245,14 @@ final class HumSync: ObservableObject {
         set { defaults.set(Array(newValue), forKey: Key.uploaded) }
     }
 
-    private func historyRound() async throws {
+    private func historyRound(session: UUID) async throws {
         var remoteIDs = Set<String>()
         var incoming: [HistoryNote] = []
         var cursor: String?
         var pages = 0
         repeat {
             let query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
-            let (data, status, _) = try await request("GET", "/v1/sync/history", query: query)
+            let (data, status, _) = try await request("GET", "/v1/sync/history", session: session, query: query)
             if status == 403 { setHistory(false); return }
             guard (200...299).contains(status), let page = try? JSONDecoder().decode(HistoryPage.self, from: data) else {
                 throw SyncError.server
@@ -245,7 +272,7 @@ final class HumSync: ObservableObject {
         let pending = SyncMerge.historyToPush(local: local, remoteIDs: done)
         for batch in stride(from: 0, to: pending.count, by: 50).map({ Array(pending[$0..<min($0 + 50, pending.count)]) }) {
             let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["items": batch]))
-            let (_, status, _) = try await request("POST", "/v1/sync/history", body: body)
+            let (_, status, _) = try await request("POST", "/v1/sync/history", session: session, body: body)
             if status == 403 { setHistory(false); return }
             guard (200...299).contains(status) else { throw SyncError.server }
             done.formUnion(batch.map(\.clientId))
@@ -265,13 +292,13 @@ final class HumSync: ObservableObject {
         var cursor: String?
     }
 
-    private func meetingsRound() async throws {
+    private func meetingsRound(session: UUID, accountID: String) async throws {
         var remote: [MeetingNote] = []
         var cursor: String?
         var pages = 0
         repeat {
             let query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
-            let (data, status, _) = try await request("GET", "/v1/sync/meetings", query: query)
+            let (data, status, _) = try await request("GET", "/v1/sync/meetings", session: session, query: query)
             if status == 404 { return }  // An older backend without meeting sync.
             if status == 403 { setHistory(false); return }
             guard (200...299).contains(status), let page = try? JSONDecoder().decode(MeetingPage.self, from: data) else {
@@ -284,7 +311,9 @@ final class HumSync: ObservableObject {
 
         let library = Library.shared
         // Only finished meetings travel; one still being written down waits.
-        var local = library.meetings.filter { $0.isProcessing != true && !$0.transcript.isEmpty }.map(MeetingNote.init)
+        var local = library.meetings.filter {
+            $0.canSyncMeeting(with: accountID) && $0.isProcessing != true && !$0.transcript.isEmpty
+        }.map(MeetingNote.init)
         for (id, date) in library.tombstones {
             if let uuid = UUID(uuidString: id) { local.append(.tombstone(id: uuid, at: date)) }
         }
@@ -292,11 +321,11 @@ final class HumSync: ObservableObject {
         for note in plan.apply {
             // Never overwrite a meeting that is being written down here right now.
             if let id = UUID(uuidString: note.clientId), MeetingProcessor.shared.isRunning(id) { continue }
-            library.applySynced(note)
+            library.applySynced(note, accountID: accountID)
         }
         for batch in stride(from: 0, to: plan.push.count, by: 50).map({ Array(plan.push[$0..<min($0 + 50, plan.push.count)]) }) {
             let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["items": batch]))
-            let (_, status, _) = try await request("PUT", "/v1/sync/meetings", body: body)
+            let (_, status, _) = try await request("PUT", "/v1/sync/meetings", session: session, body: body)
             if status == 403 { setHistory(false); return }
             guard (200...299).contains(status) else { throw SyncError.server }
         }
@@ -304,15 +333,16 @@ final class HumSync: ObservableObject {
 
     // MARK: - Network
 
-    private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Any? = nil,
+    private func request(_ method: String, _ path: String, session: UUID, query: [URLQueryItem] = [], body: Any? = nil,
                          headers: [String: String] = [:]) async throws -> (Data, Int, [String: String]) {
-        let startedIn = generation
-        let (data, status, responseHeaders) = try await HumAccount.shared.callWithHeaders(
-            method, path, query: query, body: body, headers: headers)
+        let account = HumAccount.shared
+        guard account.sessionID == session else { throw SyncError.signedOut }
+        let (data, status, responseHeaders) = try await account.callWithHeaders(method, path, query: query,
+                                                                                body: body, headers: headers)
         // The account changed while this was on its way: drop the answer.
-        guard generation == startedIn else { throw SyncError.signedOut }
+        guard account.sessionID == session else { throw SyncError.signedOut }
         if status == 401 {
-            await HumAccount.shared.refresh()
+            await account.refresh()
             throw SyncError.signedOut
         }
         return (data, status, responseHeaders)

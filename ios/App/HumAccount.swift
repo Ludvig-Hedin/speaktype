@@ -38,6 +38,7 @@ struct HumMe: Codable, Equatable {
     var rotatedToken: String?
     var rotatedExpiresAt: Double?
 
+    var syncID: String { PKCE.challenge(for: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
     var hasCloud: Bool { ["pro", "trial", "grace"].contains(plan) && notice != "quota_reached" }
 
     var planLabel: String {
@@ -66,10 +67,12 @@ final class HumAccount: ObservableObject {
         var token: String
         var expiresAt: Double?
         var previousToken: String?
+        var accountID: String?
     }
 
     private static let tokenAccount = "hum_device_token"
     private var pending: (state: String, verifier: String)?
+    private(set) var sessionID = UUID()
 
     init() {
         if credential != nil { phase = .signedIn }
@@ -86,6 +89,10 @@ final class HumAccount: ObservableObject {
     var token: String? { phase == .signedIn ? credential?.token : nil }
     var isSignedIn: Bool { phase == .signedIn }
     var hasCloudAccess: Bool { isSignedIn && me?.hasCloud == true }
+    var accountID: String? {
+        guard isSignedIn else { return nil }
+        return me?.syncID ?? credential?.accountID
+    }
 
     // MARK: - Sign in
 
@@ -108,6 +115,7 @@ final class HumAccount: ObservableObject {
     }
 
     func signInCancelled() {
+        guard phase == .signingIn else { return }
         pending = nil
         phase = credential == nil ? .signedOut : .signedIn
     }
@@ -116,11 +124,7 @@ final class HumAccount: ObservableObject {
     func finishSignIn(_ url: URL) async {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
-        guard let pending, value("state") == pending.state else {
-            signInCancelled()
-            return
-        }
-        self.pending = nil
+        guard let pending, value("state") == pending.state else { return }
         guard let code = value("code") else {
             if value("error") != "cancelled" { error = "Sign-in didn't finish. Try again." }
             signInCancelled()
@@ -135,6 +139,7 @@ final class HumAccount: ObservableObject {
                 "macHash": Self.installHash, "platform": "ios",
             ])
             let (data, status) = try await TranscriptionRouter.shared.perform(request)
+            guard self.pending?.state == pending.state else { return }
             guard (200...299).contains(status),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let token = json["token"] as? String else {
@@ -142,11 +147,15 @@ final class HumAccount: ObservableObject {
                 signInCancelled()
                 return
             }
-            save(Credential(token: token, expiresAt: json["expiresAt"] as? Double))
+            endSession()
+            guard save(Credential(token: token, expiresAt: json["expiresAt"] as? Double)) else {
+                error = "Sign-in didn't finish. Try again."
+                return
+            }
             phase = .signedIn
             await refresh()
-            HumSync.shared.accountChanged()
         } catch {
+            guard self.pending?.state == pending.state else { return }
             self.error = (error as? LocalizedError)?.errorDescription ?? "Sign-in didn't finish. Try again."
             signInCancelled()
         }
@@ -166,42 +175,53 @@ final class HumAccount: ObservableObject {
     // MARK: - Account
 
     func refresh() async {
-        guard isSignedIn else { return }
+        guard let token else { return }
+        let session = sessionID
         do {
-            let (data, status) = try await call("GET", "/v1/me")
+            let (data, status, _) = try await callWithHeaders("GET", "/v1/me", using: token)
+            guard sessionID == session, self.token == token else { return }
             if status == 401 {
                 endSession()
                 error = "You were signed out. Sign in again."
                 return
             }
             guard (200...299).contains(status), let me = try? JSONDecoder().decode(HumMe.self, from: data) else { return }
-            if let rotated = me.rotatedToken, var credential {
-                credential.previousToken = credential.token
-                credential.token = rotated
-                credential.expiresAt = me.rotatedExpiresAt ?? credential.expiresAt
-                save(credential)
+            let wasIdentified = accountID != nil
+            if var credential, credential.accountID != me.syncID || me.rotatedToken != nil {
+                credential.accountID = me.syncID
+                if let rotated = me.rotatedToken {
+                    credential.previousToken = credential.token
+                    credential.token = rotated
+                    credential.expiresAt = me.rotatedExpiresAt ?? credential.expiresAt
+                }
+                _ = save(credential)
             }
             self.me = me
+            if !wasIdentified { HumSync.shared.schedule(after: 0) }
         } catch {}
     }
 
     func signOut() async {
-        if isSignedIn { _ = try? await call("POST", "/v1/devices/signout") }
+        let token = token
         endSession()
+        if let token { _ = try? await callWithHeaders("POST", "/v1/devices/signout", using: token) }
     }
 
     /// The one way a session ends (sign-out or an expired token): forget the token and
     /// everything that came from that account.
     private func endSession() {
+        sessionID = UUID()
+        pending = nil
         KeyStore.removeData(Self.tokenAccount)
         me = nil
         phase = .signedOut
         if AppSettings.shared.route == .humCloud { AppSettings.shared.route = .ownKey }
-        HumSync.shared.accountChanged()
+        HumSync.shared.resetAccount()
     }
 
-    private func save(_ credential: Credential) {
-        if let data = try? JSONEncoder().encode(credential) { KeyStore.writeData(data, Self.tokenAccount) }
+    private func save(_ credential: Credential) -> Bool {
+        guard let data = try? JSONEncoder().encode(credential) else { return false }
+        return KeyStore.writeData(data, Self.tokenAccount)
     }
 
     /// An authorised call to the backend. Returns the body and status.
@@ -214,7 +234,13 @@ final class HumAccount: ObservableObject {
     /// The same call, with the response headers.
     func callWithHeaders(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Any? = nil,
                          headers: [String: String] = [:]) async throws -> (Data, Int, [String: String]) {
-        guard let token = credential?.token else { throw TranscriptionError.humCloud("Sign in to Hum first.") }
+        guard let token else { throw TranscriptionError.humCloud("Sign in to Hum first.") }
+        return try await callWithHeaders(method, path, query: query, body: body, headers: headers, using: token)
+    }
+
+    private func callWithHeaders(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Any? = nil,
+                                 headers: [String: String] = [:], using token: String) async throws
+        -> (Data, Int, [String: String]) {
         var components = URLComponents(url: HumBackend.endpoint(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)

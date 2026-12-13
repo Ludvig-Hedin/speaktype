@@ -16,6 +16,7 @@ final class MeetingRecorder: NSObject, ObservableObject {
     @Published var error: String?
 
     private var recorder: AVAudioRecorder?
+    private var starting = false
     private var itemID: UUID?
     private var meter: Timer?
     /// Last time read while recording; after the three-hour limit `currentTime` is back at 0.
@@ -37,7 +38,9 @@ final class MeetingRecorder: NSObject, ObservableObject {
     }
 
     func start() async {
-        guard phase == .idle else { return }
+        guard phase == .idle, !starting else { return }
+        starting = true
+        defer { starting = false }
         error = nil
         guard await AVAudioApplication.requestRecordPermission() else {
             error = "Hum needs the microphone. Turn it on in Settings › Hum."
@@ -51,11 +54,13 @@ final class MeetingRecorder: NSObject, ObservableObject {
         // closes Hum mid-meeting (an m4a is only readable once it is closed properly).
         let url = folder.appendingPathComponent(Self.audioName)
         let started = Date()
+        let session = AVAudioSession.sharedInstance()
+        var sessionActivated = false
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
+            sessionActivated = true
             let recorder = try AVAudioRecorder(url: url, settings: [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: 16_000,
@@ -66,13 +71,13 @@ final class MeetingRecorder: NSObject, ObservableObject {
             ])
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            // The meeting is in the library before the first second is recorded.
-            var item = HistoryItem(id: id, date: started, kind: .meeting, duration: 0, audioFileName: Self.audioName)
+            var item = HistoryItem(id: id, date: started, kind: .meeting, audioFileName: Self.audioName)
             item.isRecording = true
-            Library.shared.add(item)
+            guard await Library.shared.addRecording(item) else { throw CocoaError(.fileWriteUnknown) }
             guard recorder.record(forDuration: ChunkPlan.maxMeeting) else { throw CocoaError(.fileWriteUnknown) }
             self.recorder = recorder
         } catch {
+            if sessionActivated { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
             Library.shared.discardRecording(id)
             self.error = "Couldn't start recording. Try again."
             return

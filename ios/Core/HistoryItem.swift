@@ -12,6 +12,11 @@ struct HistoryItem: Codable, Identifiable, Equatable {
         case file
     }
 
+    enum MeetingSyncScope: Codable, Equatable {
+        case device
+        case account(String)
+    }
+
     let id: UUID
     let date: Date
     var kind: Kind
@@ -35,6 +40,8 @@ struct HistoryItem: Codable, Identifiable, Equatable {
     var isRecording: Bool?
     /// Came from another device through sync, so there is no audio here.
     var fromSync: Bool?
+    /// Older entries can lack provenance. Keep those meetings on the phone.
+    var meetingSyncScope: MeetingSyncScope?
     var updatedAt: Date
 
     init(id: UUID = UUID(), date: Date = Date(), kind: Kind, transcript: String = "",
@@ -46,7 +53,12 @@ struct HistoryItem: Codable, Identifiable, Equatable {
         self.duration = duration
         self.title = title
         self.audioFileName = audioFileName
+        if kind != .dictation { meetingSyncScope = .device }
         updatedAt = date
+    }
+
+    func canSyncMeeting(with accountID: String) -> Bool {
+        isMeetingLike && (meetingSyncScope == .device || meetingSyncScope == .account(accountID))
     }
 
     var isMeetingLike: Bool { kind != .dictation }
