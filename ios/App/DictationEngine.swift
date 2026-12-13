@@ -164,7 +164,7 @@ final class DictationEngine: ObservableObject {
               handledRequests.insert(id).inserted else { return }
         starting = true
         defer { starting = false }
-        guard !MeetingRecorder.shared.isActive else {
+        guard !MeetingRecorder.shared.holdsMicrophone else {
             publishFailure("A meeting is recording. Stop it in Hum to dictate.", request: id)
             return
         }

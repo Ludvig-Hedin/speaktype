@@ -24,6 +24,8 @@ final class MeetingRecorder: NSObject, ObservableObject {
     private var observers: [NSObjectProtocol] = []
 
     var isActive: Bool { phase != .idle }
+    /// Also true while a meeting is starting, so a dictation never takes the microphone then.
+    var holdsMicrophone: Bool { phase != .idle || starting }
     var elapsed: TimeInterval { previewElapsed ?? recorder?.currentTime ?? 0 }
     /// Screenshots only.
     var previewElapsed: TimeInterval?

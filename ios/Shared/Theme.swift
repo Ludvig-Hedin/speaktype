@@ -14,10 +14,10 @@ enum Theme {
     static let secondary = dynamic(light: 0x6B6B68, dark: 0x9B9B98)
     static let hairline = Color.primary.opacity(0.08)
 
-    /// Apple's keyboard keys, so Hum sits naturally next to the system keyboard.
-    static let key = dynamic(light: 0xFFFFFF, dark: 0x6B6B6B)
-    static let keySpecial = dynamic(light: 0xACB1B9, dark: 0x464646)
-    static let keyShadow = dynamic(light: 0x898A8D, dark: 0x1A1A1A)
+    /// Apple's keyboard keys (measured from iOS 26): every key, shift and return included,
+    /// is white in light mode and dark grey in dark mode, with no shadow.
+    static let key = dynamic(light: 0xFFFFFF, dark: 0x434343)
+    static let keyPressed = dynamic(light: 0xB4B7BD, dark: 0x6B6B6B)
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })

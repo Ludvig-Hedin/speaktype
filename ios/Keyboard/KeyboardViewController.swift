@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -5,6 +6,8 @@ final class KeyboardViewController: UIInputViewController {
     private(set) lazy var model = KeyboardModel(controller: self)
     private(set) lazy var typing = Typing(controller: self)
     private var host: UIHostingController<KeyboardView>?
+    private var height: NSLayoutConstraint?
+    private var watchHeight: AnyCancellable?
 
     override func loadView() {
         // Its own input view, so the keys play Apple's key click.
@@ -19,7 +22,7 @@ final class KeyboardViewController: UIInputViewController {
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height)
+        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height(strip: model.hasStrip))
         height.priority = .init(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -29,6 +32,17 @@ final class KeyboardViewController: UIInputViewController {
             height,
         ])
         self.host = host
+        self.height = height
+        // The strip above the keys comes and goes; the keyboard grows only while it shows.
+        watchHeight = model.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateHeight() }
+    }
+
+    private func updateHeight() {
+        let wanted = KeyboardView.height(strip: model.hasStrip)
+        guard let height, height.constant != wanted else { return }
+        height.constant = wanted
     }
 
     override func viewWillAppear(_ animated: Bool) {

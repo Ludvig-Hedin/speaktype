@@ -145,8 +145,13 @@ final class SnapshotDirector {
             let controller = KeyboardViewController()
             controller.loadViewIfNeeded()
             let backdrop = UIView()
+            // iOS 26's keyboard sheet, measured from screenshots, with the room iOS keeps above
+            // a keyboard's own view.
             backdrop.backgroundColor = UIColor { $0.userInterfaceStyle == .dark
-                ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.85, alpha: 1) }
+                ? UIColor(white: 0.12, alpha: 1) : UIColor(red: 0.886, green: 0.89, blue: 0.91, alpha: 1) }
+            backdrop.layer.cornerRadius = 28
+            backdrop.layer.cornerCurve = .continuous
+            backdrop.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             backdrop.translatesAutoresizingMaskIntoConstraints = false
             let view = controller.view!
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -156,7 +161,7 @@ final class SnapshotDirector {
                 backdrop.leadingAnchor.constraint(equalTo: window.leadingAnchor),
                 backdrop.trailingAnchor.constraint(equalTo: window.trailingAnchor),
                 backdrop.bottomAnchor.constraint(equalTo: window.bottomAnchor),
-                view.topAnchor.constraint(equalTo: backdrop.topAnchor),
+                view.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 17),
                 view.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
                 view.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
                 view.bottomAnchor.constraint(equalTo: window.safeAreaLayoutGuide.bottomAnchor),

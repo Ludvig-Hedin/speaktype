@@ -8,13 +8,24 @@ struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
     @ObservedObject var typing: Typing
 
-    static let height: CGFloat = 300
-    private let rowHeight: CGFloat = 52
+    /// Apple's row pitch and key size (measured from iOS 26 screenshots).
+    static let rowHeight: CGFloat = 54
+    static let stripHeight: CGFloat = 36
+    private static let top: CGFloat = 3
+    private var rowHeight: CGFloat { Self.rowHeight }
     private let side: CGFloat = 3
+
+    /// Five rows like Apple's four plus the number row. The strip above the keys only takes
+    /// room while it has something to show, so the keys sit where Apple's do.
+    static func height(strip: Bool) -> CGFloat {
+        top + rowHeight * 5 + (strip ? stripHeight : 0)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            strip.frame(height: 38)
+            if model.hasStrip {
+                strip.frame(height: Self.stripHeight)
+            }
             if showsPanel {
                 DictationPanel(model: model)
                     .frame(height: rowHeight * 5)
@@ -25,17 +36,12 @@ struct KeyboardView: View {
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, 4)
+        .padding(.top, Self.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.easeOut(duration: 0.15), value: showsPanel)
     }
 
-    private var showsPanel: Bool {
-        switch model.mode {
-        case .recording, .transcribing, .opening, .starting, .inserted: return true
-        default: return false
-        }
-    }
+    private var showsPanel: Bool { model.showsPanel }
 
     // MARK: - Top strip: the dictation waiting to be typed, or a message
 
@@ -61,7 +67,7 @@ struct KeyboardView: View {
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 8)
-        } else if let message = stripMessage {
+        } else if let message = model.stripMessage {
             Button(action: stripAction) {
                 Text(message)
                     .font(.system(size: 14))
@@ -74,14 +80,6 @@ struct KeyboardView: View {
             .buttonStyle(.plain)
         } else {
             Color.clear
-        }
-    }
-
-    private var stripMessage: String? {
-        switch model.mode {
-        case .needsAccess: return "Allow Full Access to dictate with Hum. Tap to set up."
-        case .failed(let message): return message
-        default: return nil
         }
     }
 
@@ -138,13 +136,13 @@ struct KeyboardView: View {
 
     /// Shift (or the page switch) on the left, delete on the right, like Apple's.
     private func thirdRow(_ keys: [String], unit: CGFloat) -> some View {
-        let wide = unit * 1.45
+        let wide = unit * 1.29
         let letterWidth = typing.page == .letters ? unit : (unit * 11 - wide * 2 - unit * 0.6) / CGFloat(keys.count)
         return HStack(spacing: 0) {
             Group {
                 switch typing.page {
                 case .letters:
-                    SpecialKey(highlighted: typing.shift != .off, action: typing.shiftTapped) {
+                    SpecialKey(action: typing.shiftTapped) {
                         Image(systemName: shiftIcon).font(.system(size: 19, weight: .medium))
                     }
                     .accessibilityLabel(typing.shift == .locked ? "Caps Lock" : "Shift")
@@ -177,27 +175,28 @@ struct KeyboardView: View {
         }
     }
 
+    /// Apple's bottom row, with Hum's microphone where Apple has the emoji key.
     private func bottomRow(unit: CGFloat) -> some View {
         HStack(spacing: 0) {
             SpecialKey(action: { typing.show(typing.page == .letters ? .numbers : .letters) }) {
-                Text(typing.page == .letters ? "123" : "ABC").font(.system(size: 16))
+                Text(typing.page == .letters ? "123" : "ABC").font(.system(size: 18))
             }
-            .frame(width: unit * 1.45)
+            .frame(width: unit * 1.37)
             .accessibilityLabel(typing.page == .letters ? "Numbers" : "Letters")
             if model.showsGlobe {
                 SpecialKey(action: model.nextKeyboard) {
-                    Image(systemName: "globe").font(.system(size: 19))
+                    Image(systemName: "globe").font(.system(size: 20))
                 }
-                .frame(width: unit * 1.25)
+                .frame(width: unit * 1.37)
                 .accessibilityLabel("Next keyboard")
             }
             MicKey(model: model)
-                .frame(width: unit * 1.25)
-            CharacterKey(label: "space", accessibility: "Space", labelFont: .system(size: 16)) { typing.space() }
+                .frame(width: unit * 1.37)
+            CharacterKey(label: "", accessibility: "Space") { typing.space() }
             SpecialKey(action: typing.newline) {
-                Image(systemName: "return").font(.system(size: 19))
+                Image(systemName: "return").font(.system(size: 20))
             }
-            .frame(width: unit * 2.3)
+            .frame(width: unit * 2.76)
             .accessibilityLabel("Return")
         }
         .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
@@ -289,9 +288,7 @@ private struct DictationPanel: View {
     private var button: some View {
         Button(action: model.micTapped) {
             ZStack {
-                Circle()
-                    .fill(fill)
-                    .shadow(color: Theme.keyShadow.opacity(0.5), radius: 0, y: 1)
+                Circle().fill(fill)
                 content
             }
             .frame(width: 84, height: 84)
@@ -324,9 +321,9 @@ private struct DictationPanel: View {
 
 // MARK: - Keys
 
-/// The look of one key; the touch area also covers the gap around it, like Apple's.
+/// The look of one key, as on Apple's iOS 26 keyboard: one solid colour for every key, no
+/// shadow. The touch area also covers the gap around it, like Apple's.
 private struct KeyFace<Label: View>: View {
-    let special: Bool
     let pressed: Bool
     @ViewBuilder var label: Label
 
@@ -334,24 +331,17 @@ private struct KeyFace<Label: View>: View {
         label
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .shadow(color: Theme.keyShadow.opacity(0.6), radius: 0, y: 1)
+            .background(pressed ? Theme.keyPressed : Theme.key,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .padding(.horizontal, 3)
-            .padding(.vertical, 5)
+            .padding(.vertical, 5.5)
             .contentShape(Rectangle())
-    }
-
-    private var fill: Color {
-        if special { return pressed ? Theme.key : Theme.keySpecial }
-        return pressed ? Theme.keySpecial : Theme.key
     }
 }
 
 private struct KeyPress: ButtonStyle {
-    var special = false
-
     func makeBody(configuration: Configuration) -> some View {
-        KeyFace(special: special, pressed: configuration.isPressed) { configuration.label }
+        KeyFace(pressed: configuration.isPressed) { configuration.label }
     }
 }
 
@@ -371,13 +361,12 @@ private struct CharacterKey: View {
 }
 
 private struct SpecialKey<Label: View>: View {
-    var highlighted = false
     let action: () -> Void
     @ViewBuilder var label: Label
 
     var body: some View {
         Button(action: action) { label }
-            .buttonStyle(KeyPress(special: !highlighted))
+            .buttonStyle(KeyPress())
     }
 }
 
@@ -389,43 +378,47 @@ private struct MicKey: View {
     var body: some View {
         Button(action: model.micTapped) {
             Image(systemName: "mic.fill")
-                .font(.system(size: 19))
+                .font(.system(size: 20))
                 .foregroundStyle(model.micIsLive ? Theme.blue : Theme.ink)
         }
-        .buttonStyle(KeyPress(special: true))
+        .buttonStyle(KeyPress())
         .accessibilityLabel("Dictate with Hum")
     }
 }
 
-/// Deletes once on touch, then repeats while held, like Apple's key.
+/// Deletes once on touch, then repeats while held, like Apple's key. The repeat stops when the
+/// finger lifts, when iOS cancels the touch, and when the key goes away.
 struct DeleteKey: View {
     let action: () -> Void
-    @State private var held = false
+    @GestureState private var touching = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
-        KeyFace(special: true, pressed: held) {
-            Image(systemName: held ? "delete.left.fill" : "delete.left").font(.system(size: 19))
+        KeyFace(pressed: touching) {
+            Image(systemName: touching ? "delete.left.fill" : "delete.left").font(.system(size: 20))
         }
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !held else { return }
-                    held = true
-                    action()
-                    repeater = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(450))
-                        while !Task.isCancelled {
-                            action()
-                            try? await Task.sleep(for: .milliseconds(90))
-                        }
-                    }
-                }
-                .onEnded { _ in
-                    held = false
-                    repeater?.cancel()
-                }
+                .updating($touching) { _, state, _ in state = true }
         )
+        // @GestureState resets on end and on cancel alike, so this covers both.
+        .onChange(of: touching) { _, isTouching in
+            repeater?.cancel()
+            repeater = nil
+            guard isTouching else { return }
+            action()
+            repeater = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(450))
+                while !Task.isCancelled {
+                    action()
+                    try? await Task.sleep(for: .milliseconds(90))
+                }
+            }
+        }
+        .onDisappear {
+            repeater?.cancel()
+            repeater = nil
+        }
         .accessibilityLabel("Delete")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { action() }
@@ -439,5 +432,30 @@ struct KeyPressScale: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+// MARK: - What the keyboard shows
+
+extension KeyboardModel {
+    /// While Hum listens or works, the dictation panel takes the keys' place.
+    var showsPanel: Bool {
+        switch mode {
+        case .recording, .transcribing, .opening, .starting, .inserted: return true
+        default: return false
+        }
+    }
+
+    var stripMessage: String? {
+        switch mode {
+        case .needsAccess: return "Allow Full Access to dictate with Hum. Tap to set up."
+        case .failed(let message): return message
+        default: return nil
+        }
+    }
+
+    /// The strip above the keys: a dictation waiting to be typed, or a message.
+    var hasStrip: Bool {
+        (waitingText != nil && !showsPanel) || stripMessage != nil
     }
 }
