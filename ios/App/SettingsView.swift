@@ -306,8 +306,13 @@ private struct LocalModelRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            // Indented under "On this iPhone", like the key rows under "Your own key".
-            Color.clear.frame(width: 24)
+            // Indented under "On this iPhone", like the key rows under "Your own key"; the
+            // model in use has its check in that column.
+            Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Hum.blue)
+                .opacity(inUse ? 1 : 0)
+                .frame(width: 24)
+                .accessibilityHidden(!inUse)
+                .accessibilityLabel("In use")
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.name).font(.humBody).foregroundStyle(Hum.ink)
                 Text(detail).font(.humMeta).foregroundStyle(whisper.failures[model.id] == nil ? Hum.ink2 : Hum.red)
@@ -316,10 +321,6 @@ private struct LocalModelRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if inUse {
-                Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Hum.blue)
-                    .accessibilityLabel("In use")
-            }
             action
         }
         .padding(.horizontal, 16)
