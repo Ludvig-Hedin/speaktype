@@ -13,6 +13,8 @@ final class Corrector {
         let after: String
         let following: String
         let made: Date
+        /// The text before the cursor just before the fix.
+        let started: String
         /// What follows the word: punctuation typed after it, then the separator.
         let tail: String
     }
@@ -67,7 +69,8 @@ final class Corrector {
             proxy.insertText(corrected + punctuation)
             let after = String(before.dropLast(typed.count + punctuation.count)) + corrected + punctuation + separator
             lastFix = Fix(typed: typed, corrected: corrected, after: after,
-                          following: proxy.documentContextAfterInput ?? "", made: Date(), tail: punctuation + separator)
+                          following: proxy.documentContextAfterInput ?? "", made: Date(), started: before,
+                          tail: punctuation + separator)
             return after
         }
         learn(typed, by: 1)
@@ -98,7 +101,9 @@ final class Corrector {
     func cursorMoved() {
         guard let fix = lastFix else { return }
         let before = controllerBefore?() ?? fix.after
-        if !Self.sameSpot(before, fix.after) { lastFix = nil }
+        // iOS may still show the text from just before the fix or before the separator.
+        let states = [fix.after, String(fix.after.dropLast(1)), fix.started]
+        if !states.contains(where: { Self.sameSpot(before, $0) }) { lastFix = nil }
     }
 
     /// Reads the text before the cursor (set by the keyboard).
