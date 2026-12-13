@@ -13,7 +13,8 @@ nonisolated enum HumBackend {
     static let productionAPIBase = URL(string: "https://prod-deployment.hum.invalid")!
     /// Convex HTTP actions site of the dev deployment (personal Convex account, EU).
     /// Debug and test builds only.
-    static let developmentAPIBase = URL(string: "https://graceful-pony-469.eu-west-1.convex.site")!
+    static let developmentAPIBase = URL(string: "https://earnest-greyhound-204.eu-west-1.convex.site")!
+    private static let retiredDevelopmentHost = "graceful-pony-469.eu-west-1.convex.site"
 
     /// The sign-in page on the Hum site (`/account/connect`).
     static let productionAccountSite = URL(string: "https://hum.invalid")!
@@ -51,7 +52,8 @@ nonisolated enum HumBackend {
     static func resolveAPIBase(development: Bool, override: String?) -> URL {
         guard development else { return productionAPIBase }
         if let override, let url = URL(string: override), url.scheme == "https",
-           url.host != productionAPIBase.host {
+           let host = url.host?.lowercased(), host != productionAPIBase.host,
+           host != retiredDevelopmentHost {
             return url
         }
         return developmentAPIBase

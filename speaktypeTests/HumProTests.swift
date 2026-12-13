@@ -110,6 +110,10 @@ final class HumIsolationTests: XCTestCase {
     func testDevOverrideCanNeverPointAtProduction() {
         let prod = HumBackend.productionAPIBase.absoluteString
         XCTAssertEqual(HumBackend.resolveAPIBase(development: true, override: prod), HumBackend.developmentAPIBase)
+        XCTAssertEqual(
+            HumBackend.resolveAPIBase(development: true, override: "https://graceful-pony-469.eu-west-1.convex.site"),
+            HumBackend.developmentAPIBase
+        )
         XCTAssertEqual(HumBackend.resolveAPIBase(development: true, override: "http://insecure.example"), HumBackend.developmentAPIBase)
         XCTAssertEqual(
             HumBackend.resolveAPIBase(development: true, override: "https://other-dev.convex.site").host,
