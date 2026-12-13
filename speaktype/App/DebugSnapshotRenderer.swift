@@ -134,7 +134,7 @@
                 periodEnd: plan == .grace ? jan10 : jan3,
                 trialEndsAt: plan == .trial ? Date().addingTimeInterval(8.5 * 86_400) : nil,
                 usage: .init(usedSeconds: used, limitSeconds: limit, resetsAt: jan3),
-                notice: notice, syncEnabled: plan == .pro)
+                notice: notice, syncEnabled: true)
         }
 
         private static func humProShots(suffix: String, dark: Bool, out: URL) {

@@ -264,7 +264,7 @@ final class HumSync: ObservableObject {
         tokenStore: HumDeviceTokenStore = .live,
         settings: UserDefaults = .standard,
         meta: UserDefaults = AppStorageIsolation.accountDefaults,
-        isEligible: @escaping @MainActor () -> Bool = { HumAccount.shared.isSignedIn && HumAccount.shared.profile?.hasPro == true },
+        isEligible: @escaping @MainActor () -> Bool = { HumAccount.shared.isSignedIn && HumAccount.shared.profile?.syncEnabled == true },
         historyItems: @escaping @MainActor () -> [HumHistoryUpload] = { HumSync.completedHistory() },
         accountID: @escaping @MainActor () -> String? = {
             HumAccount.shared.isSignedIn ? HumAccount.shared.profile?.email.lowercased() : nil

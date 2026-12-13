@@ -173,7 +173,7 @@ struct AccountSection: View {
             RowDivider()
             actionsRow(profile)
         }
-        if profile.hasPro {
+        if profile.syncEnabled {
             RowDivider()
             HumSyncRows(sync: sync)
         }
@@ -352,7 +352,7 @@ struct AccountSection: View {
     }
 }
 
-// MARK: - Sync (Pro)
+// MARK: - Sync (free with an account, owner 2026-12-13)
 
 /// Settings and dictionary sync, and the opt-in history sync, inside the Account section.
 struct HumSyncRows: View {
