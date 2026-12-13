@@ -71,3 +71,36 @@ final class AutoCorrectTests: XCTestCase {
         XCTAssertEqual(back.fixes, ["dn": "den"])
     }
 }
+
+final class KeyboardContextTests: XCTestCase {
+    private let document = UUID()
+
+    func testDelayedCallbacksDuringReplacementDoNotAuthorizePartialUndo() {
+        let final = KeyboardContext(document: document, before: "Säg hej! ", following: " sen")
+        for before in ["Säg hrj!", "Säg hrj", "Säg hr", "Säg h", "Säg ", "Säg hej!", "Säg hej! "] {
+            XCTAssertTrue(final.acceptsUpdate(document: document, before: before, started: "Säg hrj!", removedCount: 4))
+            let current = KeyboardContext(document: document, before: before, following: " sen")
+            XCTAssertEqual(final.matches(current), before == final.before)
+        }
+        XCTAssertFalse(final.acceptsUpdate(document: document, before: "Säg", started: "Säg hrj!", removedCount: 4))
+    }
+
+    func testMatchingTextInAnotherFieldCannotKeepOrUndoCorrection() {
+        let other = UUID()
+        let final = KeyboardContext(document: document, before: "hej ", following: "")
+        for before in ["hrj", "hej", "hej "] {
+            XCTAssertFalse(final.acceptsUpdate(document: other, before: before, started: "hrj", removedCount: 3))
+        }
+        XCTAssertFalse(final.matches(KeyboardContext(document: other, before: "hej ", following: "")))
+        XCTAssertFalse(final.matches(KeyboardContext(document: document, before: "hej ", following: "ny text")))
+    }
+
+    func testReturnAndLongContextWindow() {
+        let final = KeyboardContext(document: document, before: "En tillräckligt lång mening med hej\n", following: "")
+        let suffix = String(final.before.suffix(24))
+        XCTAssertTrue(final.matches(KeyboardContext(document: document, before: suffix, following: "")))
+        XCTAssertFalse(final.matches(KeyboardContext(document: document, before: "hej\n", following: "")))
+        XCTAssertTrue(final.acceptsUpdate(document: document, before: String(suffix.dropLast()),
+                                          started: "En tillräckligt lång mening med hrj", removedCount: 3))
+    }
+}

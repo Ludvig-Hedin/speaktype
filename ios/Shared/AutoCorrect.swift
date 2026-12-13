@@ -196,3 +196,32 @@ struct AutoCorrect {
         return (personal, fixes)
     }
 }
+
+/// The cursor position after an edit. Two fields can have identical text on both sides.
+struct KeyboardContext {
+    let document: UUID
+    let before: String
+    let following: String
+
+    /// iOS can trim the start of long text as the cursor advances.
+    func matches(_ current: KeyboardContext) -> Bool {
+        document == current.document && following == current.following &&
+            Self.matchesBefore(current.before, expected: before)
+    }
+
+    private static func matchesBefore(_ actual: String, expected: String) -> Bool {
+        actual == expected || (actual.count >= 20 && expected.hasSuffix(actual))
+    }
+
+    /// During replacement iOS may report the original word, any intermediate deletion,
+    /// or the replacement without its separator. Only the final context authorizes undo.
+    func acceptsUpdate(document: UUID, before text: String?, started: String, removedCount: Int) -> Bool {
+        guard self.document == document else { return false }
+        guard let text else { return true }
+        if Self.matchesBefore(text, expected: before) ||
+            Self.matchesBefore(text, expected: String(before.dropLast())) { return true }
+        return (0...removedCount).contains { deleted in
+            Self.matchesBefore(text, expected: String(started.dropLast(deleted)))
+        }
+    }
+}

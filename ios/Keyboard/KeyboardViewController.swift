@@ -33,7 +33,6 @@ final class KeyboardViewController: UIInputViewController {
         ])
         self.host = host
         self.height = height
-        typing.corrector.controllerBefore = { [weak self] in self?.textDocumentProxy.documentContextBeforeInput }
         // The strip above the keys comes and goes; the keyboard grows only while it shows.
         watchHeight = model.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -56,20 +55,20 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        typing.corrector.cursorMoved()
+        typing.corrector.cursorMoved(in: textDocumentProxy)
         typing.updateAutoCapital()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
-        typing.corrector.cursorMoved()
+        typing.corrector.cursorMoved(in: textDocumentProxy)
         typing.updateAutoCapital()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         model.disappear()
-        typing.corrector.save()
+        typing.endEditing()
     }
 
     /// Keyboards can't call `UIApplication.open`; the app object in the responder chain can.

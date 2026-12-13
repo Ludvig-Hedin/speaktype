@@ -10,8 +10,7 @@ final class Corrector {
         let corrected: String
         /// The text before and after the cursor right after the fix, and when it was made, so
         /// undo only acts at that spot, right away.
-        let after: String
-        let following: String
+        let context: KeyboardContext
         let made: Date
         /// The text before the cursor just before the fix.
         let started: String
@@ -65,12 +64,14 @@ final class Corrector {
         let before = proxy.documentContextBeforeInput ?? ""
         guard isAllowed(in: proxy), let (typed, punctuation) = Self.lastWord(before) else { return before + separator }
         if let corrected = engine.correction(for: typed), corrected != typed {
-            for _ in 0..<(typed.count + punctuation.count) { proxy.deleteBackward() }
+            let removedCount = typed.count + punctuation.count
+            let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
+            let context = KeyboardContext(document: proxy.documentIdentifier, before: after,
+                                          following: proxy.documentContextAfterInput ?? "")
+            for _ in 0..<removedCount { proxy.deleteBackward() }
             proxy.insertText(corrected + punctuation)
-            let after = String(before.dropLast(typed.count + punctuation.count)) + corrected + punctuation + separator
-            lastFix = Fix(typed: typed, corrected: corrected, after: after,
-                          following: proxy.documentContextAfterInput ?? "", made: Date(), started: before,
-                          tail: punctuation + separator)
+            lastFix = Fix(typed: typed, corrected: corrected, context: context, made: Date(),
+                          started: before, tail: punctuation + separator)
             return after
         }
         learn(typed, by: 1)
@@ -83,8 +84,8 @@ final class Corrector {
     func undoIfJustFixed(proxy: UITextDocumentProxy) -> Bool {
         guard let fix = lastFix else { return false }
         lastFix = nil
-        let before = proxy.documentContextBeforeInput ?? ""
-        guard Self.sameSpot(before, fix.after), (proxy.documentContextAfterInput ?? "") == fix.following,
+        let current = KeyboardContext(proxy)
+        guard fix.context.matches(current), current.before.hasSuffix(fix.corrected + fix.tail),
               Date().timeIntervalSince(fix.made) < Self.undoWindow, (proxy.selectedText ?? "").isEmpty else { return false }
         for _ in 0..<(fix.corrected.count + fix.tail.count) { proxy.deleteBackward() }
         proxy.insertText(fix.typed + fix.tail.dropLast())
@@ -97,17 +98,13 @@ final class Corrector {
 
     func otherKey() { lastFix = nil }
 
-    /// The user moved the cursor: the fix can no longer be undone with delete.
-    func cursorMoved() {
+    func cursorMoved(in proxy: UITextDocumentProxy) {
         guard let fix = lastFix else { return }
-        let before = controllerBefore?() ?? fix.after
-        // iOS may still show the text from just before the fix or before the separator.
-        let states = [fix.after, String(fix.after.dropLast(1)), fix.started]
-        if !states.contains(where: { Self.sameSpot(before, $0) }) { lastFix = nil }
+        if !fix.context.acceptsUpdate(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput,
+                                      started: fix.started, removedCount: fix.typed.count + fix.tail.count - 1) {
+            lastFix = nil
+        }
     }
-
-    /// Reads the text before the cursor (set by the keyboard).
-    var controllerBefore: (() -> String?)?
 
     /// Undo works this long after a fix, like Apple's.
     static let undoWindow: TimeInterval = 15
@@ -152,13 +149,6 @@ final class Corrector {
         return (word, punctuation)
     }
 
-    /// Whether the cursor is still where the fix left it. iOS shows the keyboard only the last
-    /// part of long text, so the start may have scrolled out; the end still matches.
-    static func sameSpot(_ before: String, _ expected: String) -> Bool {
-        if before == expected { return true }
-        return before.count >= 20 && expected.hasSuffix(before)
-    }
-
     private func isDictionaryWord(_ word: String) -> Bool {
         if let known = cache[word] { return known }
         let range = NSRange(location: 0, length: (word as NSString).length)
@@ -168,5 +158,13 @@ final class Corrector {
         if cache.count > 5_000 { cache.removeAll() }
         cache[word] = known
         return known
+    }
+}
+
+extension KeyboardContext {
+    @MainActor
+    init(_ proxy: UITextDocumentProxy) {
+        self.init(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput ?? "",
+                  following: proxy.documentContextAfterInput ?? "")
     }
 }

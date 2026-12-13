@@ -16,7 +16,7 @@ final class Typing: ObservableObject {
     private var lastShiftTap: Date?
     /// When the last space was typed, and the text before the cursor right after it, so a
     /// double space only makes a full stop at that same spot.
-    private var lastSpace: (at: Date, context: String)?
+    private var lastSpace: (at: Date, context: KeyboardContext)?
     /// Autocorrect: fixes slips of the finger when a word ends.
     let corrector = Corrector()
 
@@ -27,6 +27,12 @@ final class Typing: ObservableObject {
     private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
 
     var isUpper: Bool { shift != .off }
+
+    func endEditing() {
+        lastSpace = nil
+        corrector.otherKey()
+        corrector.save()
+    }
 
     // MARK: - Keys
 
@@ -49,22 +55,25 @@ final class Typing: ObservableObject {
     func space() {
         click()
         defer { updateAutoCapital() }
-        let before = proxy?.documentContextBeforeInput ?? ""
+        guard let proxy else { return }
+        let current = KeyboardContext(proxy)
+        let before = current.before
         // Two quick spaces after a word make a full stop, like Apple's keyboard. Only when the
         // cursor is still right after the first space; a moved cursor types a plain space.
-        if let last = lastSpace, Date().timeIntervalSince(last.at) < 0.45, Self.sameSpot(before, last.context),
+        if let last = lastSpace, Date().timeIntervalSince(last.at) < 0.45, last.context.matches(current),
+           (proxy.selectedText ?? "").isEmpty,
            before.hasSuffix(" "), let previous = before.dropLast().last,
            previous.isLetter || previous.isNumber {
             corrector.otherKey()
-            proxy?.deleteBackward()
-            proxy?.insertText(". ")
+            proxy.deleteBackward()
+            proxy.insertText(". ")
             lastSpace = nil
             return
         }
         // The text as it is after a fix, since iOS may not have caught up yet.
-        let after = proxy.map { corrector.wordEnded(proxy: $0, separator: " ") } ?? before + " "
-        proxy?.insertText(" ")
-        lastSpace = (Date(), after)
+        let after = corrector.wordEnded(proxy: proxy, separator: " ")
+        proxy.insertText(" ")
+        lastSpace = (Date(), KeyboardContext(document: current.document, before: after, following: current.following))
         if page != .letters { page = .letters }
     }
 
@@ -124,14 +133,6 @@ final class Typing: ObservableObject {
         case .sentences: return Self.startsSentence(before)
         @unknown default: return Self.startsSentence(before)
         }
-    }
-
-    /// Whether the cursor is still right after the space typed last. iOS only shows the
-    /// keyboard a window of the text, so in long text that window can have dropped its first
-    /// characters since; the end still matches.
-    static func sameSpot(_ before: String, _ afterSpace: String) -> Bool {
-        if before == afterSpace { return true }
-        return before.count >= 20 && afterSpace.hasSuffix(before)
     }
 
     static func startsSentence(_ before: String) -> Bool {
