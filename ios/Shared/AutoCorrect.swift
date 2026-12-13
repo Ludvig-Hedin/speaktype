@@ -1,0 +1,194 @@
+import Foundation
+
+/// Fixes words typed with a slip of the finger: a neighbouring key, a missed key, an extra key,
+/// or two keys swapped. It knows the keyboard's layout, the user's own words (learned from what
+/// they write, and seeded from their messages) and a dictionary, so it fixes "jg" to "jag" but
+/// leaves the user's own slang and names alone.
+struct AutoCorrect {
+    /// The user's words, lowercased, with how often they wrote them.
+    var personal: [String: Int] = [:]
+    /// Typos the user makes often, and what they meant.
+    var fixes: [String: String] = [:]
+    /// The system dictionary (Swedish and English); gets a lowercased word.
+    var isWord: (String) -> Bool
+
+    init(personal: [String: Int] = [:], fixes: [String: String] = [:], isWord: @escaping (String) -> Bool) {
+        self.personal = personal
+        self.fixes = fixes
+        self.isWord = isWord
+    }
+
+    // MARK: - Correcting
+
+    /// What `typed` should become, or nil when it should stay as typed.
+    func correction(for typed: String) -> String? {
+        let word = typed.lowercased()
+        guard word.count >= 2, word.allSatisfy({ Self.position[$0] != nil }) else { return nil }
+        if let fix = fixes[word], fix != word { return Self.matchCase(fix, like: typed) }
+        if isKnown(word) { return nil }
+        guard let best = bestCandidate(for: word) else { return nil }
+        return Self.matchCase(best, like: typed)
+    }
+
+    /// A word the user means: in the dictionary, or one they write often that isn't just a
+    /// slip of a much more common word of theirs.
+    func isKnown(_ word: String) -> Bool {
+        if isWord(word) { return true }
+        guard let count = personal[word], count >= Self.knownCount else { return false }
+        return dominatingVariant(of: word) == nil
+    }
+
+    /// A one-slip variant of `word` the user writes far more often, if any. "dn" written 5
+    /// times next to "den" written 3 000 times is a slip, not a word. A word written many
+    /// times is meant ("braa", "oxå"), however common its neighbour.
+    func dominatingVariant(of word: String) -> String? {
+        let count = personal[word] ?? 0
+        guard count < Self.slipCeiling else { return nil }
+        var best: (word: String, count: Int)?
+        for (candidate, _) in Self.variants(of: word) {
+            guard let other = personal[candidate], other >= max(Self.knownCount, count * Self.dominance) else { continue }
+            if other > (best?.count ?? 0) { best = (candidate, other) }
+        }
+        return best?.word
+    }
+
+    private func bestCandidate(for word: String) -> String? {
+        var best: (word: String, score: Double)?
+        func consider(_ candidate: String, cost: Double) {
+            let count = personal[candidate] ?? 0
+            let inDictionary = isWord(candidate)
+            guard inDictionary || count >= Self.knownCount else { return }
+            let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) - 2 * cost
+            if score > (best?.score ?? -.infinity) { best = (candidate, score) }
+        }
+        for (candidate, cost) in Self.variants(of: word) where candidate.count >= 1 {
+            consider(candidate, cost: cost)
+        }
+        // Two neighbouring keys wrong in a longer word: only words the user writes often.
+        if best == nil, word.count >= 5 {
+            for (first, cost) in Self.substitutions(of: word) {
+                for (second, more) in Self.substitutions(of: first) where (personal[second] ?? 0) >= 3 {
+                    consider(second, cost: cost + more)
+                }
+            }
+        }
+        return best?.word
+    }
+
+    // MARK: - Slips of the finger
+
+    /// Every word one slip away, with how likely that slip is (lower is likelier).
+    static func variants(of word: String) -> [(String, Double)] {
+        let letters = Array(word)
+        var out = substitutions(of: word)
+        for index in letters.indices {
+            // An extra key: cheap when it sits next to the key before or after, or repeats it.
+            var shorter = letters
+            let extra = shorter.remove(at: index)
+            let around = [index > 0 ? letters[index - 1] : nil, index + 1 < letters.count ? letters[index + 1] : nil]
+            let nearby = around.contains { $0 != nil && ($0 == extra || areNeighbours($0!, extra)) }
+            out.append((String(shorter), nearby ? 0.7 : 1.1))
+            // Two keys swapped.
+            if index + 1 < letters.count, letters[index] != letters[index + 1] {
+                var swapped = letters
+                swapped.swapAt(index, index + 1)
+                out.append((String(swapped), 1))
+            }
+        }
+        // A missed key.
+        for index in 0...letters.count {
+            for key in alphabet {
+                var longer = letters
+                longer.insert(key, at: index)
+                out.append((String(longer), 1.2))
+            }
+        }
+        return out
+    }
+
+    /// Every word with one key swapped for a neighbour, costed by how far apart they are.
+    static func substitutions(of word: String) -> [(String, Double)] {
+        let letters = Array(word)
+        var out: [(String, Double)] = []
+        for (index, letter) in letters.enumerated() {
+            for (neighbour, distance) in neighbours[letter] ?? [] {
+                var changed = letters
+                changed[index] = neighbour
+                out.append((String(changed), 0.5 + 0.4 * distance))
+            }
+        }
+        return out
+    }
+
+    // MARK: - The keyboard
+
+    /// Apple's Swedish layout; z sits under d.
+    static let rows = ["qwertyuiopå", "asdfghjklöä", "zxcvbnm"]
+    private static let rowStart: [Double] = [0, 0, 2]
+    static let alphabet = Array(rows.joined())
+
+    static let position: [Character: (x: Double, y: Double)] = {
+        var map: [Character: (x: Double, y: Double)] = [:]
+        for (row, keys) in rows.enumerated() {
+            for (index, key) in keys.enumerated() {
+                map[key] = (rowStart[row] + Double(index), Double(row))
+            }
+        }
+        return map
+    }()
+
+    /// Keys within one and a half key widths of each other.
+    static let neighbours: [Character: [(Character, Double)]] = {
+        var map: [Character: [(Character, Double)]] = [:]
+        for (key, at) in position {
+            map[key] = position.compactMap { other, there in
+                guard other != key else { return nil }
+                let distance = ((at.x - there.x) * (at.x - there.x) + (at.y - there.y) * (at.y - there.y)).squareRoot()
+                return distance <= 1.5 ? (other, distance) : nil
+            }
+        }
+        return map
+    }()
+
+    static func areNeighbours(_ a: Character, _ b: Character) -> Bool {
+        neighbours[a]?.contains { $0.0 == b } == true
+    }
+
+    /// How often the user must write a word before it counts as theirs.
+    static let knownCount = 3
+    /// How much more often a variant must be written to make a word a slip.
+    static let dominance = 20
+    /// Words written this often are never slips.
+    static let slipCeiling = 10
+
+    static func matchCase(_ word: String, like typed: String) -> String {
+        if typed.count > 1, typed == typed.uppercased() { return word.uppercased() }
+        if let first = typed.first, first.isUppercase { return word.prefix(1).uppercased() + word.dropFirst() }
+        return word
+    }
+
+    // MARK: - Saving
+
+    /// One word per line, "word<TAB>count", then a blank line and "typo<TAB>fix" lines.
+    static func encode(personal: [String: Int], fixes: [String: String]) -> Data {
+        var text = personal.sorted { $0.value > $1.value }.map { "\($0.key)\t\($0.value)" }.joined(separator: "\n")
+        text += "\n\n" + fixes.sorted { $0.key < $1.key }.map { "\($0.key)\t\($0.value)" }.joined(separator: "\n")
+        return Data(text.utf8)
+    }
+
+    static func decode(_ data: Data) -> (personal: [String: Int], fixes: [String: String]) {
+        let text = String(decoding: data, as: UTF8.self)
+        let parts = text.components(separatedBy: "\n\n")
+        var personal: [String: Int] = [:]
+        var fixes: [String: String] = [:]
+        for line in parts.first?.split(separator: "\n") ?? [] {
+            let fields = line.split(separator: "\t")
+            if fields.count == 2, let count = Int(fields[1]) { personal[String(fields[0])] = count }
+        }
+        for line in parts.dropFirst().joined(separator: "\n").split(separator: "\n") {
+            let fields = line.split(separator: "\t")
+            if fields.count == 2 { fixes[String(fields[0])] = String(fields[1]) }
+        }
+        return (personal, fixes)
+    }
+}

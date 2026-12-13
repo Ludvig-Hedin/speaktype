@@ -88,6 +88,10 @@ enum Bridge {
         URL(string: "\(urlScheme)://dictate?request=\(request.uuidString)")!
     }
 
+    /// Raw bytes in the shared group (the personal word list).
+    static func writeData(_ data: Data, to name: String) throws { try store(data, name) }
+    static func readData(_ name: String) -> Data? { load(name) }
+
     // MARK: - Keychain
 
     private static func query(_ name: String) -> [CFString: Any] {

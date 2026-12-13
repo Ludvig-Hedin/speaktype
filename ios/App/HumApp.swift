@@ -162,9 +162,13 @@ final class SetupState: ObservableObject {
     func refresh() {
         #if DEBUG
         // Screenshot runs never touch the real Keychain or the setup file.
-        if !SnapshotDirector.isActive { KeyStore.importSetupFile() }
+        if !SnapshotDirector.isActive {
+            KeyStore.importSetupFile()
+            KeyStore.importWordsFile()
+        }
         #else
         KeyStore.importSetupFile()
+        KeyStore.importWordsFile()
         #endif
         hasSpeech = TranscriptionRouter.shared.activeRoute != nil
         let keyboards = UserDefaults.standard.array(forKey: "AppleKeyboards") as? [String] ?? []

@@ -17,6 +17,8 @@ final class Typing: ObservableObject {
     /// When the last space was typed, and the text before the cursor right after it, so a
     /// double space only makes a full stop at that same spot.
     private var lastSpace: (at: Date, context: String)?
+    /// Autocorrect: fixes slips of the finger when a word ends.
+    let corrector = Corrector()
 
     init(controller: UIInputViewController) {
         self.controller = controller
@@ -31,6 +33,11 @@ final class Typing: ObservableObject {
     func type(_ key: String) {
         click()
         let text = isUpper && page == .letters ? key.uppercased() : key
+        if let proxy, Self.endsWord.contains(key) {
+            corrector.wordEnded(proxy: proxy, separator: text)
+        } else {
+            corrector.otherKey()
+        }
         proxy?.insertText(text)
         lastSpace = nil
         // A letter in between ends a shift double tap.
@@ -50,18 +57,23 @@ final class Typing: ObservableObject {
         if let last = lastSpace, Date().timeIntervalSince(last.at) < 0.45, Self.sameSpot(before, last.context),
            before.hasSuffix(" "), let previous = before.dropLast().last,
            previous.isLetter || previous.isNumber {
+            corrector.otherKey()
             proxy?.deleteBackward()
             proxy?.insertText(". ")
             lastSpace = nil
             return
         }
+        if let proxy { corrector.wordEnded(proxy: proxy, separator: " ") }
+        // The text as it is after a fix, since iOS may not have caught up yet.
+        let fixed = corrector.lastFix.map { String(before.dropLast($0.typed.count)) + $0.corrected } ?? before
         proxy?.insertText(" ")
-        lastSpace = (Date(), before + " ")
+        lastSpace = (Date(), fixed + " ")
         if page != .letters { page = .letters }
     }
 
     func newline() {
         click()
+        if let proxy { corrector.wordEnded(proxy: proxy, separator: "\n") }
         proxy?.insertText("\n")
         lastSpace = nil
         updateAutoCapital()
@@ -69,10 +81,15 @@ final class Typing: ObservableObject {
 
     func delete() {
         click()
-        proxy?.deleteBackward()
         lastSpace = nil
-        updateAutoCapital()
+        defer { updateAutoCapital() }
+        // Right after an autocorrect fix, delete brings back what was typed.
+        if let proxy, corrector.undoIfJustFixed(proxy: proxy) { return }
+        proxy?.deleteBackward()
     }
+
+    /// Keys that end a word, so autocorrect looks at it first.
+    private static let endsWord: Set<String> = [".", ",", "!", "?", ":", ";"]
 
     func shiftTapped() {
         click()

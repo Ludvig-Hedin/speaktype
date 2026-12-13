@@ -98,7 +98,8 @@ struct KeyboardView: View {
         GeometryReader { geometry in
             let unit = (geometry.size.width - side * 2) / 11
             VStack(spacing: 0) {
-                row(Self.numberRow, unit: unit)
+                // Ten digits share the full width.
+                row(Self.numberRow, unit: unit * 1.1)
                 switch typing.page {
                 case .letters:
                     row(Self.letters[0], unit: unit)
@@ -175,7 +176,8 @@ struct KeyboardView: View {
         }
     }
 
-    /// Apple's bottom row, with Hum's microphone where Apple has the emoji key.
+    /// Apple's bottom row, with Hum's microphone where Apple has the emoji key, and a full stop
+    /// and @ right of the space bar (owner, 2026-12-13).
     private func bottomRow(unit: CGFloat) -> some View {
         HStack(spacing: 0) {
             SpecialKey(action: { typing.show(typing.page == .letters ? .numbers : .letters) }) {
@@ -193,10 +195,14 @@ struct KeyboardView: View {
             MicKey(model: model)
                 .frame(width: unit * 1.37)
             CharacterKey(label: "", accessibility: "Space") { typing.space() }
+            CharacterKey(label: ".", accessibility: "Full stop") { typing.type(".") }
+                .frame(width: unit)
+            CharacterKey(label: "@", accessibility: "At") { typing.type("@") }
+                .frame(width: unit)
             SpecialKey(action: typing.newline) {
                 Image(systemName: "return").font(.system(size: 19))
             }
-            .frame(width: unit * 2.76)
+            .frame(width: unit * (model.showsGlobe ? 1.9 : 2.3))
             .accessibilityLabel("Return")
         }
         .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
@@ -204,8 +210,8 @@ struct KeyboardView: View {
 
     // MARK: - Layouts
 
-    /// The number row stays on every page, with a full stop at the end.
-    static let numberRow = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "."]
+    /// The number row stays on every page.
+    static let numberRow = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 
     /// Apple's Swedish layout.
     static let letters = [

@@ -93,4 +93,17 @@ enum KeyStore {
             for value in json.values { save(value) }
         }
     }
+
+    /// The autocorrect word list made on the Mac from the user's own messages
+    /// (Tools/build-lexicon.swift), copied into Documents. Added to the keyboard's words.
+    static func importWordsFile() {
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let file = documents.appendingPathComponent("hum-words.txt")
+        guard let data = try? Data(contentsOf: file) else { return }
+        let words = AutoCorrect.decode(data)
+        guard !words.personal.isEmpty else { return }
+        // The file stays until the words are safely saved, so a failed save tries again.
+        guard PersonalWords.merge(counts: words.personal, fixes: words.fixes) else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
 }

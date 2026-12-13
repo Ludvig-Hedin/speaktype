@@ -9,7 +9,7 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [.library(name: "HumCore", targets: ["HumCore"])],
     targets: [
-        .target(name: "HumCore", path: ".", sources: ["Core", "Shared/TextJoin.swift"]),
+        .target(name: "HumCore", path: ".", sources: ["Core", "Shared/TextJoin.swift", "Shared/AutoCorrect.swift"]),
         .testTarget(name: "HumCoreTests", dependencies: ["HumCore"], path: "Tests/HumCoreTests"),
     ]
 )

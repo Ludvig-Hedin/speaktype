@@ -49,6 +49,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         model.disappear()
         model.appear()
+        typing.corrector.load()
         typing.updateAutoCapital()
     }
 
@@ -65,6 +66,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         model.disappear()
+        typing.corrector.save()
     }
 
     /// Keyboards can't call `UIApplication.open`; the app object in the responder chain can.
