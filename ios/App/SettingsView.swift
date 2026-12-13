@@ -478,7 +478,7 @@ struct KeyboardSetupView: View {
             Box(title: "How it works") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Tap the microphone on the Hum keyboard in any app. Hum opens for a moment, then you go back and talk.")
-                    Text("After that the microphone stays on for five minutes, so the next dictation starts right away.")
+                    Text("After that the microphone stays on for 30 minutes, so the next dictation starts right away.")
                 }
                 .font(.humSmall).foregroundStyle(Hum.ink)
                 .padding(16)

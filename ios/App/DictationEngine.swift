@@ -9,7 +9,7 @@ final class DictationEngine: ObservableObject {
     static let shared = DictationEngine()
 
     /// How long the microphone stays on after the last dictation.
-    static let idleWindow: TimeInterval = 5 * 60
+    static let idleWindow: TimeInterval = 30 * 60
     /// One dictation is capped so a forgotten recording never runs for ever.
     static let maxRecording: TimeInterval = 10 * 60
     /// A link from the keyboard counts only if its request is this fresh.
