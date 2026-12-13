@@ -553,6 +553,24 @@ nonisolated struct HumAPI {
         _ = try await send(request)
     }
 
+    func meetings(token: String, cursor: String? = nil) async throws -> HumMeetingPage {
+        var request = try request("GET", "/v1/sync/meetings", token: token)
+        if let cursor, let base = request.url, var components = URLComponents(url: base, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
+            request.url = components.url
+        }
+        let data = try await send(request)
+        guard let page = try? decoder().decode(HumMeetingPage.self, from: data) else { throw HumAPIError.badResponse }
+        return page
+    }
+
+    func uploadMeetings(token: String, items: [HumMeetingNote]) async throws {
+        var request = try request("PUT", "/v1/sync/meetings", token: token)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["items": items])
+        _ = try await send(request)
+    }
+
     func deleteHistory(token: String) async throws {
         _ = try await send(try request("DELETE", "/v1/sync/history", token: token))
     }

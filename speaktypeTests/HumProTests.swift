@@ -978,13 +978,113 @@ final class HumSyncServiceTests: XCTestCase {
 
     private var currentAccount: String? = "anna@example.com"
 
-    private func makeSync(history: [HumHistoryUpload] = []) -> HumSync {
+    private func makeSync(history: [HumHistoryUpload] = [], meetings: HistoryService? = nil) -> HumSync {
         let session = HumStubProtocol.session
         return HumSync(
             makeAPI: { HumAPI(session: session, baseURL: devBase) }, tokenStore: store,
             settings: settings, meta: meta, isEligible: { [unowned self] in currentAccount != nil },
-            historyItems: { history }, accountID: { [unowned self] in currentAccount },
+            historyItems: { history }, meetingHistory: { meetings }, accountID: { [unowned self] in currentAccount },
             now: { Date(timeIntervalSince1970: 5_000) })
+    }
+
+    func testMeetingSyncPullsPagesWithoutAudioAndPushesLocalEditsAndDeletion() async throws {
+        XCTAssertTrue(AppStorageIsolation.isRunningTests)
+        XCTAssertEqual(AppStorageIsolation.supportFolderName, "SpeakType-Tests")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let recovery = DictationRecoveryStore(directory: folder)
+        let suite = "com.ludvighedin.speaktype.tests.meetings.\(UUID().uuidString)"
+        let history = HistoryService(store: recovery, defaultsSuiteName: suite)
+        defer {
+            history.flushPendingSavesForTesting()
+            UserDefaults().removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        meta.set(true, forKey: HumSync.firstChoiceKey)
+        let id = UUID()
+        let cloud = HumMeetingNote(clientId: id, title: "Test meeting", transcript: "Meeting transcript",
+                                   summary: "Short summary", notes: "Action points", createdAt: 1_000,
+                                   durationSeconds: 0, folder: "Team", updatedAt: 2_000, deleted: false)
+        HumStubProtocol.handler = { request, _ in
+            if request.url!.path == "/v1/sync" {
+                return (200, json(["settings": [:], "dictionary": [:], "historyEnabled": true]))
+            }
+            if request.httpMethod == "PUT" { return (204, Data()) }
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+            let items = cursor == nil ? [cloud] : []
+            let encoded = try! JSONEncoder().encode(items)
+            return (200, json(["items": try! JSONSerialization.jsonObject(with: encoded),
+                               "cursor": cursor == nil ? "a+b" as Any : NSNull()]))
+        }
+        let sync = makeSync(meetings: history)
+        await sync.syncNow()
+        XCTAssertFalse(HumStubProtocol.requests.contains { $0.url.path == "/v1/sync/meetings" })
+        await sync.setHistoryEnabled(true)
+        let imported = try XCTUnwrap(history.items.first { $0.id == id })
+        XCTAssertTrue(imported.isMeeting == true)
+        XCTAssertFalse(imported.hasAudio)
+        XCTAssertNil(imported.audioFileURL)
+        XCTAssertEqual(imported.summary, cloud.summary)
+        XCTAssertEqual(imported.meetingDetails?.notes, cloud.notes)
+        XCTAssertEqual(imported.meetingDetails?.title, cloud.title)
+        XCTAssertTrue(HumStubProtocol.requests.contains { $0.url.query?.contains("cursor=a+b") == true })
+
+        await history.setSummary("Updated summary", for: id)
+        await sync.syncNow()
+        let edit = try XCTUnwrap(HumStubProtocol.requests.last { $0.method == "PUT" && $0.url.path == "/v1/sync/meetings" })
+        let edited = try XCTUnwrap(JSONDecoder().decode([String: [HumMeetingNote]].self, from: edit.body)["items"]?.first)
+        XCTAssertEqual(edited.summary, "Updated summary")
+        XCTAssertGreaterThan(edited.updatedAt, cloud.updatedAt)
+
+        await history.deleteItem(id: id)
+        await sync.syncNow()
+        let removal = try XCTUnwrap(HumStubProtocol.requests.last { $0.method == "PUT" && $0.url.path == "/v1/sync/meetings" })
+        let tombstone = try XCTUnwrap(JSONDecoder().decode([String: [HumMeetingNote]].self, from: removal.body)["items"]?.first)
+        XCTAssertTrue(tombstone.deleted)
+        XCTAssertGreaterThan(tombstone.updatedAt, edited.updatedAt)
+        XCTAssertTrue(history.items.isEmpty)
+
+        var restored = cloud
+        restored.updatedAt = tombstone.updatedAt + 1
+        let restoredBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode([restored]))
+        HumStubProtocol.handler = { request, _ in
+            request.url!.path == "/v1/sync"
+                ? (200, json(["settings": [:], "dictionary": [:], "historyEnabled": true]))
+                : (200, json(["items": restoredBody, "cursor": NSNull()]))
+        }
+        await sync.syncNow()
+        XCTAssertEqual(history.items.first?.id, id, "a genuinely newer version can restore a deleted meeting")
+
+        var remoteDelete = restored
+        remoteDelete.deleted = true
+        let deletionBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode([remoteDelete]))
+        HumStubProtocol.handler = { request, _ in
+            request.url!.path == "/v1/sync"
+                ? (200, json(["settings": [:], "dictionary": [:], "historyEnabled": true]))
+                : (200, json(["items": deletionBody, "cursor": NSNull()]))
+        }
+        await sync.syncNow()
+        XCTAssertTrue(history.items.isEmpty, "a remote deletion wins a timestamp tie")
+    }
+
+    func testMeetingWireFieldsReadLocalSidecarsAndIncludeExplicitNulls() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try "File summary".write(to: folder.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
+        try "File notes".write(to: folder.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        let item = HistoryItem(id: UUID(), date: .now, transcript: "Transcript", duration: 10,
+                               audioFileURL: folder.appendingPathComponent("meeting.wav"), summary: "Fallback", isMeeting: true)
+        let note = try HumMeetingSync.read(item)
+        XCTAssertEqual(note.summary, "File summary")
+        XCTAssertEqual(note.notes, "File notes")
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(note)) as? [String: Any]
+        XCTAssertEqual(encoded?["clientId"] as? String, item.id.uuidString.lowercased())
+        XCTAssertEqual(encoded?["title"] as? NSNull, NSNull())
+        XCTAssertNil(encoded?["audioFileURL"])
+        var deleted = note
+        deleted.deleted = true
+        XCTAssertTrue(deleted.wins(over: note))
+        XCTAssertFalse(note.wins(over: deleted))
     }
 
     /// Security review: history opt-in and sync state must never carry over to another account.

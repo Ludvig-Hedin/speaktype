@@ -36,6 +36,7 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     var recordingLanguage: String? = nil
     var isMeeting: Bool? = nil
     var meetingFrame: Int64? = nil
+    var meetingDetails: HumMeetingDetails? = nil
     var queuedRetry: DictationRetry? = nil
 
     private(set) var wordCount = 0
@@ -44,7 +45,7 @@ nonisolated struct HistoryItem: Identifiable, Codable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, date, transcript, duration, audioFileURL, modelUsed, transcriptionTime
         case provider, estimatedCostUSD, rawTranscript, polishedTranscript, summary
-        case failureReason, recordingLanguage, queuedRetry, isMeeting, meetingFrame
+        case failureReason, recordingLanguage, queuedRetry, isMeeting, meetingFrame, meetingDetails
     }
 
     mutating func prepareForDisplay(audioExists: Bool? = nil) {
@@ -82,6 +83,7 @@ class HistoryService: ObservableObject {
     nonisolated private static let saveKey = "history_items"
     nonisolated private static let statsSaveKey = "history_stats_entries"
     private let recoveryStore: DictationRecoveryStore
+    private let defaultsSuiteName: String?
     private var durableIDs: Set<UUID> = []
     private var capturingMeeting: HistoryItem?
     private var deletingIDs: Set<UUID> = []
@@ -90,14 +92,16 @@ class HistoryService: ObservableObject {
 
     private let mixMeeting: @Sendable (URL) async throws -> TimeInterval
 
-    init(store: DictationRecoveryStore = .live, mixMeeting: @escaping @Sendable (URL) async throws -> TimeInterval = { url in
+    init(store: DictationRecoveryStore = .live, defaultsSuiteName: String? = nil,
+         mixMeeting: @escaping @Sendable (URL) async throws -> TimeInterval = { url in
         try await Task.detached(priority: .utility) { try MeetingFiles.mix(at: url) }.value
     }) {
         self.mixMeeting = mixMeeting
         recoveryStore = store
+        self.defaultsSuiteName = defaultsSuiteName
         startupTask = Task { [weak self] in
             let snapshot = await Task.detached(priority: .utility) {
-                Self.loadSnapshot(from: store)
+                Self.loadSnapshot(from: store, defaultsSuiteName: defaultsSuiteName)
             }.value
             guard let self else { return }
             let addedItems = items
@@ -109,7 +113,7 @@ class HistoryService: ObservableObject {
             if snapshot.historyChanged || !addedItems.isEmpty { saveHistory() }
             if snapshot.statsChanged || !addedStats.isEmpty { saveStats() }
             resumeQueuedDictations()
-            let interrupted = snapshot.items.filter { $0.isMeeting == true && $0.duration == 0 }
+            let interrupted = snapshot.items.filter { $0.isMeeting == true && $0.duration == 0 && $0.audioFileURL != nil }
             Task(priority: .utility) {
                 for item in interrupted where self.containsDictation(id: item.id) {
                     guard self.retryingItemIDs.insert(item.id).inserted else { continue }
@@ -232,15 +236,24 @@ class HistoryService: ObservableObject {
     }
 
     @discardableResult
-    private func persist(_ item: HistoryItem, at index: Int) async -> Bool {
+    private func persist(_ value: HistoryItem, at index: Int, isRemoteMeeting: Bool = false) async -> Bool {
+        var item = value
+        let previous = items[index]
+        if !isRemoteMeeting, item.isMeeting == true,
+           item.transcript != previous.transcript || item.summary != previous.summary || item.duration != previous.duration {
+            var details = item.meetingDetails ?? HumMeetingDetails()
+            details.updatedAt = max(HumMeetingNote.milliseconds(.now), (details.updatedAt ?? 0) + 1)
+            item.meetingDetails = details
+        }
         items[index] = item
         guard durableIDs.contains(item.id) else {
             saveHistory()
             return true
         }
         let store = recoveryStore
+        let checkpoint = item
         do {
-            try await Self.performRecoveryIO { try store.write(item) }
+            try await Self.performRecoveryIO { try store.write(checkpoint) }
             return containsDictation(id: item.id)
         } catch {
             AppLogger.warning("Could not update saved dictation", category: AppLogger.transcription)
@@ -510,6 +523,45 @@ class HistoryService: ObservableObject {
         await persist(item, at: index)
     }
     
+    /// Reconcile against the local snapshot before applying a remote result.
+    /// Keep a Mac's recording when a remote tombstone removes its history entry.
+    func applySyncedMeeting(_ note: HumMeetingNote, expected: HistoryItem?, owner: String,
+                            sidecarsReadBefore: Date) async -> Bool {
+        guard !deletingIDs.contains(note.clientId), !retryingItemIDs.contains(note.clientId) else { return false }
+        let index = items.firstIndex { $0.id == note.clientId }
+        let current = index.map { items[$0] }
+        if let current {
+            guard let expected, current.isMeeting == true, current.meetingDetails == expected.meetingDetails,
+                  current.transcript == expected.transcript, current.summary == expected.summary,
+                  current.duration == expected.duration else { return false }
+            if let account = current.meetingDetails?.account, account != owner { return false }
+        } else if expected != nil {
+            return false
+        }
+        if note.deleted {
+            if let current {
+                await delete([current], deleteAudioFile: false, preserveStats: true)
+            }
+            return !items.contains { $0.id == note.clientId }
+        }
+        var item = current ?? HistoryItem(
+            id: note.clientId, date: Date(timeIntervalSince1970: Double(note.createdAt) / 1000),
+            transcript: note.transcript, duration: note.durationSeconds, audioFileURL: nil, isMeeting: true)
+        item.transcript = note.transcript
+        item.duration = note.durationSeconds
+        item.summary = note.summary
+        item.failureReason = nil
+        item.queuedRetry = nil
+        item.meetingDetails = HumMeetingDetails(title: note.title, notes: note.notes, folder: note.folder,
+                                                updatedAt: note.updatedAt, sidecarsReadBefore: sidecarsReadBefore, account: owner)
+        item.prepareForDisplay(audioExists: current?.hasAudio ?? false)
+        if let index { return await persist(item, at: index, isRemoteMeeting: true) }
+        items.append(item)
+        items.sort { $0.date > $1.date }
+        saveHistory()
+        return true
+    }
+
     func deleteItem(id: UUID, deleteAudioFile: Bool = true) async {
         await waitForStartup()
         guard let item = items.first(where: { $0.id == id }) else { return }
@@ -592,8 +644,9 @@ class HistoryService: ObservableObject {
         guard startupTask == nil else { return }
         let snapshot = items.filter { !durableIDs.contains($0.id) }
         let key = Self.saveKey
+        let suite = defaultsSuiteName
         Self.persistenceQueue.async {
-            Self.encodeAndStore(snapshot, forKey: key)
+            Self.encodeAndStore(snapshot, forKey: key, defaultsSuiteName: suite)
         }
     }
 
@@ -601,15 +654,23 @@ class HistoryService: ObservableObject {
         guard startupTask == nil else { return }
         let snapshot = statsEntries
         let key = Self.statsSaveKey
+        let suite = defaultsSuiteName
         Self.persistenceQueue.async {
-            Self.encodeAndStore(snapshot, forKey: key)
+            Self.encodeAndStore(snapshot, forKey: key, defaultsSuiteName: suite)
         }
     }
 
-    nonisolated private static func encodeAndStore<T: Encodable>(_ value: T, forKey key: String) {
+    nonisolated private static func encodeAndStore<T: Encodable>(
+        _ value: T, forKey key: String, defaultsSuiteName: String?
+    ) {
         if let encoded = try? JSONEncoder().encode(value) {
-            AppStorageIsolation.historyDefaults.set(encoded, forKey: key)
+            defaults(suite: defaultsSuiteName).set(encoded, forKey: key)
         }
+    }
+
+    nonisolated private static func defaults(suite: String?) -> UserDefaults {
+        guard let suite else { return AppStorageIsolation.historyDefaults }
+        return UserDefaults(suiteName: suite)!
     }
     
     private nonisolated struct Snapshot {
@@ -620,15 +681,15 @@ class HistoryService: ObservableObject {
         let statsChanged: Bool
     }
 
-    nonisolated private static func loadSnapshot(from store: DictationRecoveryStore) -> Snapshot {
-        let defaults = AppStorageIsolation.historyDefaults
+    nonisolated private static func loadSnapshot(from store: DictationRecoveryStore, defaultsSuiteName: String?) -> Snapshot {
+        let defaults = defaults(suite: defaultsSuiteName)
         let decoder = JSONDecoder()
         let decoded = defaults.data(forKey: saveKey)
             .flatMap { try? decoder.decode([HistoryItem].self, from: $0) } ?? []
         var historyChanged = false
         let legacy = decoded.compactMap { entry -> HistoryItem? in
             var item = entry
-            if !item.isFailed {
+            if !item.isFailed && item.meetingDetails?.account == nil {
                 let normalized = cleanedTranscript(item.transcript)
                 if normalized != item.transcript { historyChanged = true }
                 guard !normalized.isEmpty else {
@@ -653,7 +714,7 @@ class HistoryService: ObservableObject {
             .flatMap { try? decoder.decode([HistoryStatsEntry].self, from: $0) } ?? []
         let statsIDs = Set(savedStats.map(\.id))
         let missingStats = (savedStats.isEmpty ? items : restored)
-            .filter { !$0.isFailed && !statsIDs.contains($0.id) }
+            .filter { !$0.isFailed && $0.meetingDetails?.account == nil && !statsIDs.contains($0.id) }
             .map {
                 HistoryStatsEntry(id: $0.id, date: $0.date, wordCount: $0.wordCount,
                                   duration: $0.duration, provider: $0.provider,
