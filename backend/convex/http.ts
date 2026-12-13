@@ -6,6 +6,7 @@ import { canonicalTrialEmail, digest, keyedHash, opaque32, pkceVerifier, randomT
 import { deviceHash, failure, HttpError, json, readJson, record } from "./lib/http";
 import { createCheckout, createPortal, refreshBilling, webhook } from "./lib/polar";
 import { relay } from "./relay";
+import { meetingWriteBatch, parseMeetings } from "./sync";
 
 const http = httpRouter();
 type Handler = (ctx: ActionCtx, request: Request) => Promise<Response>;
@@ -84,14 +85,15 @@ route("POST", "/web/devices/link", async (ctx, request) => {
 }, true);
 
 route("POST", "/v1/devices/redeem", async (ctx, request) => {
-  const { code, verifier, deviceName, macHash } = await readJson(request);
+  const { code, verifier, deviceName, macHash, platform = "macos" } = await readJson(request);
+  if (platform !== "macos" && platform !== "ios") return failure("invalid_request");
   if (typeof code !== "string" || !opaque32.test(code) || typeof verifier !== "string" || !pkceVerifier.test(verifier) ||
     typeof deviceName !== "string" || !deviceName.trim() || deviceName.length > 120 || typeof macHash !== "string" ||
     !(/^[a-f0-9]{64}$/i.test(macHash) || opaque32.test(macHash))) return failure("invalid_code");
   const codeHash = await digest(code);
   const link = await ctx.runQuery(internal.devices.accountForLink, { codeHash });
   if (!link) return failure("invalid_code");
-  const pepper = setting(process.env, "TRIAL_ACCOUNT_PEPPER");
+  const pepper = platform === "macos" ? setting(process.env, "TRIAL_ACCOUNT_PEPPER") : undefined;
   const ip = pepper ? (await ctx.meta.getRequestMetadata()).ip?.trim() : undefined;
   const normalizedMac = macHash.length === 64 ? macHash.toLowerCase() : macHash;
   const candidate = pepper ? {
@@ -104,7 +106,7 @@ route("POST", "/v1/devices/redeem", async (ctx, request) => {
   const token = randomToken();
   const result = await ctx.runMutation(internal.devices.redeem, {
     codeHash, challenge: await digest(verifier), tokenHash: await digest(token), name: deviceName.trim(),
-    macHash: normalizedMac, email: link.email, candidate,
+    macHash: normalizedMac, platform, email: link.email, candidate,
     trialCap: pepper ? trialCap(process.env) : 0,
   });
   return result ? json({ token, expiresAt: result.expiresAt }) : failure("invalid_code");
@@ -214,6 +216,38 @@ route("GET", "/v1/sync/history", async (ctx, request) => {
 
 route("DELETE", "/v1/sync/history", async (ctx, request) => {
   const result = await ctx.runMutation(internal.sync.deleteHistory, { tokenHash: await deviceHash(request) });
+  return result.error ? failure(result.error) : empty();
+});
+
+route("GET", "/v1/sync/meetings", async (ctx, request) => {
+  const tokenHash = await deviceHash(request);
+  const cursor = new URL(request.url).searchParams.get("cursor");
+  if (cursor && cursor.length > 4096) return failure("invalid_request");
+  const result = await ctx.runMutation(internal.sync.readMeetings, { tokenHash, cursor });
+  return "error" in result ? failure(result.error) : json(result);
+});
+
+route("PUT", "/v1/sync/meetings", async (ctx, request) => {
+  const tokenHash = await deviceHash(request);
+  const body = await readJson(request, 5_000_000).catch((error) => {
+    if (error instanceof HttpError && error.code === "too_large") throw new HttpError("invalid_request");
+    throw error;
+  });
+  const items = parseMeetings(body.items, Date.now());
+  if (!items || Object.keys(body).length !== 1) return failure("invalid_request");
+  // Bound transaction reads even when every existing document is near the byte limit.
+  // Validate the entire request first. Idempotent merges allow safe retries.
+  for (let start = 0; start < Math.max(items.length, 1); start += meetingWriteBatch) {
+    const result = await ctx.runMutation(internal.sync.uploadMeetings, {
+      tokenHash, items: items.slice(start, start + meetingWriteBatch),
+    });
+    if (result.error) return failure(result.error);
+  }
+  return empty();
+});
+
+route("DELETE", "/v1/sync/meetings", async (ctx, request) => {
+  const result = await ctx.runMutation(internal.sync.deleteMeetings, { tokenHash: await deviceHash(request) });
   return result.error ? failure(result.error) : empty();
 });
 

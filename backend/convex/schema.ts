@@ -3,6 +3,12 @@ import { v } from "convex/values";
 
 export const interval = v.union(v.literal("month"), v.literal("year"));
 export const planStatus = v.union(v.literal("active"), v.literal("grace"), v.literal("none"));
+export const devicePlatform = v.union(v.literal("macos"), v.literal("ios"));
+const nullableText = v.union(v.string(), v.null());
+export const meetingFields = {
+  clientId: v.string(), title: nullableText, transcript: v.string(), summary: nullableText, notes: nullableText,
+  createdAt: v.number(), durationSeconds: v.number(), folder: nullableText, updatedAt: v.number(), deleted: v.boolean(),
+};
 const nullableTime = v.union(v.number(), v.null());
 
 export default defineSchema({
@@ -25,7 +31,7 @@ export default defineSchema({
   }).index("by_clerk", ["clerkUserId"]),
   devices: defineTable({
     userId: v.id("users"), tokenHash: v.string(), name: v.string(),
-    platform: v.literal("macos"), macHash: v.string(), createdAt: v.number(),
+    platform: devicePlatform, macHash: v.string(), createdAt: v.number(),
     lastSeenAt: v.number(), rotatedAt: v.number(), expiresAt: v.number(), revokedAt: nullableTime,
     previousHash: v.optional(v.string()), previousUntil: v.optional(v.number()),
   }).index("by_tokenHash", ["tokenHash"]).index("by_previousHash", ["previousHash"]).index("by_user", ["userId"]),
@@ -79,6 +85,7 @@ export default defineSchema({
   }).index("by_provider_event", ["provider", "eventId"]),
   syncState: defineTable({
     userId: v.id("users"), historyEnabled: v.boolean(), historyDeletedAt: v.number(), historyUpdatedAt: v.optional(v.number()),
+    meetingsDeletedAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
   settings: defineTable({
     userId: v.id("users"), key: v.string(), value: v.any(), updatedAt: v.number(),
@@ -86,6 +93,8 @@ export default defineSchema({
   dictionary: defineTable({
     userId: v.id("users"), word: v.string(), deleted: v.boolean(), updatedAt: v.number(),
   }).index("by_user_word", ["userId", "word"]).index("by_deleted_update", ["deleted", "updatedAt"]),
+  meetings: defineTable({ userId: v.id("users"), ...meetingFields })
+    .index("by_user_client", ["userId", "clientId"]).index("by_user_updated", ["userId", "updatedAt"]),
   history: defineTable({
     userId: v.id("users"), clientId: v.string(), text: v.string(),
     createdAt: v.number(), appName: v.string(), wordCount: v.number(),

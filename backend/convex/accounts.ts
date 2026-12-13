@@ -123,6 +123,7 @@ export const purge = internalMutation({
       ctx.db.query("linkCodes").withIndex("by_user", (q) => q.eq("userId", userId)).take(100),
       ctx.db.query("usage").withIndex("by_user_period", (q) => q.eq("userId", userId)).take(100),
       ctx.db.query("entitlements").withIndex("by_user", (q) => q.eq("userId", userId)).take(10),
+      ctx.db.query("meetings").withIndex("by_user_client", (q) => q.eq("userId", userId)).take(8),
       ctx.db.query("history").withIndex("by_user_created", (q) => q.eq("userId", userId)).take(100),
       ctx.db.query("settings").withIndex("by_user_key", (q) => q.eq("userId", userId)).take(100),
       ctx.db.query("dictionary").withIndex("by_user_word", (q) => q.eq("userId", userId)).take(100),

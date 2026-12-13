@@ -145,7 +145,7 @@ Release uses prod. Every call except `redeem` sends
 
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash }` | `{ token, expiresAt }` (200) or `invalid_code` (400) |
+| `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash, platform? }` | `{ token, expiresAt }` (200) or `invalid_code` (400). `platform` defaults to `macos`; `ios` accepts a per-install hash and never grants a Mac trial. |
 | `POST /v1/devices/signout` | none | 204; token revoked |
 | `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`. If it includes `rotatedToken`, save the new token. The previous token stays valid until the new token is used or 24 hours pass. |
 | `POST /v1/transcribe` | The existing OpenRouter transcription request without the API key | OpenRouter success response body. Can return `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `429 busy` or `503 trial_paused`. |
@@ -156,12 +156,21 @@ Release uses prod. Every call except `redeem` sends
 | `PUT /v1/sync` | Changed entries. Include `historyEnabledUpdatedAt` when the user changes `historyEnabled`. The server timestamps a boolean-only change from older clients. | Merged result in the GET shape. The newest timestamp for each entry or history preference wins. Disabling history wins ties. |
 | `GET /v1/sync/history?cursor=<cursor>` | none | `{ items: [{ clientId, text, createdAt, appName, wordCount }], cursor }`. Omit the cursor for the first page. A null cursor marks the final page. |
 | `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204. Uploads require opt-in and return `403 history_disabled` when history sync is off. |
+| `GET /v1/sync/meetings?cursor=<cursor>` | none | `{ items: [MeetingNote], cursor }`. Includes tombstones. Omit the cursor for the first page. Null means the final page. Off returns an empty page. |
+| `PUT /v1/sync/meetings` | `{ items: [MeetingNote] }` | 204. Newest `updatedAt` wins per UUID. Deletion wins ties. Off returns `403 history_disabled`. Bad input returns `400 invalid_request`. |
+| `DELETE /v1/sync/meetings` | none | 204. Clears synced meetings and turns off the shared history opt-in. Deleting synced dictation history clears both kinds of synced text. Turning the opt-in off by itself retains both. |
 | Shared errors | | `400 invalid_request` for invalid input, `401 invalid_token` for invalid credentials, `403 no_entitlement` for a paid-only operation, `413 too_large` for oversized requests, `502 upstream` after a service failure, and `503 offline` when the service is unconfigured or unavailable. |
 
-The sign-in page is `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>`.
-After sign-in, the user confirms the displayed Mac before the page requests a link code.
-It opens `speaktype://connected?code=<code>&state=<nonce>` on confirmation or
-`speaktype://connected?error=cancelled&state=<nonce>` on cancellation.
+The sign-in page is `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>&scheme=<scheme>`.
+The optional `scheme` is exactly `hum` or `speaktype`. Any other value defaults to `speaktype`.
+After sign-in, the user confirms the displayed device before the page requests a link code.
+It returns to `<scheme>://connected?code=<code>&state=<nonce>` on confirmation or
+`<scheme>://connected?error=cancelled&state=<nonce>` on cancellation.
+
+`MeetingNote = { clientId: UUID string, title: string|null, transcript: string, summary: string|null, notes: string|null, createdAt: Unix ms, durationSeconds: number, folder: string|null, updatedAt: Unix ms, deleted: boolean }`.
+Use at most 50 items and 5 MB of JSON per PUT. Each item must fit within 750,000 JSON bytes.
+The transcript limit is 400,000 UTF-16 code units, summary and notes 100,000 each, title 200, and folder 60.
+UUIDs are compared case-insensitively and returned lowercase. Tombstones have blank text and null optional text fields.
 
 Synced settings allowlist (keys): `hotkey`, `spokenLanguage`, `polishEnabled`,
 `polishStyle`, `removeFillerWords`. Never keys, consent, microphone, model

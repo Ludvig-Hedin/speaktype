@@ -30,6 +30,17 @@ Install with `bun install --frozen-lockfile` from `backend/` and run `bun run ty
 5. Create the $8 monthly and $72 yearly recurring USD products in the Polar sandbox. Configure the sandbox scoped access token and webhook secret. Subscribe `/polar/webhook` to `customer.state_changed`, subscription activation, updates, cancellation, renewal, past due and revocation, `order.paid`, `order.refunded`, and `refund.updated`.
 6. Use a dedicated OpenRouter sandbox key with a verified non-resetting $5 limit. Put the key in `OPENROUTER_SANDBOX_KEY`. The relay uses only the approved transcription and polish models. Upstream usage determines billable seconds, token counts and cost. A request missing provider usage after an ambiguous failure retains its conservative reservation.
 
+## iPhone sign-in on the dev backend
+
+The normal account server accepts loopback HTTP. For a physical iPhone, run the private Tailscale HTTPS relay with both devices connected to the same tailnet. From the repository root, using the existing dev config from step 4:
+
+```sh
+python3 scripts/serve-hum-phone-signin.py --origin https://macbook-pro-2.taileab5f0.ts.net:8768
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --https=8768 http://127.0.0.1:8769
+```
+
+Run the two commands in separate terminals. Use `https://macbook-pro-2.taileab5f0.ts.net:8768/account/connect?scheme=hum&state=<nonce>&challenge=<S256>&device=<name>` in the iPhone app's `ASWebAuthenticationSession` with callback scheme `hum`. The relay exposes the dev connect page and forwards its link request to the fixed dev backend. If the Mac's tailnet hostname changes, replace the origin in both the server command and the iPhone URL.
+
 ## Mac integration
 
 All timestamps are Unix milliseconds. The connect page keeps the app’s state through Clerk sign-in and returns it in the `speaktype://connected` callback. Use Base64URL without padding for the SHA-256 PKCE challenge and a 64-character hex or unpadded Base64URL SHA-256 device hash. The code survives for 60 seconds and only the first matching verifier can exchange it. The app should serialize calls to `GET /v1/me` and replace its token immediately on receipt of `rotatedToken`.

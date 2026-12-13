@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import disposableDomains from "disposable-email-domains/index.json";
 import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
+import { devicePlatform } from "./schema";
 import { day, deviceAccount, loadAccess, touchDevice } from "./lib/access";
 
 const throwaway = new Set(disposableDomains);
@@ -75,7 +76,7 @@ export const startLink = internalMutation({
 export const redeem = internalMutation({
   args: {
     codeHash: v.string(), challenge: v.string(), tokenHash: v.string(), name: v.string(),
-    macHash: v.string(), email: v.string(), candidate: v.optional(trialCandidate), trialCap: v.number(),
+    macHash: v.string(), platform: v.optional(devicePlatform), email: v.string(), candidate: v.optional(trialCandidate), trialCap: v.number(),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -83,16 +84,17 @@ export const redeem = internalMutation({
     if (!link || link.usedAt !== null || link.expiresAt <= now || link.challenge !== args.challenge) return null;
     const user = await ctx.db.get(link.userId);
     if (!user || user.deletedAt !== null || user.deletionStartedAt !== undefined || user.email !== args.email) return null;
+    const platform = args.platform ?? "macos";
     await ctx.db.patch(link._id, { usedAt: now });
     const expiresAt = now + 90 * day;
     await ctx.db.insert("devices", {
       userId: user._id, tokenHash: args.tokenHash, name: args.name, createdAt: now, lastSeenAt: now,
-      rotatedAt: now, expiresAt, platform: "macos", macHash: args.macHash, revokedAt: null,
+      rotatedAt: now, expiresAt, platform, macHash: args.macHash, revokedAt: null,
     });
 
     const domainParts = user.email.split("@").at(-1)?.toLowerCase().split(".") ?? [];
     const disposable = domainParts.some((_, index) => throwaway.has(domainParts.slice(index).join(".")));
-    if (!disposable && args.candidate && user.trialUsedAt === null && !user.trialCandidate) {
+    if (platform === "macos" && !disposable && args.candidate && user.trialUsedAt === null && !user.trialCandidate) {
       await ctx.db.patch(user._id, { trialCandidate: args.candidate });
       await grantTrial(ctx, user, args.candidate, args.trialCap, now);
     }
@@ -133,7 +135,7 @@ export const me = internalMutation({
       previousUntil: rotated ? now + day : undefined,
       ...(rotated ? { tokenHash: nextHash, rotatedAt: now } : {}),
     });
-    await grantTrial(ctx, user, user.trialCandidate, trialCap, now);
+    if (device.platform === "macos") await grantTrial(ctx, user, user.trialCandidate, trialCap, now);
     return { ...(await loadAccess(ctx, user, now)).snapshot, rotated };
   },
 });

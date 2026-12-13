@@ -84,7 +84,137 @@ async function error(response: Response, status: number, code: string) {
   expect(await response.json()).toMatchObject({ error: code, message: expect.any(String) });
 }
 
+const meetingPath = "/v1/sync/meetings";
+function meeting(index = 1, updatedAt = Date.now()) {
+  return {
+    clientId: "00000000-0000-0000-0000-" + index.toString(16).padStart(12, "0"),
+    title: "Planning", transcript: "Discussed next steps", summary: null, notes: "Follow up",
+    createdAt: Date.now() - 10_000, durationSeconds: 30.5, folder: null, updatedAt, deleted: false,
+  };
+}
+
+describe("meeting sync", () => {
+  async function setup() {
+    const a = await account();
+    const setHistory = (historyEnabled: boolean, at = Date.now()) =>
+      a.t.fetch("/v1/sync", request("PUT", { historyEnabled, historyEnabledUpdatedAt: at }, a.token));
+    return {
+      ...a, setHistory,
+      put: (items: object[]) => a.t.fetch(meetingPath, request("PUT", { items }, a.token)),
+      get: (cursor?: string) => a.t.fetch(meetingPath + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
+        request("GET", undefined, a.token)),
+      clear: (path = meetingPath) => a.t.fetch(path, request("DELETE", undefined, a.token)),
+    };
+  }
+
+  it("uses the history opt-in and keeps data when the switch alone is off", async () => {
+    const a = await setup();
+    await error(await a.put([meeting()]), 403, "history_disabled");
+    await error(await a.put([]), 403, "history_disabled");
+    expect(await (await a.get()).json()).toEqual({ items: [], cursor: null });
+    await a.setHistory(true);
+    expect((await a.put([meeting()])).status).toBe(204);
+    await a.setHistory(false, Date.now() + 1);
+    expect(await (await a.get()).json()).toEqual({ items: [], cursor: null });
+    await a.setHistory(true, Date.now() + 2);
+    expect((await (await a.get()).json()).items).toEqual([meeting()]);
+  });
+
+  it("merges duplicates by UUID and timestamp with deletion winning ties", async () => {
+    const a = await setup();
+    await a.setHistory(true);
+    const old = meeting();
+    const next = { ...old, clientId: meeting(15).clientId.toUpperCase(), updatedAt: old.updatedAt + 1 };
+    const stale = { ...next, title: "Stale", updatedAt: old.updatedAt };
+    const deleted = { ...next, deleted: true };
+    expect((await a.put([next, stale, deleted, next, old])).status).toBe(204);
+    const { items } = await (await a.get()).json();
+    expect(items).toHaveLength(2);
+    expect(items).toContainEqual({ ...deleted, clientId: next.clientId.toLowerCase(), title: null,
+      summary: null, notes: null, transcript: "" });
+    const restored = { ...next, updatedAt: next.updatedAt + 1, title: "Restored" };
+    expect((await a.put([restored])).status).toBe(204);
+    expect((await (await a.get()).json()).items).toContainEqual({ ...restored, clientId: next.clientId.toLowerCase() });
+  });
+
+  it("validates the whole batch before saving and rejects oversized UTF-16 and JSON payloads", async () => {
+    const a = await setup();
+    await a.setHistory(true);
+    const good = meeting();
+    for (const bad of [
+      { ...good, clientId: "not-a-uuid" }, { ...good, durationSeconds: -1 }, { ...good, summary: undefined },
+      { ...good, audio: "never accepted" }, { ...good, title: "x".repeat(201) }, { ...good, folder: "x".repeat(61) },
+      { ...good, transcript: "x".repeat(400_001) }, { ...good, notes: "x".repeat(100_001) },
+      { ...good, summary: "x".repeat(100_001) }, { ...good, transcript: "界".repeat(300_000) },
+      { ...good, transcript: "\u0000".repeat(130_000) },
+    ]) {
+      await error(await a.put([good, bad]), 400, "invalid_request");
+    }
+    await error(await a.put(Array.from({ length: 51 }, () => good)), 400, "invalid_request");
+    expect((await (await a.get()).json()).items).toEqual([]);
+    expect((await a.put([{ ...good, transcript: "x".repeat(400_000) }])).status).toBe(204);
+  });
+
+  it("paginates through all notes, scoped to the signed-in user", async () => {
+    const a = await setup();
+    await a.setHistory(true);
+    const items = Array.from({ length: 50 }, (_, index) => meeting(index));
+    expect((await a.put(items)).status).toBe(204);
+    const other = await account(a.t, "other-account", "c".repeat(64));
+    await a.t.fetch("/v1/sync", request("PUT", { historyEnabled: true }, other.token));
+    expect((await a.t.fetch(meetingPath, request("PUT", { items: [meeting(100)] }, other.token))).status).toBe(204);
+    const pulled = [];
+    let cursor: string | null = null;
+    do {
+      const page = await (await a.get(cursor ?? undefined)).json();
+      pulled.push(...page.items);
+      cursor = page.cursor;
+    } while (cursor && pulled.length <= 50);
+    expect(new Set(pulled.map(({ clientId }) => clientId))).toEqual(new Set(items.map(({ clientId }) => clientId)));
+    expect(cursor).toBeNull();
+  });
+
+  it("clears meetings immediately, prevents stale retries and purges storage in batches", async () => {
+    const a = await setup();
+    await a.setHistory(true);
+    const items = Array.from({ length: 9 }, (_, index) => meeting(index));
+    await a.put(items);
+    expect((await a.clear()).status).toBe(204);
+    await error(await a.put(items), 403, "history_disabled");
+    const { historyEnabledUpdatedAt } = await (await a.t.fetch("/v1/sync", request("GET", undefined, a.token))).json();
+    vi.setSystemTime(Math.ceil(historyEnabledUpdatedAt) + 1_000);
+    expect(await (await a.setHistory(true)).json()).toMatchObject({ historyEnabled: true });
+    expect((await a.put(items)).status).toBe(204);
+    expect((await (await a.get()).json()).items).toEqual([]);
+    expect((await a.put([meeting(1, Date.now() + 2)])).status).toBe(204);
+    await a.t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await a.t.run((ctx) => ctx.db.query("meetings").collect())).toHaveLength(1);
+    expect((await a.clear("/v1/sync/history")).status).toBe(204);
+    await a.t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await a.t.run((ctx) => ctx.db.query("meetings").collect())).toHaveLength(0);
+  });
+});
+
 describe("device and browser authentication", () => {
+  it("stores the iOS platform and never grants a Mac trial to its per-install hash", async () => {
+    const { t, code } = await link();
+    const body = redeemBody(code);
+    await error(await t.fetch("/v1/devices/redeem", request("POST", { ...body, platform: "iphone" })), 400, "invalid_request");
+    const redeemed = await t.fetch("/v1/devices/redeem", request("POST", { ...body, platform: "ios" }));
+    expect(redeemed.status).toBe(200);
+    const { token } = await redeemed.json();
+    expect(await t.run((ctx) => ctx.db.query("devices").unique())).toMatchObject({ platform: "ios" });
+    expect(await t.run((ctx) => ctx.db.query("trialLedger").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("users").unique())).not.toHaveProperty("trialCandidate");
+    expect(await t.run((ctx) => ctx.db.query("entitlements").collect())).toEqual([]);
+    await t.mutation(internal.devices.me, { tokenHash: await digest(token), trialCap: 5 });
+    expect(await t.run((ctx) => ctx.db.query("trialLedger").collect())).toEqual([]);
+    const mac = await link(t);
+    expect((await t.fetch("/v1/devices/redeem", request("POST", redeemBody(mac.code)))).status).toBe(200);
+    expect((await t.run((ctx) => ctx.db.query("devices").collect())).map(({ platform }) => platform)).toEqual(["ios", "macos"]);
+    expect(await t.run((ctx) => ctx.db.query("trialLedger").collect())).toHaveLength(1);
+  });
+
   it("allows only the configured browser origin and verified Clerk JWT", async () => {
     const t = create();
     const challenge = await digest(verifier);
@@ -897,6 +1027,8 @@ describe("sandbox billing", () => {
 
 it("deletes a confirmed account, revokes tokens immediately, and preserves independent trial limits", async () => {
   const a = await account();
+  await a.t.fetch("/v1/sync", request("PUT", { historyEnabled: true }, a.token));
+  expect((await a.t.fetch(meetingPath, request("PUT", { items: [meeting()] }, a.token))).status).toBe(204);
   const remote = vi.fn(async (url: string, init: RequestInit) => {
     if (url.startsWith(polarApi) && url.endsWith("/state")) {
       return Response.json({ id: "buyer", organization_id: org, external_id: a.userId, active_subscriptions: [] });
@@ -914,7 +1046,7 @@ it("deletes a confirmed account, revokes tokens immediately, and preserves indep
   await error(await a.t.fetch("/v1/me", request("GET", undefined, a.token)), 401, "invalid_token");
   await error(await a.web.fetch("/web/account", request("GET", undefined, undefined, webHeaders)), 401, "invalid_token");
   await a.t.finishAllScheduledFunctions(vi.runAllTimers);
-  for (const table of ["users", "devices", "linkCodes", "usage", "entitlements"] as const) {
+  for (const table of ["users", "devices", "linkCodes", "usage", "entitlements", "meetings"] as const) {
     expect(await a.t.run((ctx) => ctx.db.query(table).collect())).toHaveLength(0);
   }
   expect(await a.t.run((ctx) => ctx.db.query("trialLedger").first())).not.toHaveProperty("userId");

@@ -14,6 +14,11 @@ clerk_fixture = """
 const append = Element.prototype.append;
 Element.prototype.append = function (...elements) {
   const [element] = elements;
+  if (this === document.head && element.src?.includes('@clerk/ui@1.47.2')) {
+    window.__internal_ClerkUICtor = Object.assign(function () {}, { version: '1.47.2' });
+    element.onload();
+    return;
+  }
   if (this !== document.head || !element.src?.includes('@clerk/clerk-js@6.50.1')) {
     return append.apply(this, elements);
   }
@@ -80,6 +85,11 @@ def main():
                     link_requests.append(url)
                     assert route.request.post_data_json["challenge"] == "a" * 43
                     route.fulfill(json={"code": "b" * 43}, headers=headers)
+                elif url == host + "/account/connect.js":
+                    source = (root / "site" / "account" / "connect.js").read_text()
+                    # Check the emitted URL without launching the installed app.
+                    route.fulfill(content_type="text/javascript", body=source.replace(
+                        "location.replace(url);", "window.testCallback = url;"))
                 elif url.startswith(host + "/"):
                     route.fallback()
                 else:
@@ -118,6 +128,19 @@ def main():
             expect(page.get_by_role("link", name="Open Hum")).to_have_attribute(
                 "href", "speaktype://connected?code=" + "b" * 43 + "&state=state-fixture-123456")
             assert len(link_requests) == 1
+            page.goto(start + "&scheme=ftp&signed_out=1")
+            expect(page.get_by_role("link", name="Cancel")).to_have_attribute(
+                "href", "speaktype://connected?error=cancelled&state=state-fixture-123456")
+            iphone = start.replace("Design%20Mac", "Test%20iPhone") + "&scheme=hum"
+            page.goto(iphone + "&signed_out=1")
+            expect(page.get_by_role("link", name="Cancel")).to_have_attribute(
+                "href", "hum://connected?error=cancelled&state=state-fixture-123456")
+            page.goto(iphone)
+            page.get_by_role("button", name="Connect this iPhone").click()
+            expect(page.get_by_role("link", name="Open Hum")).to_have_attribute(
+                "href", "hum://connected?code=" + "b" * 43 + "&state=state-fixture-123456")
+            assert page.evaluate("window.testCallback") == "hum://connected?code=" + "b" * 43 + "&state=state-fixture-123456"
+            assert len(link_requests) == 2
             page.goto(host + "/account/connect/")
             expect(page.get_by_role("alert")).to_have_text("Start sign-in again from Hum on your Mac.")
             assert not errors, errors

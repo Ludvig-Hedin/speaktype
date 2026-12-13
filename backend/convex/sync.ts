@@ -1,8 +1,10 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, type QueryCtx } from "./_generated/server";
+import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { day, deviceAccount, loadAccess, touchDevice } from "./lib/access";
+
+import { meetingFields } from "./schema";
 
 const MAX_ENTRIES = 100;
 const MAX_WORDS = 2_000;
@@ -11,8 +13,8 @@ const markerRetention = 90 * day;
 const PAGE_SIZE = 30;
 const allowed = new Set(["hotkey", "spokenLanguage", "polishEnabled", "polishStyle", "removeFillerWords"]);
 
-function timestamp(value: number, now: number) {
-  return Number.isSafeInteger(value) && value >= 0 && value <= now + 60_000;
+function timestamp(value: unknown, now: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= now + 60_000;
 }
 
 const settingsChanges = v.array(v.object({ key: v.string(), value: v.any(), updatedAt: v.number() }));
@@ -170,21 +172,125 @@ export const readHistory = internalMutation({
   },
 });
 
+const meetingItem = v.object(meetingFields);
+export type MeetingNote = Infer<typeof meetingItem>;
+const meetingPageSize = 8;
+export const meetingWriteBatch = 8;
+const meetingID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export function parseMeetings(value: unknown, now: number): MeetingNote[] | null {
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const encoder = new TextEncoder();
+  const items: MeetingNote[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const { clientId, title, transcript, summary, notes, createdAt, durationSeconds, folder, updatedAt, deleted, ...other } = raw;
+    if (Object.keys(other).length || typeof clientId !== "string" || !meetingID.test(clientId) ||
+      typeof transcript !== "string" || transcript.length > 400_000 ||
+      !nullableTextFits(title, 200) || !nullableTextFits(summary, 100_000) ||
+      !nullableTextFits(notes, 100_000) || !nullableTextFits(folder, 60) ||
+      !timestamp(createdAt, now) || !timestamp(updatedAt, now) || updatedAt < createdAt ||
+      !Number.isFinite(durationSeconds) || durationSeconds < 0 || typeof deleted !== "boolean") return null;
+    const textBytes = [title, transcript, summary, notes, folder]
+      .reduce((sum, text) => sum + encoder.encode(text ?? "").byteLength, 0);
+    if (textBytes > 750_000 || encoder.encode(JSON.stringify(raw)).byteLength > 750_000) return null;
+    items.push({ clientId: clientId.toLowerCase(), title, transcript, summary, notes,
+      createdAt, durationSeconds, folder, updatedAt, deleted });
+  }
+  return items;
+}
+
+function nullableTextFits(value: unknown, limit: number): value is string | null {
+  return value === null || (typeof value === "string" && value.length <= limit);
+}
+
+export const uploadMeetings = internalMutation({
+  args: { tokenHash: v.string(), items: v.array(meetingItem) },
+  handler: async (ctx, { tokenHash, items }) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, tokenHash, now);
+    if (!auth.account) return auth;
+    const userId = auth.account.user._id;
+    const profile = await syncProfile(ctx, userId);
+    if (!profile?.historyEnabled) return { error: "history_disabled" } as const;
+    const cutoff = profile.meetingsDeletedAt;
+    await touchDevice(ctx, auth.account.device, now, tokenHash);
+    for (const item of items) {
+      if (cutoff !== undefined && item.updatedAt <= cutoff) continue;
+      const old = await ctx.db.query("meetings").withIndex("by_user_client",
+        (q) => q.eq("userId", userId).eq("clientId", item.clientId)).unique();
+      if (old && (old.updatedAt > item.updatedAt ||
+        (old.updatedAt === item.updatedAt && (old.deleted || !item.deleted)))) continue;
+      // A tombstone keeps just the identity and ordering fields.
+      const fields = item.deleted ? { ...item, title: null, transcript: "", summary: null, notes: null, folder: null } : item;
+      if (old) await ctx.db.replace(old._id, { userId, ...fields });
+      else await ctx.db.insert("meetings", { userId, ...fields });
+    }
+    return {};
+  },
+});
+
+export const readMeetings = internalMutation({
+  args: { tokenHash: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { tokenHash, cursor }) => {
+    const now = Date.now();
+    const auth = await authorize(ctx, tokenHash, now);
+    if (!auth.account) return auth;
+    const userId = auth.account.user._id;
+    await touchDevice(ctx, auth.account.device, now, tokenHash);
+    const profile = await syncProfile(ctx, userId);
+    if (!profile?.historyEnabled) return { items: [], cursor: null };
+    const result = await ctx.db.query("meetings").withIndex("by_user_updated",
+      (q) => q.eq("userId", userId).gt("updatedAt", profile.meetingsDeletedAt ?? -1)).order("desc")
+      .paginate({ cursor, numItems: meetingPageSize });
+    return {
+      items: result.page.map(({ _id, _creationTime, userId, ...item }) => item),
+      cursor: result.isDone ? null : result.continueCursor,
+    };
+  },
+});
+
+async function clearSyncedHistory(ctx: MutationCtx, tokenHash: string, includeDictation: boolean) {
+  const now = Date.now();
+  // Privacy controls stay available even when the subscription expires.
+  const account = await deviceAccount(ctx, tokenHash, now);
+  if (!account) return { error: "invalid_token" } as const;
+  const userId = account.user._id;
+  const profile = await syncProfile(ctx, userId);
+  const latestMeeting = await ctx.db.query("meetings")
+    .withIndex("by_user_updated", (q) => q.eq("userId", userId)).order("desc").first();
+  const latestHistory = includeDictation ? await ctx.db.query("history")
+    .withIndex("by_user_created", (q) => q.eq("userId", userId)).order("desc").first() : null;
+  const cutoff = Math.max(now, latestHistory?.createdAt ?? 0, latestMeeting?.updatedAt ?? 0,
+    profile?.historyDeletedAt ?? 0, profile?.meetingsDeletedAt ?? 0, profile?.historyUpdatedAt ?? 0);
+  const state = {
+    historyEnabled: false, historyUpdatedAt: cutoff, meetingsDeletedAt: cutoff,
+    historyDeletedAt: includeDictation ? cutoff : (profile?.historyDeletedAt ?? 0),
+  };
+  if (profile) await ctx.db.patch(profile._id, state);
+  else await ctx.db.insert("syncState", { userId, ...state });
+  await ctx.scheduler.runAfter(0, internal.sync.purgeMeetings, { userId, cutoff });
+  if (includeDictation) await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
+  return {};
+}
+
 export const deleteHistory = internalMutation({
   args: { tokenHash: v.string() },
-  handler: async (ctx, { tokenHash }) => {
-    const now = Date.now();
-    // Privacy controls stay available even when the subscription expires.
-    const account = await deviceAccount(ctx, tokenHash, now);
-    if (!account) return { error: "invalid_token" } as const;
-    const userId = account.user._id;
-    const profile = await syncProfile(ctx, userId);
-    const latest = await ctx.db.query("history").withIndex("by_user_created", (q) => q.eq("userId", userId)).order("desc").first();
-    const cutoff = Math.max(now, latest?.createdAt ?? 0, profile?.historyDeletedAt ?? 0, profile?.historyUpdatedAt ?? 0);
-    if (profile) await ctx.db.patch(profile._id, { historyEnabled: false, historyDeletedAt: cutoff, historyUpdatedAt: cutoff });
-    else await ctx.db.insert("syncState", { userId, historyEnabled: false, historyDeletedAt: cutoff, historyUpdatedAt: cutoff });
-    await ctx.scheduler.runAfter(0, internal.sync.purgeHistory, { userId, cutoff });
-    return {};
+  handler: (ctx, { tokenHash }) => clearSyncedHistory(ctx, tokenHash, true),
+});
+
+export const deleteMeetings = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: (ctx, { tokenHash }) => clearSyncedHistory(ctx, tokenHash, false),
+});
+
+export const purgeMeetings = internalMutation({
+  args: { userId: v.id("users"), cutoff: v.number() },
+  handler: async (ctx, { userId, cutoff }) => {
+    const rows = await ctx.db.query("meetings").withIndex("by_user_updated",
+      (q) => q.eq("userId", userId).lte("updatedAt", cutoff)).take(meetingPageSize);
+    for (const row of rows) await ctx.db.delete(row._id);
+    if (rows.length === meetingPageSize) await ctx.scheduler.runAfter(0, internal.sync.purgeMeetings, { userId, cutoff });
   },
 });
 

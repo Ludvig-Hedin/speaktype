@@ -3,6 +3,8 @@ import { byId, connectClerk, mountSignIn, requestAccount, showMessage } from "./
 const params = new URLSearchParams(location.search);
 const state = params.get("state");
 const challenge = params.get("challenge");
+const scheme = params.get("scheme") === "hum" ? "hum" : "speaktype";
+const deviceType = scheme === "hum" ? "iPhone" : "Mac";
 const deviceName = params.get("device")?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 120);
 const cancel = byId("cancel");
 const connectMac = byId("connect-mac");
@@ -10,9 +12,12 @@ const retry = byId("retry");
 const status = byId("status");
 const error = byId("error");
 const openHum = byId("open-hum");
+const prompt = byId("device-prompt");
+prompt.textContent = "Sign in to connect Hum on your " + deviceType + ".";
+connectMac.textContent = "Connect this " + deviceType;
 
 function callback(value) {
-  return "speaktype://connected?" + new URLSearchParams({ ...value, state });
+  return scheme + "://connected?" + new URLSearchParams({ ...value, state });
 }
 
 function displaySignInMethod(clerk) {
@@ -49,7 +54,7 @@ async function start() {
   if (!state || !/^[A-Za-z0-9._~-]{16,128}$/.test(state) ||
     !challenge || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
     showMessage(status, "");
-    showMessage(error, "Start sign-in again from Hum on your Mac.");
+    showMessage(error, "Start sign-in again from Hum on your " + deviceType + ".");
     return;
   }
   cancel.href = callback({ error: "cancelled" });
@@ -63,7 +68,7 @@ async function start() {
     return;
   }
   showMessage(status, "");
-  byId("device-prompt").textContent = deviceName ? "Connect Hum on " + deviceName + "." : "Connect Hum on your Mac.";
+  prompt.textContent = "Connect Hum on " + (deviceName || "your " + deviceType) + ".";
   connectMac.hidden = false;
   connectMac.onclick = () => link(session);
 }

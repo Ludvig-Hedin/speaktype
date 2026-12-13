@@ -15,6 +15,8 @@ export function showMessage(element, message) {
 }
 
 export async function connectClerk() {
+  // An HTTPS relay may serve the dev site. Validate the returned config against
+  // this origin, the fixed dev backend and a Clerk test key before loading Clerk.
   const file = isLocalAccount(location.origin) ? "dev-config.json" : "production-config.json";
   const response = await fetch("/account/" + file, { cache: "no-store", redirect: "error" });
   if (!response.ok) throw new Error("Hum sign-in is unavailable.");
