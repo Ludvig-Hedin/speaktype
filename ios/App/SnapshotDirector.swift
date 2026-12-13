@@ -30,9 +30,12 @@ final class SnapshotDirector {
         seed()
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Snapshots", isDirectory: true)
-        try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let only = ProcessInfo.processInfo.environment["HUM_SNAPSHOT_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
+        if only == nil { try? FileManager.default.removeItem(at: folder) }
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent("done"))
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // A locked phone stops drawing; keep the screen on until the run is done.
+        UIApplication.shared.isIdleTimerDisabled = true
 
         let meeting = Self.meetingID, processing = Self.processingID, file = Self.fileID, failed = Self.failedID
         let shots: [Shot] = [
@@ -143,9 +146,18 @@ final class SnapshotDirector {
             HistoryItem(date: ago(60 * 26), kind: .dictation, transcript: "Let's move the design review to Monday. The prototype needs one more round on the onboarding flow.", duration: 7),
             HistoryItem(date: ago(60 * 27), kind: .dictation, transcript: "Köp mjölk, kaffe och batterier till fjärrkontrollen.", duration: 3),
         ]
-        for index in 0..<8 {
-            items.append(HistoryItem(date: ago(60 * 50 + Double(index) * 30), kind: .dictation,
-                                     transcript: "Svara Johan om tiden för workshopen, och be om agendan i förväg.", duration: 4))
+        let older = [
+            "Svara Johan om tiden för workshopen, och be om agendan i förväg.",
+            "Can you send me the slides from yesterday before the call?",
+            "Boka tvättstugan på torsdag kväll.",
+            "The new icons look great, ship them with the next build.",
+            "Ring tandläkaren och flytta tiden till nästa vecka.",
+            "Add a short line about pricing to the welcome email.",
+            "Glöm inte att skicka fakturan till Ferrow innan fredag.",
+            "Let's keep the meeting short today, fifteen minutes is enough.",
+        ]
+        for (index, text) in older.enumerated() {
+            items.append(HistoryItem(date: ago(60 * 50 + Double(index) * 30), kind: .dictation, transcript: text, duration: 4))
         }
         var meeting = HistoryItem(id: Self.meetingID, date: ago(140), kind: .meeting, duration: 52 * 60, title: "Veckomöte produkt")
         meeting.transcript = """

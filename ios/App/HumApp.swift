@@ -9,6 +9,20 @@ struct HumApp: App {
 
     init() {
         HumFonts.register()
+        // Navigation titles in Inter, like every other heading in Hum.
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.largeTitleTextAttributes = [.font: HumFonts.uiFont("Inter Variable", 32, 550),
+                                               .foregroundColor: UIColor(Hum.ink)]
+        appearance.titleTextAttributes = [.font: HumFonts.uiFont("Inter Variable", 17, 550),
+                                          .foregroundColor: UIColor(Hum.ink)]
+        let scrolled = UINavigationBarAppearance()
+        scrolled.configureWithDefaultBackground()
+        scrolled.largeTitleTextAttributes = appearance.largeTitleTextAttributes
+        scrolled.titleTextAttributes = appearance.titleTextAttributes
+        UINavigationBar.appearance().scrollEdgeAppearance = appearance
+        UINavigationBar.appearance().standardAppearance = scrolled
+        UINavigationBar.appearance().compactAppearance = scrolled
     }
 
     var body: some Scene {
@@ -91,7 +105,7 @@ struct RootView: View {
                         .navigationDestination(for: HomeRoute.self) { route in
                             switch route {
                             case .history: HistoryView()
-                            case .dictation(let id): DictationDetailView(id: id)
+                            case .dictation(let id): DictationDetailView(id: id).id(id)
                             }
                         }
                 }
@@ -99,13 +113,13 @@ struct RootView: View {
             Tab("Meetings", systemImage: "person.2", value: AppRouter.Tab.meetings) {
                 NavigationStack(path: $router.meetingsPath) {
                     MeetingsView()
-                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0) }
+                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0).id($0) }
                 }
             }
             Tab("Files", systemImage: "doc.text", value: AppRouter.Tab.files) {
                 NavigationStack(path: $router.filesPath) {
                     FilesView()
-                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0) }
+                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0).id($0) }
                 }
             }
             Tab("Settings", systemImage: "gearshape", value: AppRouter.Tab.settings) {

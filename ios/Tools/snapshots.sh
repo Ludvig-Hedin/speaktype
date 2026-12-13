@@ -21,17 +21,18 @@ for attempt in {1..240}; do
   sleep 15
 done
 # Wait for the "done" marker, then copy the folder off.
-for i in {1..60}; do
-  sleep 5
-  rm -rf "$OUT/.probe"
-  if xcrun devicectl device copy from --device $DEVICE --domain-type appDataContainer --domain-identifier $BUNDLE \
-      --source Documents/Snapshots/done --destination "$OUT/.probe" >/dev/null 2>&1; then
-    xcrun devicectl device copy from --device $DEVICE --domain-type appDataContainer --domain-identifier $BUNDLE \
-      --source Documents/Snapshots --destination "$OUT" >/dev/null 2>&1
-    rm -rf "$OUT/.probe"
+for i in {1..40}; do
+  sleep 10
+  rm -rf "$OUT.tmp"
+  xcrun devicectl device copy from --device $DEVICE --domain-type appDataContainer --domain-identifier $BUNDLE \
+    --source Documents/Snapshots --destination "$OUT.tmp" >/dev/null 2>&1
+  if [[ -f "$OUT.tmp/done" ]]; then
+    cp "$OUT.tmp"/*.png "$OUT"/
+    rm -rf "$OUT.tmp"
     echo "copied: $(ls "$OUT" | grep -c png) images"
     exit 0
   fi
 done
+echo "partial: $(ls "$OUT.tmp" 2>/dev/null | grep -c png) images"
 echo "timed out"
 exit 1
