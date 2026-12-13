@@ -310,6 +310,7 @@ final class HumSync: ObservableObject {
         } while cursor != nil && pages < 40
 
         let library = Library.shared
+        library.reconcileDeletedDownloads(accountID: accountID)
         // Only finished meetings travel; one still being written down waits.
         var local = library.meetings.filter {
             $0.canSyncMeeting(with: accountID) && $0.isProcessing != true && !$0.transcript.isEmpty

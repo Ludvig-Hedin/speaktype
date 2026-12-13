@@ -16,7 +16,7 @@ struct MeetingNote: Codable, Equatable {
     var deleted: Bool
 
     init(_ item: HistoryItem) {
-        clientId = item.id.uuidString
+        clientId = item.id.uuidString.lowercased()
         title = item.title
         transcript = item.transcript
         summary = item.summary
@@ -26,6 +26,21 @@ struct MeetingNote: Codable, Equatable {
         folder = item.folder
         updatedAt = (item.updatedAt.timeIntervalSince1970 * 1000).rounded()
         deleted = false
+    }
+
+    // Match the Mac. The server requires every field, including nulls for missing text.
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(clientId, forKey: .clientId)
+        try fields.encode(title, forKey: .title)
+        try fields.encode(transcript, forKey: .transcript)
+        try fields.encode(summary, forKey: .summary)
+        try fields.encode(notes, forKey: .notes)
+        try fields.encode(createdAt, forKey: .createdAt)
+        try fields.encode(durationSeconds, forKey: .durationSeconds)
+        try fields.encode(folder, forKey: .folder)
+        try fields.encode(updatedAt, forKey: .updatedAt)
+        try fields.encode(deleted, forKey: .deleted)
     }
 
     static func tombstone(id: UUID, at date: Date) -> MeetingNote {
@@ -58,6 +73,20 @@ struct HistoryNote: Codable, Equatable {
 }
 
 enum SyncMerge {
+    /// Old iPhone saves used upper-case UUIDs, while downloaded deletions use lower case.
+    static func canonicalTombstones(_ dates: [String: Date]) -> [String: Date] {
+        Dictionary(dates.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: max)
+    }
+
+    /// Older builds could download a deleted meeting again under the lower-case UUID.
+    /// Only discard stale text from this account. Never touch a local recording.
+    static func isDeletedDownload(_ item: HistoryItem, accountID: String, tombstones: [String: Date]) -> Bool {
+        guard item.isMeetingLike, item.fromSync == true, item.meetingSyncScope == .account(accountID),
+              item.audioFileName == nil, item.isRecording != true, item.isProcessing != true,
+              let deletedAt = tombstones[item.id.uuidString.lowercased()] else { return false }
+        return (deletedAt.timeIntervalSince1970 * 1000).rounded() >= (item.updatedAt.timeIntervalSince1970 * 1000).rounded()
+    }
+
     /// True when the remote copy should replace the local one: newer wins, and on a tie a
     /// deletion wins (the same rule as the server).
     static func remoteWins(local: MeetingNote?, remote: MeetingNote) -> Bool {
@@ -90,6 +119,8 @@ enum SyncMerge {
                 plan.push.append(note)
                 continue
             }
+            // Only the deletion time survives a reload. The Mac can retain the original creation date.
+            if note.deleted && theirs.deleted && note.updatedAt == theirs.updatedAt { continue }
             if !remoteWins(local: note, remote: theirs) && note != theirs { plan.push.append(note) }
         }
         return plan

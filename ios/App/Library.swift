@@ -49,7 +49,7 @@ final class Library: ObservableObject {
             }
             return item
         }
-        tombstones = saved.tombstones ?? [:]
+        tombstones = SyncMerge.canonicalTombstones(saved.tombstones ?? [:])
         if saved.pendingRemovals?.isEmpty == false { save() }
     }
 
@@ -99,7 +99,7 @@ final class Library: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
         if let accountID = HumAccount.shared.accountID, item.canSyncMeeting(with: accountID) {
-            tombstones[id.uuidString] = Date()
+            tombstones[id.uuidString.lowercased()] = Date()
         }
         // The audio goes only once the list without this item is safely on disk.
         save(thenRemove: id)
@@ -121,6 +121,14 @@ final class Library: ObservableObject {
 
     func deleteAllDictations() {
         items.removeAll { $0.kind == .dictation }
+        save()
+    }
+
+    func reconcileDeletedDownloads(accountID: String) {
+        guard !tombstones.isEmpty else { return }
+        let kept = items.filter { !SyncMerge.isDeletedDownload($0, accountID: accountID, tombstones: tombstones) }
+        guard kept.count != items.count else { return }
+        items = kept
         save()
     }
 

@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **iPhone meetings**. Meetings without a title, summary, notes or folder can sync with the Mac. Deletions match the same recording on both devices.
 - **iPhone keyboard**. Delete can undo a correction after delayed text updates. Undo and double-space punctuation stay in the field where you typed.
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 

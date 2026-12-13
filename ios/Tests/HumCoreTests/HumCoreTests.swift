@@ -111,6 +111,58 @@ final class TranscriptionRequestTests: XCTestCase {
 }
 
 final class SyncMergeTests: XCTestCase {
+    func testMeetingAndDeletionHaveTheMacWireShape() throws {
+        let item = HistoryItem(kind: .meeting, transcript: "Test", audioFileName: "local.caf")
+        for note in [MeetingNote(item), MeetingNote.tombstone(id: item.id, at: Date())] {
+            let data = try JSONEncoder().encode(note)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(fields["clientId"] as? String, item.id.uuidString.lowercased())
+            for key in ["title", "summary", "notes", "folder"] { XCTAssertTrue(fields[key] is NSNull) }
+            XCTAssertNil(fields["audioFileName"])
+            XCTAssertEqual(try JSONDecoder().decode(MeetingNote.self, from: data), note)
+        }
+    }
+
+    func testMacDeletionMatchesPhoneMeetingAndDoesNotBounceBack() {
+        let item = HistoryItem(kind: .meeting, transcript: "Test")
+        let local = MeetingNote(item)
+        let deletedAt = item.date.addingTimeInterval(60)
+        let phoneDeletion = MeetingNote.tombstone(id: item.id, at: deletedAt)
+        var macDeletion = phoneDeletion
+        macDeletion.clientId = item.id.uuidString.lowercased()
+        macDeletion.createdAt = local.createdAt
+        let plan = SyncMerge.plan(local: [local], remote: [macDeletion])
+        XCTAssertEqual(plan.apply, [macDeletion])
+        XCTAssertTrue(plan.push.isEmpty)
+        XCTAssertEqual(SyncMerge.plan(local: [phoneDeletion], remote: [macDeletion]), SyncMerge.Plan())
+    }
+
+    func testOldAndDownloadedDeletionMarksKeepTheNewestTime() {
+        let id = "ABCDEF00-0000-4040-8888-0123456789AB"
+        let now = Date()
+        let marks = SyncMerge.canonicalTombstones([id: now, id.lowercased(): now.addingTimeInterval(-1)])
+        XCTAssertEqual(marks, [id.lowercased(): now])
+    }
+
+    func testStaleDownloadIsRemovedOnlyForItsAccountWithoutLocalAudio() {
+        var item = HistoryItem(kind: .meeting, transcript: "Test")
+        let marks = SyncMerge.canonicalTombstones([item.id.uuidString: item.updatedAt])
+        func deleted(_ item: HistoryItem) -> Bool {
+            SyncMerge.isDeletedDownload(item, accountID: "one", tombstones: marks)
+        }
+        XCTAssertFalse(deleted(item))
+        item.fromSync = true
+        item.meetingSyncScope = .account("two")
+        XCTAssertFalse(deleted(item))
+        item.meetingSyncScope = .account("one")
+        XCTAssertTrue(deleted(item))
+        item.audioFileName = "local.caf"
+        XCTAssertFalse(deleted(item))
+        item.audioFileName = nil
+        item.updatedAt.addTimeInterval(1)
+        XCTAssertFalse(deleted(item))
+    }
+
     func testDownloadedMeetingEditsStayWithTheirAccountAfterReload() throws {
         var item = HistoryItem(kind: .meeting, transcript: "Phone transcript", audioFileName: "audio.caf")
         XCTAssertTrue(item.canSyncMeeting(with: "account-b"))
