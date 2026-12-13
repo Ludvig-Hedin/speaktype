@@ -25,6 +25,9 @@ targets:
         excludes: ["Icon/AppIcon-1024.png"]
       - Shared
       - Core
+      # The keyboard's views too, so screenshot runs can draw the keyboard inside the app.
+      - path: Keyboard
+        excludes: ["Info.plist"]
     info:
       path: App/Info.plist
       properties:

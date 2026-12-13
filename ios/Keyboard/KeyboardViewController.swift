@@ -2,18 +2,24 @@ import SwiftUI
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
-    private lazy var model = KeyboardModel(controller: self)
+    private(set) lazy var model = KeyboardModel(controller: self)
+    private(set) lazy var typing = Typing(controller: self)
     private var host: UIHostingController<KeyboardView>?
+
+    override func loadView() {
+        // Its own input view, so the keys play Apple's key click.
+        view = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let host = UIHostingController(rootView: KeyboardView(model: model))
+        let host = UIHostingController(rootView: KeyboardView(model: model, typing: typing))
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        let height = view.heightAnchor.constraint(equalToConstant: 236)
+        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height)
         height.priority = .init(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -29,6 +35,17 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         model.disappear()
         model.appear()
+        typing.updateAutoCapital()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        typing.updateAutoCapital()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        typing.updateAutoCapital()
     }
 
     override func viewWillDisappear(_ animated: Bool) {

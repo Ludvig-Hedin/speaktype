@@ -1,30 +1,47 @@
 import SwiftUI
 
-/// A dictation keyboard: one big microphone, plus space, delete and return so you can
-/// finish a sentence without switching. The globe goes back to Apple's keyboard for typing.
+/// Apple's keyboard, with Hum's speech-to-text on the microphone key: a number row with a
+/// full stop on top, the Swedish letter layout (å, ä, ö), shift and caps lock, the 123 and
+/// #+= pages, and space, delete and return. While Hum listens, the keys make way for the
+/// dictation panel.
 struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
+    @ObservedObject var typing: Typing
+
+    static let height: CGFloat = 300
+    private let rowHeight: CGFloat = 52
+    private let side: CGFloat = 3
 
     var body: some View {
         VStack(spacing: 0) {
-            topLine
-                .frame(height: 36)
-            Spacer(minLength: 0)
-            center
-            Spacer(minLength: 0)
-            bottomRow
+            strip.frame(height: 38)
+            if showsPanel {
+                DictationPanel(model: model)
+                    .frame(height: rowHeight * 5)
+                    .transition(.opacity)
+            } else {
+                keys
+                    .frame(height: rowHeight * 5)
+                    .transition(.opacity)
+            }
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(.easeOut(duration: 0.15), value: showsPanel)
     }
 
-    // MARK: - Top line: status, or the dictation waiting to be typed
+    private var showsPanel: Bool {
+        switch model.mode {
+        case .recording, .transcribing, .opening, .starting, .inserted: return true
+        default: return false
+        }
+    }
+
+    // MARK: - Top strip: the dictation waiting to be typed, or a message
 
     @ViewBuilder
-    private var topLine: some View {
-        if let text = model.waitingText, !isBusy {
+    private var strip: some View {
+        if let text = model.waitingText, !showsPanel {
             HStack(spacing: 6) {
                 Button(action: model.insertWaiting) {
                     HStack(spacing: 6) {
@@ -43,168 +60,340 @@ struct KeyboardView: View {
                 .accessibilityLabel("Dismiss")
             }
             .foregroundStyle(Theme.ink)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
+        } else if let message = stripMessage {
+            Button(action: stripAction) {
+                Text(message)
+                    .font(.system(size: 14))
+                    .foregroundStyle(stripIsError ? Theme.red : Theme.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .buttonStyle(.plain)
         } else {
-            Text(statusText)
-                .font(.system(size: 14))
-                .foregroundStyle(statusColor)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .contentTransition(.opacity)
-                .animation(.easeOut(duration: 0.15), value: statusText)
+            Color.clear
         }
     }
 
-    private var isBusy: Bool {
+    private var stripMessage: String? {
         switch model.mode {
-        case .recording, .transcribing, .opening, .starting: return true
-        default: return false
+        case .needsAccess: return "Allow Full Access to dictate with Hum. Tap to set up."
+        case .failed(let message): return message
+        default: return nil
         }
+    }
+
+    private var stripIsError: Bool {
+        if case .failed = model.mode { return true }
+        return false
+    }
+
+    private func stripAction() {
+        if case .needsAccess = model.mode { model.micTapped() }
+    }
+
+    // MARK: - Keys
+
+    private var keys: some View {
+        GeometryReader { geometry in
+            let unit = (geometry.size.width - side * 2) / 11
+            VStack(spacing: 0) {
+                row(Self.numberRow, unit: unit)
+                switch typing.page {
+                case .letters:
+                    row(Self.letters[0], unit: unit)
+                    row(Self.letters[1], unit: unit)
+                    thirdRow(Self.letters[2], unit: unit)
+                case .numbers:
+                    row(Self.numbers[0], unit: unit)
+                    row(Self.numbers[1], unit: unit)
+                    thirdRow(Self.numbers[2], unit: unit)
+                case .symbols:
+                    row(Self.symbols[0], unit: unit)
+                    row(Self.symbols[1], unit: unit)
+                    thirdRow(Self.symbols[2], unit: unit)
+                }
+                bottomRow(unit: unit)
+            }
+            .padding(.horizontal, side)
+        }
+    }
+
+    /// A row of plain keys, each `unit` wide, centred.
+    private func row(_ keys: [String], unit: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(keys, id: \.self) { key in
+                CharacterKey(label: label(key), accessibility: key) { typing.type(key) }
+                    .frame(width: unit)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+    }
+
+    private func label(_ key: String) -> String {
+        typing.page == .letters && typing.isUpper ? key.uppercased() : key
+    }
+
+    /// Shift (or the page switch) on the left, delete on the right, like Apple's.
+    private func thirdRow(_ keys: [String], unit: CGFloat) -> some View {
+        let wide = unit * 1.45
+        let letterWidth = typing.page == .letters ? unit : (unit * 11 - wide * 2 - unit * 0.6) / CGFloat(keys.count)
+        return HStack(spacing: 0) {
+            Group {
+                switch typing.page {
+                case .letters:
+                    SpecialKey(highlighted: typing.shift != .off, action: typing.shiftTapped) {
+                        Image(systemName: shiftIcon).font(.system(size: 19, weight: .medium))
+                    }
+                    .accessibilityLabel(typing.shift == .locked ? "Caps Lock" : "Shift")
+                case .numbers:
+                    SpecialKey(action: { typing.show(.symbols) }) { Text("#+=").font(.system(size: 16)) }
+                        .accessibilityLabel("More symbols")
+                case .symbols:
+                    SpecialKey(action: { typing.show(.numbers) }) { Text("123").font(.system(size: 16)) }
+                        .accessibilityLabel("Numbers")
+                }
+            }
+            .frame(width: wide)
+            Spacer(minLength: 0)
+            ForEach(keys, id: \.self) { key in
+                CharacterKey(label: label(key), accessibility: key) { typing.type(key) }
+                    .frame(width: letterWidth)
+            }
+            Spacer(minLength: 0)
+            DeleteKey(action: typing.delete)
+                .frame(width: wide)
+        }
+        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+    }
+
+    private var shiftIcon: String {
+        switch typing.shift {
+        case .off: return "shift"
+        case .once: return "shift.fill"
+        case .locked: return "capslock.fill"
+        }
+    }
+
+    private func bottomRow(unit: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            SpecialKey(action: { typing.show(typing.page == .letters ? .numbers : .letters) }) {
+                Text(typing.page == .letters ? "123" : "ABC").font(.system(size: 16))
+            }
+            .frame(width: unit * 1.45)
+            .accessibilityLabel(typing.page == .letters ? "Numbers" : "Letters")
+            if model.showsGlobe {
+                SpecialKey(action: model.nextKeyboard) {
+                    Image(systemName: "globe").font(.system(size: 19))
+                }
+                .frame(width: unit * 1.25)
+                .accessibilityLabel("Next keyboard")
+            }
+            MicKey(model: model)
+                .frame(width: unit * 1.25)
+            CharacterKey(label: "space", accessibility: "Space", labelFont: .system(size: 16)) { typing.space() }
+            SpecialKey(action: typing.newline) {
+                Image(systemName: "return").font(.system(size: 19))
+            }
+            .frame(width: unit * 2.3)
+            .accessibilityLabel("Return")
+        }
+        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+    }
+
+    // MARK: - Layouts
+
+    /// The number row stays on every page, with a full stop at the end.
+    static let numberRow = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "."]
+
+    /// Apple's Swedish layout.
+    static let letters = [
+        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
+        ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ö", "ä"],
+        ["z", "x", "c", "v", "b", "n", "m"],
+    ]
+
+    static let numbers = [
+        ["-", "/", ":", ";", "(", ")", "kr", "&", "@", "\"", "+"],
+        ["?", "!", "'", ",", "€", "$", "%", "*", "=", "#", "_"],
+        [".", ",", "?", "!", "'"],
+    ]
+
+    static let symbols = [
+        ["[", "]", "{", "}", "#", "%", "^", "*", "+", "=", "§"],
+        ["_", "\\", "|", "~", "<", ">", "€", "$", "£", "¥", "·"],
+        [".", ",", "?", "!", "'"],
+    ]
+}
+
+// MARK: - Dictation panel (while Hum listens)
+
+private struct DictationPanel: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text(statusText)
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.secondary)
+                .contentTransition(.opacity)
+                .animation(.easeOut(duration: 0.15), value: statusText)
+            HStack(spacing: 0) {
+                Group {
+                    if case .recording(let since) = model.mode {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                            Text(Duration.seconds(max(0, context.date.timeIntervalSince(since))).clock)
+                                .font(.system(size: 15, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Theme.ink)
+                        }
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 80)
+                Spacer()
+                button
+                Spacer()
+                Group {
+                    if case .recording = model.mode {
+                        Button(action: model.cancelTapped) {
+                            Text("Cancel")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.ink)
+                                .frame(width: 80, height: 44)
+                        }
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 80)
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var statusText: String {
         switch model.mode {
-        case .needsAccess: return "Turn on Allow Full Access to dictate. Tap to set up."
-        case .idle: return model.micIsLive ? "Tap to talk" : "Tap to talk. Hum opens for a moment."
         case .opening: return "Opening Hum…"
         case .starting: return "Starting…"
         case .recording: return "Listening. Tap to finish."
-        case .transcribing: return "Writing…"
+        case .transcribing: return "Transcribing…"
         case .inserted: return "Done"
-        case .failed(let message): return message
+        default: return ""
         }
     }
 
-    private var statusColor: Color {
-        if case .failed = model.mode { return Theme.red }
-        return Theme.secondary
-    }
-
-    // MARK: - Microphone
-
-    private var center: some View {
-        HStack(spacing: 0) {
-            Group {
-                if case .recording(let since) = model.mode {
-                    TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                        Text(Duration.seconds(max(0, context.date.timeIntervalSince(since))).clock)
-                            .font(.system(size: 15, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Theme.ink)
-                    }
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: 72)
-
-            Spacer()
-            micButton
-            Spacer()
-
-            Group {
-                if case .recording = model.mode {
-                    Button(action: model.cancelTapped) {
-                        Text("Cancel")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Theme.ink)
-                            .frame(width: 72, height: 44)
-                    }
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: 72)
-        }
-        .padding(.horizontal, 12)
-    }
-
-    private var micButton: some View {
+    private var button: some View {
         Button(action: model.micTapped) {
             ZStack {
                 Circle()
-                    .fill(micFill)
+                    .fill(fill)
                     .shadow(color: Theme.keyShadow.opacity(0.5), radius: 0, y: 1)
-                micContent
+                content
             }
             .frame(width: 84, height: 84)
         }
-        .buttonStyle(PressScale())
-        .accessibilityLabel(micLabel)
+        .buttonStyle(KeyPressScale())
+        .accessibilityLabel(model.mode == .transcribing ? "Transcribing" : "Finish dictation")
         .animation(.easeOut(duration: 0.18), value: model.mode)
     }
 
     @ViewBuilder
-    private var micContent: some View {
+    private var content: some View {
         switch model.mode {
         case .recording:
             VStack(spacing: 6) {
                 LevelBars(level: model.level, color: Theme.onInk)
                 RoundedRectangle(cornerRadius: 3).fill(Theme.onInk).frame(width: 14, height: 14)
             }
-        case .transcribing, .opening, .starting:
-            ProgressView().tint(Theme.ink)
         case .inserted:
             Image(systemName: "checkmark").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.ink)
         default:
-            Image(systemName: "mic.fill").font(.system(size: 30, weight: .medium)).foregroundStyle(Theme.onInk)
+            ProgressView().tint(Theme.ink)
         }
     }
 
-    private var micFill: Color {
-        switch model.mode {
-        case .transcribing, .opening, .starting, .inserted: return Theme.key
-        default: return Theme.ink
-        }
-    }
-
-    private var micLabel: String {
-        if case .recording = model.mode { return "Finish dictation" }
-        return "Dictate"
-    }
-
-    // MARK: - Bottom row
-
-    private var bottomRow: some View {
-        HStack(spacing: 6) {
-            if model.showsGlobe {
-                KeyCap(special: true, action: model.nextKeyboard) {
-                    Image(systemName: "globe").font(.system(size: 19))
-                }
-                .frame(width: 46)
-                .accessibilityLabel("Next keyboard")
-            }
-            KeyCap(special: false, action: model.space) {
-                Text("space").font(.system(size: 16))
-            }
-            DeleteKey(action: model.delete)
-                .frame(width: 52)
-            KeyCap(special: true, action: model.newline) {
-                Image(systemName: "return").font(.system(size: 18))
-            }
-            .frame(width: 72)
-            .accessibilityLabel("Return")
-        }
-        .frame(height: 46)
+    private var fill: Color {
+        if case .recording = model.mode { return Theme.ink }
+        return Theme.key
     }
 }
 
 // MARK: - Keys
 
-struct KeyCap<Label: View>: View {
+/// The look of one key; the touch area also covers the gap around it, like Apple's.
+private struct KeyFace<Label: View>: View {
     let special: Bool
+    let pressed: Bool
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        label
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .shadow(color: Theme.keyShadow.opacity(0.6), radius: 0, y: 1)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+    }
+
+    private var fill: Color {
+        if special { return pressed ? Theme.key : Theme.keySpecial }
+        return pressed ? Theme.keySpecial : Theme.key
+    }
+}
+
+private struct KeyPress: ButtonStyle {
+    var special = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        KeyFace(special: special, pressed: configuration.isPressed) { configuration.label }
+    }
+}
+
+private struct CharacterKey: View {
+    let label: String
+    let accessibility: String
+    var labelFont: Font = .system(size: 23)
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label).font(labelFont)
+        }
+        .buttonStyle(KeyPress())
+        .accessibilityLabel(accessibility)
+    }
+}
+
+private struct SpecialKey<Label: View>: View {
+    var highlighted = false
     let action: () -> Void
     @ViewBuilder var label: Label
 
     var body: some View {
-        Button(action: action) {
-            label
-                .foregroundStyle(Theme.ink)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(special ? Theme.keySpecial : Theme.key, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: Theme.keyShadow.opacity(0.6), radius: 0, y: 1)
+        Button(action: action) { label }
+            .buttonStyle(KeyPress(special: !highlighted))
+    }
+}
+
+/// Hum's microphone: speech to text with the model chosen in the Hum app. Blue while the
+/// microphone is on, so the next dictation starts right away.
+private struct MicKey: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        Button(action: model.micTapped) {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 19))
+                .foregroundStyle(model.micIsLive ? Theme.blue : Theme.ink)
         }
-        .buttonStyle(PressScale(scale: 1, dim: true))
+        .buttonStyle(KeyPress(special: true))
+        .accessibilityLabel("Dictate with Hum")
     }
 }
 
@@ -215,46 +404,40 @@ struct DeleteKey: View {
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
-        Image(systemName: "delete.left")
-            .font(.system(size: 19))
-            .foregroundStyle(Theme.ink)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(held ? Theme.key : Theme.keySpecial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .shadow(color: Theme.keyShadow.opacity(0.6), radius: 0, y: 1)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !held else { return }
-                        held = true
-                        action()
-                        repeater = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(450))
-                            while !Task.isCancelled {
-                                action()
-                                try? await Task.sleep(for: .milliseconds(90))
-                            }
+        KeyFace(special: true, pressed: held) {
+            Image(systemName: held ? "delete.left.fill" : "delete.left").font(.system(size: 19))
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !held else { return }
+                    held = true
+                    action()
+                    repeater = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        while !Task.isCancelled {
+                            action()
+                            try? await Task.sleep(for: .milliseconds(90))
                         }
                     }
-                    .onEnded { _ in
-                        held = false
-                        repeater?.cancel()
-                    }
-            )
-            .accessibilityLabel("Delete")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { action() }
+                }
+                .onEnded { _ in
+                    held = false
+                    repeater?.cancel()
+                }
+        )
+        .accessibilityLabel("Delete")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }
     }
 }
 
-struct PressScale: ButtonStyle {
+struct KeyPressScale: ButtonStyle {
     var scale: CGFloat = 0.94
-    var dim = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(dim && configuration.isPressed ? 0.7 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }

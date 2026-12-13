@@ -49,7 +49,22 @@ final class KeyboardModel: ObservableObject {
         self.controller = controller
     }
 
-    var hasFullAccess: Bool { controller?.hasFullAccess ?? false }
+    var hasFullAccess: Bool {
+        #if DEBUG
+        if let previewFullAccess { return previewFullAccess }
+        #endif
+        return controller?.hasFullAccess ?? false
+    }
+
+    #if DEBUG
+    /// Screenshots of the keyboard inside the app.
+    var previewFullAccess: Bool?
+    func setPreview(_ mode: Mode, micLive: Bool) {
+        previewFullAccess = true
+        self.mode = mode
+        micIsLive = micLive
+    }
+    #endif
     var showsGlobe: Bool { controller?.needsInputModeSwitchKey ?? true }
 
     // MARK: - Lifecycle
@@ -200,6 +215,9 @@ final class KeyboardModel: ObservableObject {
     }
 
     func refresh() {
+        #if DEBUG
+        if previewFullAccess != nil { return }
+        #endif
         guard hasFullAccess else {
             set(.needsAccess)
             return

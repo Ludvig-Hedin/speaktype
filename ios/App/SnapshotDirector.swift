@@ -12,6 +12,8 @@ final class SnapshotDirector {
 
     private var setupComplete = false
     private let now = Date()
+    private weak var window: UIWindow?
+    private var keyboard: KeyboardViewController?
 
     func applySetup(_ setup: SetupState) {
         setup.setPreview(keyboard: setupComplete, fullAccess: setupComplete, speech: setupComplete)
@@ -89,10 +91,35 @@ final class SnapshotDirector {
             Shot(name: "16-language") { r in self.reset(r, setup: true); r.tab = .settings; r.settingsPath = [.language] },
             Shot(name: "17-dictionary") { r in self.reset(r, setup: true); r.tab = .settings; r.settingsPath = [.dictionary] },
             Shot(name: "18-keyboard") { r in self.reset(r, setup: false); r.tab = .settings; r.settingsPath = [.keyboard] },
+            Shot(name: "19-keys-letters") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .once, mode: .idle, micLive: false)
+            },
+            Shot(name: "20-keys-lowercase-live") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .idle, micLive: true)
+            },
+            Shot(name: "21-keys-numbers") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .numbers, shift: .off, mode: .idle, micLive: true)
+            },
+            Shot(name: "22-keys-symbols") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .symbols, shift: .off, mode: .idle, micLive: true)
+            },
+            Shot(name: "23-keys-recording") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .off, mode: .recording(since: self.now.addingTimeInterval(-9)), micLive: true)
+            },
+            Shot(name: "24-keys-capslock") { r in
+                self.reset(r, setup: true); r.tab = .home
+                self.showKeyboard(page: .letters, shift: .locked, mode: .failed("Hum didn't answer. Tap to try again."), micLive: false)
+            },
         ]
 
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows).first else { exit(1) }
+        self.window = window
         try? await Task.sleep(for: .seconds(1.5))
         for shot in shots where only?.contains(shot.name) ?? true {
             shot.prepare(router)
@@ -110,7 +137,44 @@ final class SnapshotDirector {
         exit(0)
     }
 
+    /// The Hum keyboard drawn at the bottom of the screen, the way it sits under a text field.
+    private func showKeyboard(page: Typing.Page, shift: Typing.Shift, mode: KeyboardModel.Mode, micLive: Bool) {
+        guard let window else { return }
+        // One keyboard for every shot; only its state changes.
+        let controller = keyboard ?? {
+            let controller = KeyboardViewController()
+            controller.loadViewIfNeeded()
+            let backdrop = UIView()
+            backdrop.backgroundColor = UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.85, alpha: 1) }
+            backdrop.translatesAutoresizingMaskIntoConstraints = false
+            let view = controller.view!
+            view.translatesAutoresizingMaskIntoConstraints = false
+            backdrop.addSubview(view)
+            window.addSubview(backdrop)
+            NSLayoutConstraint.activate([
+                backdrop.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: window.trailingAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: window.bottomAnchor),
+                view.topAnchor.constraint(equalTo: backdrop.topAnchor),
+                view.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
+                view.bottomAnchor.constraint(equalTo: window.safeAreaLayoutGuide.bottomAnchor),
+            ])
+            keyboard = controller
+            return controller
+        }()
+        controller.model.setPreview(mode, micLive: micLive)
+        controller.typing.setPreview(page: page, shift: shift)
+        controller.view.superview?.isHidden = false
+    }
+
+    private func hideKeyboard() {
+        keyboard?.view.superview?.isHidden = true
+    }
+
     private func reset(_ router: AppRouter, setup: Bool) {
+        hideKeyboard()
         router.homePath = []
         router.meetingsPath = []
         router.filesPath = []
