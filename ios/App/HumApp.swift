@@ -4,51 +4,158 @@ import SwiftUI
 struct HumApp: App {
     @StateObject private var engine = DictationEngine.shared
     @StateObject private var setup = SetupState()
+    @StateObject private var router = AppRouter()
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        HumFonts.register()
+    }
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            RootView()
                 .environmentObject(engine)
                 .environmentObject(setup)
-                .onOpenURL { engine.handle($0) }
+                .environmentObject(router)
+                .environmentObject(Library.shared)
+                .environmentObject(AppSettings.shared)
+                .environmentObject(MeetingRecorder.shared)
+                .environmentObject(MeetingProcessor.shared)
+                .environmentObject(HumAccount.shared)
+                .environmentObject(HumSync.shared)
+                .environmentObject(LocalWhisper.shared)
+                .onOpenURL { url in open(url) }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { setup.refresh() }
+                    guard phase == .active else { return }
+                    setup.refresh()
+                    MeetingProcessor.shared.resumeAll()
+                    Task {
+                        await HumAccount.shared.refresh()
+                        await HumSync.shared.syncNow()
+                    }
                 }
-                .onAppear { setup.refresh() }
+                .onAppear {
+                    setup.refresh()
+                    #if DEBUG
+                    if SnapshotDirector.isActive {
+                        SnapshotDirector.shared.run(router: router)
+                        return
+                    }
+                    #endif
+                    HumSync.shared.start()
+                    MeetingProcessor.shared.resumeAll()
+                }
         }
+    }
+
+    private func open(_ url: URL) {
+        if url.isFileURL {
+            router.tab = .files
+            Task {
+                if let id = await MeetingProcessor.shared.importFile(url) { router.filesPath = [id] }
+            }
+            return
+        }
+        engine.handle(url)
     }
 }
 
-/// The four things Hum needs, checked each time the app comes forward.
+/// Which tab is open and what is pushed in each, so links and screenshots can steer it.
+@MainActor
+final class AppRouter: ObservableObject {
+    enum Tab: Hashable { case home, meetings, files, settings }
+
+    @Published var tab: Tab = .home
+    @Published var homePath: [HomeRoute] = []
+    @Published var meetingsPath: [UUID] = []
+    @Published var filesPath: [UUID] = []
+    @Published var settingsPath: [SettingsRoute] = []
+}
+
+enum HomeRoute: Hashable { case history, dictation(UUID) }
+enum SettingsRoute: Hashable { case language, dictionary, keyboard }
+
+struct RootView: View {
+    @EnvironmentObject private var router: AppRouter
+
+    var body: some View {
+        TabView(selection: $router.tab) {
+            Tab("Home", systemImage: "waveform", value: AppRouter.Tab.home) {
+                NavigationStack(path: $router.homePath) {
+                    HomeView()
+                        .navigationDestination(for: HomeRoute.self) { route in
+                            switch route {
+                            case .history: HistoryView()
+                            case .dictation(let id): DictationDetailView(id: id)
+                            }
+                        }
+                }
+            }
+            Tab("Meetings", systemImage: "person.2", value: AppRouter.Tab.meetings) {
+                NavigationStack(path: $router.meetingsPath) {
+                    MeetingsView()
+                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0) }
+                }
+            }
+            Tab("Files", systemImage: "doc.text", value: AppRouter.Tab.files) {
+                NavigationStack(path: $router.filesPath) {
+                    FilesView()
+                        .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0) }
+                }
+            }
+            Tab("Settings", systemImage: "gearshape", value: AppRouter.Tab.settings) {
+                NavigationStack(path: $router.settingsPath) {
+                    SettingsView()
+                        .navigationDestination(for: SettingsRoute.self) { route in
+                            switch route {
+                            case .language: LanguageView()
+                            case .dictionary: DictionaryView()
+                            case .keyboard: KeyboardSetupView()
+                            }
+                        }
+                }
+            }
+        }
+        .tint(Hum.ink)
+    }
+}
+
+/// The things Hum needs, checked each time the app comes forward.
 @MainActor
 final class SetupState: ObservableObject {
     @Published private(set) var keyboardAdded = false
     @Published private(set) var fullAccess = false
-    @Published private(set) var hasKey = false
+    @Published private(set) var hasSpeech = false
 
     static let keyboardBundleID = "com.ludvighedin.hum.ios.keyboard"
 
+    init() {
+        #if DEBUG
+        SetupStateBox.current = self
+        #endif
+    }
+
     func refresh() {
         KeyStore.importSetupFile()
-        hasKey = KeyStore.openRouterKey != nil
+        hasSpeech = TranscriptionRouter.shared.activeRoute != nil
         let keyboards = UserDefaults.standard.array(forKey: "AppleKeyboards") as? [String] ?? []
         keyboardAdded = keyboards.contains(Self.keyboardBundleID)
         // Only a keyboard with Full Access can write to the shared Keychain group.
         fullAccess = Bridge.read(KeyboardReport.self, from: Bridge.keyboardName)?.fullAccess == true
         if fullAccess { keyboardAdded = true }
+        #if DEBUG
+        if SnapshotDirector.isActive { SnapshotDirector.shared.applySetup(self) }
+        #endif
     }
 
-    func savePastedKey(_ text: String?) -> Bool {
-        guard let text, KeyStore.save(text) else { return false }
-        hasKey = true
-        return true
-    }
+    var keyboardReady: Bool { keyboardAdded && fullAccess }
+    var isComplete: Bool { keyboardReady && hasSpeech }
 
-    func removeKey() {
-        KeyStore.delete()
-        hasKey = false
+    #if DEBUG
+    func setPreview(keyboard: Bool, fullAccess: Bool, speech: Bool) {
+        keyboardAdded = keyboard
+        self.fullAccess = fullAccess
+        hasSpeech = speech
     }
-
-    var isComplete: Bool { keyboardAdded && fullAccess && hasKey }
+    #endif
 }

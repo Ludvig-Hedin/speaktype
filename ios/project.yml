@@ -3,6 +3,10 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
+packages:
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit
+    exactVersion: 0.9.4
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -10,8 +14,8 @@ settings:
     DEVELOPMENT_TEAM: XDBG7P4V96
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_ENTITLEMENTS: Shared/Hum.entitlements
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
 targets:
   Hum:
     type: application
@@ -20,13 +24,20 @@ targets:
       - path: App
         excludes: ["Icon/AppIcon-1024.png"]
       - Shared
+      - Core
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Hum
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSMicrophoneUsageDescription: Hum listens only while you dictate. The recording is sent to OpenRouter to be written down, then deleted.
+        NSMicrophoneUsageDescription: Hum listens only while you dictate or record a meeting, and writes it down with the speech model you choose in Settings.
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio and video
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.audio, public.movie]
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -47,6 +58,7 @@ targets:
     dependencies:
       - target: HumKeyboard
         embed: true
+      - package: WhisperKit
   HumKeyboard:
     type: app-extension
     platform: iOS

@@ -1,48 +1,85 @@
 import Foundation
 import Security
 
-/// The OpenRouter key lives only in this app's Keychain. The keyboard never sees it.
+/// API keys and the Hum device token live only in this app's Keychain. The keyboard never sees them.
 enum KeyStore {
     private static let service = "com.ludvighedin.hum.ios.apikeys"
-    private static let account = "openrouter_api_key"
     /// The app's own group (its application identifier), never the group shared with the keyboard.
     private static let accessGroup = "XDBG7P4V96.com.ludvighedin.hum.ios"
 
-    static var openRouterKey: String? {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account, kSecAttrAccessGroup: accessGroup,
-            kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let key = String(data: data, encoding: .utf8), !key.isEmpty else { return nil }
+    static func account(_ provider: CloudProvider) -> String {
+        switch provider {
+        case .openRouter: return "openrouter_api_key"
+        case .openAI: return "openai_api_key"
+        case .groq: return "groq_api_key"
+        }
+    }
+
+    static var openRouterKey: String? { key(for: .openRouter) }
+
+    static func key(for provider: CloudProvider) -> String? {
+        guard let data = read(account(provider)), let key = String(data: data, encoding: .utf8), !key.isEmpty else { return nil }
         return key
     }
 
+    /// Providers with a saved key.
+    static var keyedProviders: [CloudProvider] {
+        #if DEBUG
+        if let snapshotKeys { return snapshotKeys }
+        #endif
+        return CloudProvider.allCases.filter { key(for: $0) != nil }
+    }
+
+    #if DEBUG
+    /// Screenshots pretend these keys exist and never read the real ones.
+    static var snapshotKeys: [CloudProvider]? = ProcessInfo.processInfo.arguments.contains("-uiSnapshots") ? [] : nil
+    #endif
+
+    /// Saves a pasted key under the company it belongs to. Returns that company, or nil.
     @discardableResult
-    static func save(_ key: String) -> Bool {
+    static func save(_ key: String) -> CloudProvider? {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard looksLikeKey(trimmed), let data = trimmed.data(using: .utf8) else { return false }
-        let match: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account, kSecAttrAccessGroup: accessGroup,
-        ]
-        // Replace in place, so a failed save never loses the key you already had.
-        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData: data] as CFDictionary)
+        guard let provider = CloudProvider.provider(forKey: trimmed),
+              write(Data(trimmed.utf8), account(provider)) else { return nil }
+        return provider
+    }
+
+    static func delete(_ provider: CloudProvider) { remove(account(provider)) }
+
+    // MARK: - Hum account token
+
+    static func readData(_ account: String) -> Data? { read(account) }
+    @discardableResult static func writeData(_ data: Data, _ account: String) -> Bool { write(data, account) }
+    static func removeData(_ account: String) { remove(account) }
+
+    // MARK: - Keychain
+
+    private static func query(_ account: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account, kSecAttrAccessGroup: accessGroup]
+    }
+
+    private static func read(_ account: String) -> Data? {
+        var lookup = query(account)
+        lookup[kSecReturnData] = true
+        lookup[kSecMatchLimit] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    private static func write(_ data: Data, _ account: String) -> Bool {
+        // Replace in place, so a failed save never loses what was there.
+        let updated = SecItemUpdate(query(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
         if updated == errSecSuccess { return true }
         guard updated == errSecItemNotFound else { return false }
-        var item = match
+        var item = query(account)
         item[kSecValueData] = data
         item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func delete() {
-        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account, kSecAttrAccessGroup: accessGroup]
-        SecItemDelete(query as CFDictionary)
-    }
-
-    static func looksLikeKey(_ text: String) -> Bool {
-        text.hasPrefix("sk-or-") && text.count > 20 && !text.contains(where: \.isWhitespace)
+    private static func remove(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
     }
 
     /// A Mac can place `hum-setup.json` ({"openRouterKey": "..."}) in the app's Documents
@@ -52,9 +89,8 @@ enum KeyStore {
         let file = documents.appendingPathComponent("hum-setup.json")
         guard let data = try? Data(contentsOf: file) else { return }
         defer { try? FileManager.default.removeItem(at: file) }
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-           let key = json["openRouterKey"] {
-            save(key)
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+            for value in json.values { save(value) }
         }
     }
 }

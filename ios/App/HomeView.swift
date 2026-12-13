@@ -4,187 +4,367 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var engine: DictationEngine
     @EnvironmentObject private var setup: SetupState
-    @State private var pasteFailed = false
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var router: AppRouter
+    @State private var startedHere = false
     @State private var copied = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Hum")
-                    .font(.system(size: 28, weight: .semibold))
-                    .tracking(-0.4)
-                    .padding(.top, 8)
-
-                session
-                setupSection
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 32)
+        Page(title: "Hum") {
+            recorder
+            if !setup.isComplete { SetupBox() }
+            recent
         }
-        .background(Theme.frame.ignoresSafeArea())
-        .tint(Theme.blue)
+        .onChange(of: engine.lastTranscript) { _, text in
+            copied = false
+            // Dictated with the button here: the text is ready to paste anywhere.
+            guard startedHere, let text, engine.status.phase == .finished else { return }
+            UIPasteboard.general.string = text
+            copied = true
+            startedHere = false
+        }
     }
 
-    // MARK: - Session
+    // MARK: - Record
 
-    private var session: some View {
-        Panel {
+    private var recorder: some View {
+        Box {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                VStack(alignment: .leading, spacing: 14) {
-                    switch engine.status.phase {
-                    case .recording:
-                        HStack(spacing: 10) {
-                            LevelBars(level: engine.level, color: Theme.red)
-                            Text(elapsed(since: engine.status.startedAt, now: context.date))
-                                .font(.system(size: 15, weight: .medium).monospacedDigit())
-                        }
-                        Text("Listening. Go back to your app to keep writing: tap ◀ at the top left.")
-                            .foregroundStyle(Theme.secondary)
-                        HStack(spacing: 8) {
-                            PillButton("Done", style: .primary) { engine.toggleFromApp() }
-                            PillButton("Cancel", style: .secondary) { engine.cancelFromApp() }
-                        }
-                    case .transcribing:
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Writing…").font(.system(size: 15, weight: .medium))
-                        }
-                    default:
-                        header(now: context.date)
-                        if let text = engine.lastTranscript, engine.status.phase == .finished {
-                            Text(text)
-                                .textSelection(.enabled)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.frame, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        if let error = engine.status.error {
-                            Text(error).foregroundStyle(Theme.red)
-                        }
-                        HStack(spacing: 8) {
-                            PillButton("Dictate", style: .primary) { engine.toggleFromApp() }
-                            if engine.isOn {
-                                PillButton("Turn off microphone", style: .secondary) { engine.turnOff() }
-                            }
-                            if engine.status.phase == .finished, let text = engine.lastTranscript {
-                                PillButton(copied ? "Copied" : "Copy", style: .secondary) {
-                                    UIPasteboard.general.string = text
-                                    copied = true
-                                }
-                            }
-                        }
+                VStack(spacing: 16) {
+                    RecordButton(phase: engine.status.phase, level: engine.level) {
+                        if engine.status.phase != .recording { startedHere = true }
+                        engine.toggleFromApp()
                     }
+                    .padding(.top, 8)
+                    status(now: context.date)
                 }
-                .font(.system(size: 15))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(16)
             }
         }
-        .onChange(of: engine.lastTranscript) { _, _ in copied = false }
     }
 
     @ViewBuilder
-    private func header(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Circle().fill(engine.isOn ? Theme.blue : Theme.secondary.opacity(0.5)).frame(width: 8, height: 8)
-                Text(engine.isOn ? "Microphone on" : "Microphone off")
-                    .font(.system(size: 17, weight: .semibold))
+    private func status(now: Date) -> some View {
+        switch engine.status.phase {
+        case .recording:
+            VStack(spacing: 4) {
+                Text(Duration.seconds(max(0, now.timeIntervalSince(engine.status.startedAt ?? now))).clock)
+                    .font(.inter(20, 500).monospacedDigit())
+                    .foregroundStyle(Hum.ink)
+                Text("Tap to stop. To dictate into another app, switch back to it and keep talking.")
+                    .font(.humSmall).foregroundStyle(Hum.ink2).multilineTextAlignment(.center)
+                Button("Cancel") { engine.cancelFromApp() }
+                    .buttonStyle(.humSecondary)
+                    .padding(.top, 8)
             }
-            Text(engine.isOn
-                 ? "Tap the microphone on the Hum keyboard to dictate. Turns off in \(remaining(until: engine.status.expires, now: now))."
-                 : "Tap the microphone on the Hum keyboard in any app. Hum opens for a moment, then you go back and talk.")
-                .foregroundStyle(Theme.secondary)
-        }
-    }
-
-    // MARK: - Setup
-
-    private var setupSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("SETUP")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .tracking(0.6)
-                .foregroundStyle(Theme.secondary)
-                .padding(.leading, 4)
-            Panel(padding: 0) {
-                VStack(spacing: 0) {
-                    SetupRow(title: "Microphone", done: !engine.micDenied && micAllowed,
-                             doneLabel: "Allowed", action: engine.micDenied ? "Open Settings" : "Allow") {
-                        if engine.micDenied { openSettings() } else { engine.turnOnWithoutRecording() }
+        case .transcribing:
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Writing…").font(.humLabel).foregroundStyle(Hum.ink)
+            }
+        default:
+            VStack(spacing: 12) {
+                if engine.status.phase == .finished, let text = engine.lastTranscript {
+                    Text(text)
+                        .font(.humBody)
+                        .foregroundStyle(Hum.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Hum.box, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button(copied ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = text
+                        copied = true
                     }
-                    Divider().overlay(Theme.hairline).padding(.leading, 16)
-                    SetupRow(title: "Hum keyboard", done: setup.keyboardAdded, doneLabel: "Added", action: "Add") { openSettings() }
-                    Divider().overlay(Theme.hairline).padding(.leading, 16)
-                    SetupRow(title: "Allow Full Access", done: setup.fullAccess, doneLabel: "On", action: "Turn on") { openSettings() }
-                    Divider().overlay(Theme.hairline).padding(.leading, 16)
-                    SetupRow(title: "OpenRouter key", done: setup.hasKey, doneLabel: "Saved",
-                             action: pasteFailed ? "Copy a key first" : "Paste") {
-                        pasteFailed = !setup.savePastedKey(UIPasteboard.general.string)
+                    .buttonStyle(.humSecondary)
+                } else {
+                    Text("Tap to dictate. The text is copied, ready to paste.")
+                        .font(.humSmall).foregroundStyle(Hum.ink2).multilineTextAlignment(.center)
+                }
+                if let error = engine.status.error {
+                    Text(error).font(.humSmall).foregroundStyle(Hum.red).multilineTextAlignment(.center)
+                }
+                if engine.isOn {
+                    HStack(spacing: 8) {
+                        Circle().fill(Hum.blue).frame(width: 7, height: 7)
+                        Text("Keyboard microphone on · turns off in \(Duration.seconds(max(0, engine.status.expires.timeIntervalSince(now))).clock)")
+                            .font(.humMeta).foregroundStyle(Hum.ink2).monospacedDigit()
+                        Button("Turn off") { engine.turnOff() }
+                            .font(.inter(13, 500)).foregroundStyle(Hum.ink)
                     }
                 }
             }
-            if !setup.keyboardAdded || !setup.fullAccess {
-                Text("Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
-                    .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - History
+
+    @ViewBuilder
+    private var recent: some View {
+        let dictations = library.dictations
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("History").font(.humHeading).foregroundStyle(Hum.ink)
+                Spacer()
+                if dictations.count > 8 {
+                    Button { router.homePath.append(.history) } label: {
+                        HStack(spacing: 2) {
+                            Text("View all")
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        }
+                        .font(.inter(15, 500)).foregroundStyle(Hum.ink2)
+                    }
+                }
+            }
+            if dictations.isEmpty {
+                Box {
+                    EmptyState(icon: "waveform", title: "No transcriptions yet",
+                               message: "What you dictate here or with the Hum keyboard shows up here.")
+                }
+            } else {
+                DictationList(items: Array(dictations.prefix(8)))
             }
         }
     }
-
-    private var micAllowed: Bool { AVAudioApplication.shared.recordPermission == .granted }
-
-    private func openSettings() {
-        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-    }
-
-    private func elapsed(since start: Date?, now: Date) -> String {
-        Duration.seconds(max(0, now.timeIntervalSince(start ?? now))).clock
-    }
-
-    private func remaining(until end: Date, now: Date) -> String {
-        Duration.seconds(max(0, end.timeIntervalSince(now))).clock
-    }
 }
 
-// MARK: - Pieces
+// MARK: - Record button
 
-struct Panel<Content: View>: View {
-    var padding: CGFloat = 16
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.04), radius: 1, y: 1)
-    }
-}
-
-struct PillButton: View {
-    enum Style { case primary, secondary }
-    let title: String
-    let style: Style
+/// The big round button: ink with a microphone, red with a stop square while recording.
+struct RecordButton: View {
+    let phase: DictationStatus.Phase
+    let level: Float
     let action: () -> Void
-
-    init(_ title: String, style: Style, action: @escaping () -> Void) {
-        self.title = title
-        self.style = style
-        self.action = action
-    }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, weight: .medium))
-                .padding(.horizontal, 16)
-                .frame(height: 40)
-                .foregroundStyle(style == .primary ? Theme.onInk : Theme.ink)
-                .background(style == .primary ? Theme.ink : Theme.frame, in: Capsule())
+            ZStack {
+                Circle()
+                    .fill(phase == .recording ? Hum.red : Hum.ink)
+                    .frame(width: 84, height: 84)
+                if phase == .recording {
+                    Circle()
+                        .stroke(Hum.red.opacity(0.25), lineWidth: 8)
+                        .frame(width: 84 + CGFloat(level) * 28, height: 84 + CGFloat(level) * 28)
+                        .animation(.easeOut(duration: 0.12), value: level)
+                    RoundedRectangle(cornerRadius: 5).fill(.white).frame(width: 26, height: 26)
+                } else if phase == .transcribing {
+                    ProgressView().tint(Hum.onInk)
+                } else {
+                    Image(systemName: "mic.fill").font(.system(size: 30, weight: .medium)).foregroundStyle(Hum.onInk)
+                }
+            }
+            .frame(width: 112, height: 112)
+            .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .disabled(phase == .transcribing)
+        .accessibilityLabel(phase == .recording ? "Stop dictating" : "Dictate")
+        .sensoryFeedback(.impact(weight: .medium), trigger: phase == .recording)
     }
+}
+
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(Hum.animation, value: configuration.isPressed)
+    }
+}
+
+// MARK: - Dictation list
+
+/// Dictations grouped by day, one box per day.
+struct DictationList: View {
+    let items: [HistoryItem]
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var router: AppRouter
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Labels.groupedByDay(items), id: \.day) { group in
+                Box(title: group.day) {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { RowDivider() }
+                        Button { router.homePath.append(.dictation(item.id)) } label: {
+                            DictationRow(item: item)
+                        }
+                        .buttonStyle(RowPress())
+                        .contextMenu {
+                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.transcript }
+                            Button("Delete", systemImage: "trash", role: .destructive) { library.delete(item.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct DictationRow: View {
+    let item: HistoryItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.transcript)
+                .font(.humBody)
+                .foregroundStyle(Hum.ink)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Text(meta).font(.humMeta).foregroundStyle(Hum.ink3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    private var meta: String {
+        var parts = [Labels.time(item.date), "\(item.wordCount) \(item.wordCount == 1 ? "word" : "words")"]
+        if item.fromSync == true { parts.append("From your Mac") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Rows highlight softly while pressed.
+struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(configuration.isPressed ? Hum.plate : .clear)
+    }
+}
+
+// MARK: - All history
+
+struct HistoryView: View {
+    @EnvironmentObject private var library: Library
+    @State private var query = ""
+    @State private var confirmClear = false
+
+    var body: some View {
+        Page(title: "History") {
+            let items = filtered
+            if items.isEmpty {
+                Box {
+                    if query.isEmpty {
+                        EmptyState(icon: "waveform", title: "No transcriptions yet",
+                                   message: "What you dictate here or with the Hum keyboard shows up here.")
+                    } else {
+                        EmptyState(icon: "magnifyingglass", title: "No matches", message: "Nothing you dictated contains “\(query)”.")
+                    }
+                }
+            } else {
+                DictationList(items: items)
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic))
+        .toolbar {
+            if !library.dictations.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Clear All") { confirmClear = true }
+                }
+            }
+        }
+        .alert("Clear All", isPresented: $confirmClear) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear All", role: .destructive) { library.deleteAllDictations() }
+        } message: {
+            Text("This removes your saved transcripts from this iPhone.")
+        }
+    }
+
+    private var filtered: [HistoryItem] {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return library.dictations }
+        return library.dictations.filter { item in
+            words.allSatisfy { item.transcript.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        }
+    }
+}
+
+struct DictationDetailView: View {
+    let id: UUID
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        Page(title: "Dictation") {
+            if let item = library.item(id) {
+                Text(Labels.meta(item)).font(.humSmall).foregroundStyle(Hum.ink2)
+                Text(item.transcript)
+                    .font(.humBody)
+                    .foregroundStyle(Hum.ink)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Button(copied ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = item.transcript
+                        copied = true
+                    }
+                    .buttonStyle(.humPrimary)
+                    ShareLink(item: item.transcript) { Text("Share") }
+                        .buttonStyle(.humSecondary)
+                    Spacer()
+                    Button("Delete") {
+                        library.delete(id)
+                        dismiss()
+                    }
+                    .buttonStyle(.humDanger)
+                }
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Setup
+
+/// Shown on Home until Hum is ready: microphone, keyboard, Full Access, speech.
+struct SetupBox: View {
+    @EnvironmentObject private var engine: DictationEngine
+    @EnvironmentObject private var setup: SetupState
+    @EnvironmentObject private var router: AppRouter
+
+    var body: some View {
+        Box(title: "Setup", footer: setup.keyboardReady ? nil
+            : "Settings opens on Hum. Tap Keyboards, turn on Hum and Allow Full Access. Full Access only lets the keyboard talk to this app; Hum never sees what you type.") {
+            SetupRows()
+            RowDivider()
+            SetupRow(title: "Speech to text", done: setup.hasSpeech, doneLabel: "Ready", action: "Set up") {
+                router.tab = .settings
+            }
+        }
+    }
+}
+
+/// Microphone, keyboard and Full Access rows, used on Home and in Settings.
+struct SetupRows: View {
+    @EnvironmentObject private var engine: DictationEngine
+    @EnvironmentObject private var setup: SetupState
+
+    var body: some View {
+        SetupRow(title: "Microphone", done: !engine.micDenied && micAllowed,
+                 doneLabel: "Allowed", action: engine.micDenied ? "Open Settings" : "Allow") {
+            if engine.micDenied { openSystemSettings() } else { engine.turnOnWithoutRecording() }
+        }
+        RowDivider()
+        SetupRow(title: "Hum keyboard", done: setup.keyboardAdded, doneLabel: "Added", action: "Add") { openSystemSettings() }
+        RowDivider()
+        SetupRow(title: "Allow Full Access", done: setup.fullAccess, doneLabel: "On", action: "Turn on") { openSystemSettings() }
+    }
+
+    private var micAllowed: Bool {
+        #if DEBUG
+        if SnapshotDirector.isActive { return true }
+        #endif
+        return AVAudioApplication.shared.recordPermission == .granted
+    }
+}
+
+func openSystemSettings() {
+    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
 }
 
 struct SetupRow: View {
@@ -196,22 +376,22 @@ struct SetupRow: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.system(size: 15))
+            Text(title).font(.humBody).foregroundStyle(Hum.ink)
             Spacer()
             if done {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
                     Text(doneLabel)
                 }
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.green)
+                .font(.humBody)
+                .foregroundStyle(Hum.green)
             } else {
                 Button(action, action: perform)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.blue)
+                    .font(.inter(16, 500))
+                    .foregroundStyle(Hum.blue)
             }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 48)
+        .frame(minHeight: 52)
     }
 }

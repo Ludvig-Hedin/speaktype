@@ -164,6 +164,10 @@ final class DictationEngine: ObservableObject {
               handledRequests.insert(id).inserted else { return }
         starting = true
         defer { starting = false }
+        guard !MeetingRecorder.shared.isActive else {
+            publishFailure("A meeting is recording. Stop it in Hum to dictate.", request: id)
+            return
+        }
         guard await ensureMicrophone() else { return }
         let format = engine.inputNode.outputFormat(forBus: 0)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(id.uuidString).m4a")
@@ -231,20 +235,22 @@ final class DictationEngine: ObservableObject {
 
     private func transcribe(_ url: URL, request id: UUID) async {
         defer { try? FileManager.default.removeItem(at: url) }
-        guard let key = KeyStore.openRouterKey else {
-            publishFailure(Transcriber.Failure.noKey.message, request: id)
-            return
-        }
+        let started = status.startedAt ?? Date()
+        let duration = Date().timeIntervalSince(started)
         do {
-            let text = try await Transcriber(key: key).transcribe(url)
+            let raw = try await TranscriptionRouter.shared.transcribe(url)
+            guard !Task.isCancelled, status.requestID == id else { return }
+            let text = await TextModel.polish(raw)
             guard !Task.isCancelled, status.requestID == id else { return }
             lastTranscript = text
+            Library.shared.add(HistoryItem(id: id, date: started, kind: .dictation, transcript: text, duration: duration))
             publish(DictationStatus(phase: .finished, requestID: id, text: text,
                                     expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
+            HumSync.shared.dictationAdded()
         } catch {
             guard !Task.isCancelled, status.requestID == id else { return }
-            let failure = error as? Transcriber.Failure ?? .server(0)
-            publishFailure(failure.message, request: id)
+            let message = (error as? LocalizedError)?.errorDescription ?? "Transcription failed. Try again."
+            publishFailure(message, request: id)
         }
     }
 
@@ -356,3 +362,14 @@ final class RecordingSink: @unchecked Sendable {
         return min(1, max(0, (db + 50) / 40))
     }
 }
+
+#if DEBUG
+extension DictationEngine {
+    /// Screenshots only: shows a state without touching the microphone or the keyboard.
+    func setPreview(_ status: DictationStatus, transcript: String?) {
+        self.status = status
+        lastTranscript = transcript
+        level = status.phase == .recording ? 0.5 : 0
+    }
+}
+#endif
