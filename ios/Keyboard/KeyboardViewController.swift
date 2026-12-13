@@ -27,6 +27,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        model.disappear()
         model.appear()
     }
 
@@ -36,7 +37,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// Keyboards can't call `UIApplication.open`; the app object in the responder chain can.
-    func openHostApp(_ url: URL) -> Bool {
+    /// `completion` reports whether iOS actually opened the link.
+    @discardableResult
+    func openHostApp(_ url: URL, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
         let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let current = responder {
@@ -45,11 +48,14 @@ final class KeyboardViewController: UIInputViewController {
                     AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?
                 ) -> Void
                 let open = unsafeBitCast(application.method(for: selector), to: Open.self)
-                open(application, selector, url as NSURL, NSDictionary(), nil)
+                open(application, selector, url as NSURL, NSDictionary()) { opened in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { completion(opened) } }
+                }
                 return true
             }
             responder = current.next
         }
+        completion(false)
         return false
     }
 }

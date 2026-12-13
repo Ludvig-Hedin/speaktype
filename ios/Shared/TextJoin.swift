@@ -1,14 +1,18 @@
 import Foundation
 
 /// How a transcript joins the text already in the field: one space between words, none at
-/// the start, after an opening bracket, or before punctuation.
+/// the start, inside an opening bracket or quote, or before punctuation.
 enum TextJoin {
     static func insertion(for transcript: String, before context: String?) -> String {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "" }
-        guard let last = context?.last, !last.isWhitespace,
-              !["(", "[", "{", "\"", "“", "/", "@", "#"].contains(last),
-              let first = text.first, !",.;:!?)]}”".contains(first) else { return text }
+        guard !text.isEmpty, let context, let last = context.last, !last.isWhitespace,
+              let first = text.first, !",.;:!?)]}”’".contains(first) else { return text }
+        if "([{“‘/@#".contains(last) { return text }
+        // " and ” open and close alike: an odd count means the last one opened a quote.
+        if last == "\"" || last == "”" {
+            let quotes = context.filter { $0 == last }.count
+            if quotes % 2 == 1 { return text }
+        }
         return " " + text
     }
 }

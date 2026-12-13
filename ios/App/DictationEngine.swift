@@ -12,6 +12,8 @@ final class DictationEngine: ObservableObject {
     static let idleWindow: TimeInterval = 5 * 60
     /// One dictation is capped so a forgotten recording never runs for ever.
     static let maxRecording: TimeInterval = 10 * 60
+    /// A link from the keyboard counts only if its request is this fresh.
+    static let linkWindow: TimeInterval = 20
 
     @Published private(set) var status = DictationStatus.off
     @Published private(set) var level: Float = 0
@@ -19,38 +21,52 @@ final class DictationEngine: ObservableObject {
     @Published var micDenied = false
 
     private let engine = AVAudioEngine()
-    private var file: AVAudioFile?
+    private let sink = RecordingSink()
     private var fileURL: URL?
     private var heartbeat: Timer?
     private var observer: SignalObserver?
     private var handledRequests: Set<UUID> = []
+    private var starting = false
     private var transcription: Task<Void, Never>?
-    private var lastLevelWrite = Date.distantPast
-    private var interruption: NSObjectProtocol?
+    private var notifications: [NSObjectProtocol] = []
 
     private init() {
         observer = SignalObserver(Bridge.requestName) { [weak self] in self?.handleRequest() }
-        interruption = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        notifications.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                     == AVAudioSession.InterruptionType.began.rawValue else { return }
             MainActor.assumeIsolated { self?.turnOff(reason: "A call or another app took the microphone.") }
+        })
+        // Headphones connecting or disconnecting stop the engine and can change its format.
+        notifications.append(center.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restartAfterRouteChange() }
+        })
+        sink.onLevel = { level in
+            Task { @MainActor in DictationEngine.shared.level = level }
         }
         // A previous run may have died with the microphone "on"; say so honestly.
         publish(.off)
     }
 
-    var isOn: Bool { status.phase != .off }
+    var isOn: Bool { engine.isRunning && status.phase != .off }
 
     // MARK: - Opening from the keyboard
 
-    /// `hum://dictate?request=<id>`: the keyboard had no live microphone, so it opened Hum.
-    /// Start recording at once, so you can talk while switching back.
+    /// `hum://dictate?request=<id>`: the keyboard had no live microphone, so it wrote a start
+    /// request to the shared Keychain and opened Hum. Record only when that request is real and
+    /// fresh, so no other app or web page can turn the microphone on through the link.
     func handle(_ url: URL) {
-        guard url.scheme == Bridge.urlScheme, url.host == "dictate" else { return }
-        let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first { $0.name == "request" }?.value.flatMap(UUID.init) ?? UUID()
+        guard url.scheme == Bridge.urlScheme, url.host == "dictate",
+              let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "request" })?.value.flatMap(UUID.init),
+              let request = Bridge.read(DictationRequest.self, from: Bridge.requestName),
+              request.id == id, request.action == .start,
+              abs(Date().timeIntervalSince(request.sent)) < Self.linkWindow else { return }
         Task { await startRecording(id) }
     }
 
@@ -75,11 +91,11 @@ final class DictationEngine: ObservableObject {
 
     private func handleRequest() {
         guard let request = Bridge.read(DictationRequest.self, from: Bridge.requestName),
-              Date().timeIntervalSince(request.sent) < 15,
-              handledRequests.insert(request.id).inserted || request.action != .start else { return }
+              abs(Date().timeIntervalSince(request.sent)) < 15 else { return }
         switch request.action {
         case .start:
-            guard status.phase == .ready || status.phase == .finished || status.phase == .failed else { return }
+            // With the microphone off, the keyboard opens Hum by link instead.
+            guard engine.isRunning else { return }
             Task { await startRecording(request.id) }
         case .stop:
             stopRecording(request.id)
@@ -97,72 +113,68 @@ final class DictationEngine: ObservableObject {
             return false
         }
         micDenied = false
-        let session = AVAudioSession.sharedInstance()
         do {
+            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default,
                                     options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                self?.receive(buffer)
-            }
-            engine.prepare()
-            try engine.start()
+            try startEngine()
         } catch {
             turnOff(reason: "Couldn't turn on the microphone.")
             return false
         }
         startHeartbeat()
-        publish(DictationStatus(phase: .ready, expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
+        if status.phase == .off {
+            publish(DictationStatus(phase: .ready, expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
+        }
         return true
     }
 
-    /// Runs on the audio thread.
-    nonisolated private func receive(_ buffer: AVAudioPCMBuffer) {
-        let level = Self.rms(buffer)
-        Task { @MainActor in
-            guard let file = self.file else { return }
-            do { try file.write(from: buffer) } catch { self.failRecording("Recording failed.") }
-            self.level = level
-            if Date().timeIntervalSince(self.lastLevelWrite) > 0.1 {
-                self.lastLevelWrite = Date()
-                Bridge.writeLevel(level)
-            }
-        }
+    private func startEngine() throws {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        let format = input.outputFormat(forBus: 0)
+        let sink = sink
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in sink.receive(buffer) }
+        engine.prepare()
+        try engine.start()
     }
 
-    nonisolated private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
-        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        var sum: Float = 0
-        for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
-        let rms = sqrt(sum / Float(buffer.frameLength))
-        // Speech sits around -40...-10 dBFS; map that to 0...1.
-        let db = 20 * log10(max(rms, 0.000_01))
-        return min(1, max(0, (db + 50) / 40))
+    private func restartAfterRouteChange() {
+        guard status.phase != .off else { return }
+        // Keep what was said so far: finish the recording before the format can change.
+        if status.phase == .recording { stopRecording(status.requestID) }
+        do {
+            try startEngine()
+        } catch {
+            turnOff(reason: "The microphone changed. Open Hum to turn it on again.")
+        }
     }
 
     // MARK: - Recording
 
     private func startRecording(_ id: UUID) async {
-        guard status.phase != .recording, status.phase != .transcribing else { return }
+        guard !starting, status.phase != .recording, status.phase != .transcribing,
+              handledRequests.insert(id).inserted else { return }
+        starting = true
+        defer { starting = false }
         guard await ensureMicrophone() else { return }
         let format = engine.inputNode.outputFormat(forBus: 0)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(id.uuidString).m4a")
         do {
-            file = try AVAudioFile(forWriting: url, settings: [
+            let file = try AVAudioFile(forWriting: url, settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: format.sampleRate,
                 AVNumberOfChannelsKey: format.channelCount,
                 AVEncoderBitRateKey: 48_000,
             ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
             fileURL = url
+            sink.begin(file)
         } catch {
+            try? FileManager.default.removeItem(at: url)
             publishFailure("Couldn't start recording.", request: id)
             return
         }
-        handledRequests.insert(id)
         let now = Date()
         publish(DictationStatus(phase: .recording, requestID: id, startedAt: now,
                                 expires: now.addingTimeInterval(Self.maxRecording), heartbeat: now))
@@ -170,10 +182,15 @@ final class DictationEngine: ObservableObject {
 
     private func stopRecording(_ id: UUID?) {
         guard status.phase == .recording, let id, status.requestID == id, let url = fileURL else { return }
-        file = nil  // closes the file
+        let failed = sink.end()
         fileURL = nil
         level = 0
         Bridge.writeLevel(0)
+        guard !failed else {
+            try? FileManager.default.removeItem(at: url)
+            publishFailure("Recording failed. Try again.", request: id)
+            return
+        }
         publish(DictationStatus(phase: .transcribing, requestID: id, startedAt: status.startedAt,
                                 expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
         transcription = Task { await transcribe(url, request: id) }
@@ -183,17 +200,12 @@ final class DictationEngine: ObservableObject {
         guard status.requestID == id, status.phase == .recording || status.phase == .transcribing else { return }
         transcription?.cancel()
         discardFile()
-        publishReady()
-    }
-
-    private func failRecording(_ message: String) {
-        guard status.phase == .recording else { return }
-        discardFile()
-        publishFailure(message, request: status.requestID)
+        publish(DictationStatus(phase: engine.isRunning ? .ready : .off,
+                                expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
     }
 
     private func discardFile() {
-        file = nil
+        _ = sink.end()
         if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
         fileURL = nil
         level = 0
@@ -212,32 +224,29 @@ final class DictationEngine: ObservableObject {
             lastTranscript = text
             publish(DictationStatus(phase: .finished, requestID: id, text: text,
                                     expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
-        } catch let failure as Transcriber.Failure {
-            guard !Task.isCancelled else { return }
-            publishFailure(failure.message, request: id)
         } catch {
-            guard !Task.isCancelled else { return }
-            publishFailure(Transcriber.Failure.server(0).message, request: id)
+            guard !Task.isCancelled, status.requestID == id else { return }
+            let failure = error as? Transcriber.Failure ?? .server(0)
+            publishFailure(failure.message, request: id)
         }
     }
 
     // MARK: - Status
 
+    /// Turns the microphone off. A dictation in progress is still written down: the
+    /// recording so far is transcribed and a running transcription finishes.
     func turnOff(reason: String? = nil) {
-        transcription?.cancel()
-        discardFile()
+        if status.phase == .recording { stopRecording(status.requestID) }
+        if status.phase == .recording { discardFile() }
         heartbeat?.invalidate()
         heartbeat = nil
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard status.phase != .transcribing else { return }
         var off = DictationStatus.off
         off.error = reason
         publish(off)
-    }
-
-    private func publishReady() {
-        publish(DictationStatus(phase: .ready, expires: Date().addingTimeInterval(Self.idleWindow), heartbeat: Date()))
     }
 
     private func publishFailure(_ message: String, request: UUID?) {
@@ -261,10 +270,58 @@ final class DictationEngine: ObservableObject {
                 }
                 var beat = self.status
                 beat.heartbeat = Date()
-                // Quiet writes: the keyboard reads the heartbeat when it looks, no notification.
+                // Quiet write: the keyboard reads the heartbeat when it looks, no notification.
                 self.status = beat
                 Bridge.write(beat, to: Bridge.statusName)
             }
         }
+    }
+}
+
+/// Writes microphone buffers to the open file on the audio thread and reports the level.
+/// Only the lock-protected file crosses threads; buffers never leave the tap callback.
+final class RecordingSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var failed = false
+    private var lastLevel = Date.distantPast
+    var onLevel: (@Sendable (Float) -> Void)?
+
+    func begin(_ file: AVAudioFile) {
+        lock.withLock {
+            self.file = file
+            failed = false
+        }
+    }
+
+    /// Closes the file. Returns true when a write failed along the way.
+    func end() -> Bool {
+        lock.withLock {
+            file = nil
+            return failed
+        }
+    }
+
+    func receive(_ buffer: AVAudioPCMBuffer) {
+        let recording: Bool = lock.withLock {
+            guard let file else { return false }
+            do { try file.write(from: buffer) } catch { failed = true }
+            return true
+        }
+        guard recording, Date().timeIntervalSince(lastLevel) > 0.1 else { return }
+        lastLevel = Date()
+        let level = Self.level(buffer)
+        Bridge.writeLevel(level)
+        onLevel?(level)
+    }
+
+    private static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var sum: Float = 0
+        for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
+        let rms = sqrt(sum / Float(buffer.frameLength))
+        // Speech sits around -40...-10 dBFS; map that to 0...1.
+        let db = 20 * log10(max(rms, 0.000_01))
+        return min(1, max(0, (db + 50) / 40))
     }
 }

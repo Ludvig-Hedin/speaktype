@@ -18,13 +18,19 @@ final class KeyboardModel: ObservableObject {
 
     @Published private(set) var mode: Mode = .idle
     @Published private(set) var level: Float = 0
+    @Published private(set) var micIsLive = false
     /// A finished dictation nobody typed yet (stopped from the app, or the field closed).
     @Published private(set) var waitingText: String?
 
     private weak var controller: KeyboardViewController?
     private var observer: SignalObserver?
     private var timer: Timer?
+    private var timerInterval: TimeInterval = 0
     private var flash: Task<Void, Never>?
+    private var waitingID: UUID?
+    /// Dictations this keyboard watched while it was on screen. Only those are typed in
+    /// automatically, so a result never lands in a field you opened afterwards.
+    private var watched: Set<UUID> = []
     private let defaults = UserDefaults.standard
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -42,16 +48,27 @@ final class KeyboardModel: ObservableObject {
             try? Bridge.send(KeyboardReport(fullAccess: true, seen: Date()), to: Bridge.keyboardName)
         }
         observer = SignalObserver(Bridge.statusName) { [weak self] in self?.refresh() }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
         refresh()
     }
 
     func disappear() {
         timer?.invalidate()
         timer = nil
+        timerInterval = 0
         observer = nil
+        watched = []
+        flash?.cancel()
+        if mode == .inserted { mode = .idle }
+    }
+
+    /// Fast while recording (level bars), slow otherwise (heartbeat and expiry only).
+    private func schedule(_ interval: TimeInterval) {
+        guard interval != timerInterval else { return }
+        timer?.invalidate()
+        timerInterval = interval
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
     }
 
     // MARK: - Persisted pending request (the keyboard is rebuilt when you switch apps)
@@ -80,23 +97,29 @@ final class KeyboardModel: ObservableObject {
     func micTapped() {
         haptic.impactOccurred()
         guard hasFullAccess else {
-            openHum(UUID(), record: false)
+            _ = controller?.openHostApp(URL(string: "\(Bridge.urlScheme)://setup")!) { _ in }
             return
         }
         switch mode {
         case .recording:
-            guard let id = pending else { return }
-            send(.stop, id)
+            if let id = pending { send(.stop, id) }
         case .opening, .starting, .transcribing:
             return
         default:
             let id = UUID()
             pending = id
+            watched.insert(id)
+            // Written first in both cases: the app only records for a request it can find here.
+            guard send(.start, id) else { return }
             if Bridge.status.isLive {
-                send(.start, id)
-                mode = .starting
+                set(.starting)
             } else {
-                openHum(id, record: true)
+                set(.opening)
+                controller?.openHostApp(Bridge.dictateURL(request: id)) { [weak self] opened in
+                    guard !opened, let self, self.pending == id else { return }
+                    self.pending = nil
+                    self.show(.failed("Open the Hum app to turn on the microphone."))
+                }
             }
         }
     }
@@ -104,20 +127,21 @@ final class KeyboardModel: ObservableObject {
     func cancelTapped() {
         if let id = pending { send(.cancel, id) }
         pending = nil
-        mode = .idle
+        set(.idle)
     }
 
     func insertWaiting() {
-        let status = Bridge.status
-        guard let text = waitingText, let id = status.requestID else { return }
+        guard let text = waitingText, let id = waitingID else { return }
         type(text)
         consume(id)
         waitingText = nil
+        waitingID = nil
     }
 
     func dismissWaiting() {
-        if let id = Bridge.status.requestID { consume(id) }
+        if let id = waitingID { consume(id) }
         waitingText = nil
+        waitingID = nil
     }
 
     func space() { controller?.textDocumentProxy.insertText(" ") }
@@ -125,24 +149,16 @@ final class KeyboardModel: ObservableObject {
     func delete() { controller?.textDocumentProxy.deleteBackward() }
     func nextKeyboard() { controller?.advanceToNextInputMode() }
 
-    private func openHum(_ id: UUID, record: Bool) {
-        let url = record ? Bridge.dictateURL(request: id) : URL(string: "\(Bridge.urlScheme)://setup")!
-        sentAt = Date()
-        if controller?.openHostApp(url) == true {
-            mode = record ? .opening : mode
-        } else {
-            pending = nil
-            show(.failed("Open the Hum app to turn on the microphone."))
-        }
-    }
-
-    private func send(_ action: DictationRequest.Action, _ id: UUID) {
+    @discardableResult
+    private func send(_ action: DictationRequest.Action, _ id: UUID) -> Bool {
         sentAt = Date()
         do {
             try Bridge.send(DictationRequest(id: id, action: action, sent: Date()), to: Bridge.requestName)
+            return true
         } catch {
             pending = nil
             show(.failed("Couldn't reach Hum. Open the app once."))
+            return false
         }
     }
 
@@ -156,77 +172,101 @@ final class KeyboardModel: ObservableObject {
     // MARK: - Status
 
     private func tick() {
-        if case .recording = mode { level = Bridge.readLevel() } else if level != 0 { level = 0 }
+        if case .recording = mode {
+            let new = Bridge.readLevel()
+            if abs(new - level) > 0.01 { level = new }
+        } else if level != 0 {
+            level = 0
+        }
         refresh()
+    }
+
+    private func set(_ new: Mode) {
+        if mode != new { mode = new }
+        if case .recording = new { schedule(0.1) } else { schedule(0.5) }
     }
 
     func refresh() {
         guard hasFullAccess else {
-            mode = .needsAccess
+            set(.needsAccess)
             return
         }
         let status = Bridge.status
+        let live = status.isLive
+        if micIsLive != live { micIsLive = live }
+
+        // A dictation started elsewhere (the Hum app, or an earlier keyboard): take it over,
+        // so this keyboard can always stop what is recording.
+        if pending == nil, live, let id = status.requestID,
+           status.phase == .recording || status.phase == .transcribing {
+            pending = id
+            sentAt = Date()
+        }
 
         if let id = pending, status.requestID == id {
             switch status.phase {
             case .recording:
+                watched.insert(id)
                 if mode == .opening || mode == .starting { haptic.impactOccurred(intensity: 0.7) }
-                if case .recording = mode {} else { mode = .recording(since: status.startedAt ?? Date()) }
+                if case .recording = mode {} else { set(.recording(since: status.startedAt ?? Date())) }
                 return
             case .transcribing:
-                mode = .transcribing
+                watched.insert(id)
+                set(.transcribing)
                 return
             case .finished:
                 pending = nil
-                consume(id)
-                if let text = status.text { type(text) }
-                show(.inserted)
-                return
+                if watched.contains(id), !isConsumed(id), let text = status.text {
+                    consume(id)
+                    type(text)
+                    show(.inserted)
+                    return
+                }
+                set(.idle)
             case .failed:
                 pending = nil
+                consume(id)
                 show(.failed(status.error ?? "Something went wrong. Try again."))
                 return
             case .ready, .off:
-                // Cancelled from the app, or the app went away.
                 pending = nil
-                mode = .idle
+                set(.idle)
             }
-        }
-
-        if pending != nil {
-            // Opening Hum or waiting for it to answer.
+        } else if pending != nil {
             let waited = Date().timeIntervalSince(sentAt ?? .distantPast)
-            if mode == .starting && waited > 4 || mode == .opening && waited > 30 {
-                pending = nil
+            let waiting = mode == .opening || mode == .starting
+            if waiting && (mode == .starting ? waited < 4 : waited < 30) { return }
+            // Nobody answered, or the dictation was cancelled from the app. A recording that
+            // starts later is still taken over above.
+            pending = nil
+            if waiting {
                 show(.failed("Hum didn't answer. Tap to try again."))
-            } else if mode != .opening && mode != .starting {
-                // A request from an earlier keyboard that never got an answer.
-                if waited > 30 || !status.isLive { pending = nil; mode = .idle } else { mode = .starting }
+                return
             }
-            return
+            set(.idle)
         }
 
-        if status.phase == .finished, !isConsumed(status.requestID), let text = status.text,
+        if status.phase == .finished, let id = status.requestID, !isConsumed(id), let text = status.text,
            Date().timeIntervalSince(status.heartbeat) < 120 {
-            waitingText = text
-        } else {
+            if waitingText != text { waitingText = text }
+            waitingID = id
+        } else if waitingText != nil {
             waitingText = nil
+            waitingID = nil
         }
         switch mode {
         case .inserted, .failed: break
-        default: mode = .idle
+        default: set(.idle)
         }
     }
 
     private func show(_ transient: Mode) {
-        mode = transient
+        set(transient)
         flash?.cancel()
         flash = Task { [weak self] in
             try? await Task.sleep(for: .seconds(transient == .inserted ? 1.2 : 3))
             guard !Task.isCancelled, let self, self.mode == transient else { return }
-            self.mode = .idle
+            self.set(.idle)
         }
     }
-
-    var micIsLive: Bool { Bridge.status.isLive }
 }
