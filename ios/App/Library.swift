@@ -57,6 +57,12 @@ final class Library: ObservableObject {
 
     func item(_ id: UUID) -> HistoryItem? { items.first { $0.id == id } }
 
+    /// The interrupted items, once: a later failure is not retried by itself again.
+    func takeInterrupted() -> [UUID] {
+        defer { interrupted = [] }
+        return interrupted
+    }
+
     // MARK: - Changes
 
     func add(_ item: HistoryItem) {
@@ -83,6 +89,14 @@ final class Library: ObservableObject {
         if item.isMeetingLike { tombstones[id.uuidString] = Date() }
         let folder = folderURL(id)
         saveQueue.async { try? FileManager.default.removeItem(at: folder) }
+        save()
+    }
+
+    /// After signing out: removes what other devices sent and the deletion marks, so none of
+    /// it reaches another account. What was recorded on this iPhone stays.
+    func forgetSynced() {
+        items.removeAll { $0.fromSync == true }
+        tombstones = [:]
         save()
     }
 

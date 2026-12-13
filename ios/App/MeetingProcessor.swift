@@ -40,7 +40,7 @@ final class MeetingProcessor: ObservableObject {
 
     /// Continues everything that was stopped by a closed app or lost background time.
     func resumeAll() {
-        for id in library.interrupted { process(id) }
+        for id in library.takeInterrupted() { process(id) }
         for item in library.meetings where item.isProcessing == true && running[item.id] == nil { process(item.id) }
     }
 

@@ -51,6 +51,9 @@ final class HumSync: ObservableObject {
             historyEnabled = false
             defaults.set(false, forKey: Key.historyEnabled)
             status = .idle
+            // What came from that account stays with it, so a different account signing in
+            // next never receives it.
+            Library.shared.forgetSynced()
             return
         }
         schedule(after: 0)

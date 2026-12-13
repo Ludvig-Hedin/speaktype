@@ -428,9 +428,13 @@ struct MarkdownText: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Bold and italics only. Links are dropped: a summary is model output and must not
+    /// carry a tappable address.
     private func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+        var attributed = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
+        for run in attributed.runs where run.link != nil { attributed[run.range].link = nil }
+        return attributed
     }
 }
 

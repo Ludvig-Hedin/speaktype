@@ -13,6 +13,7 @@ enum TranscriptionError: LocalizedError, Equatable {
     case humCloud(String)
     case localModelMissing
     case localFailed
+    case summaryNeedsModel
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,7 @@ enum TranscriptionError: LocalizedError, Equatable {
         case .humCloud(let message): return message
         case .localModelMissing: return "Download the speech model in Settings first."
         case .localFailed: return "The model on this iPhone couldn't write this down. Try again."
+        case .summaryNeedsModel: return "Summaries on this iPhone need Apple Intelligence turned on."
         }
     }
 
@@ -201,6 +203,8 @@ enum TextModel {
     }
 
     private static func cloudChat() -> CloudChat? {
+        // "On this iPhone" means nothing leaves the phone: no cloud polish or summaries either.
+        guard AppSettings.shared.route != .onDevice else { return nil }
         let router = TranscriptionRouter.shared
         let available = router.availability()
         if AppSettings.shared.route == .humCloud || available.keyedProviders.isEmpty, available.hasHumCloud,
@@ -217,7 +221,7 @@ enum TextModel {
     static func chat(system: String, user: String, timeout: TimeInterval, allowOnDevice: Bool) async throws -> String {
         guard let cloud = cloudChat() else {
             if allowOnDevice, OnDeviceText.isAvailable { return try await OnDeviceText.summarize(user, instruction: system) }
-            throw TranscriptionError.notSetUp
+            throw AppSettings.shared.route == .onDevice ? TranscriptionError.summaryNeedsModel : TranscriptionError.notSetUp
         }
         var request = URLRequest(url: cloud.url)
         request.httpMethod = "POST"

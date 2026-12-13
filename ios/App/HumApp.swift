@@ -28,6 +28,9 @@ struct HumApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     guard phase == .active else { return }
                     setup.refresh()
+                    #if DEBUG
+                    if SnapshotDirector.isActive { return }
+                    #endif
                     MeetingProcessor.shared.resumeAll()
                     Task {
                         await HumAccount.shared.refresh()
@@ -53,6 +56,8 @@ struct HumApp: App {
             router.tab = .files
             Task {
                 if let id = await MeetingProcessor.shared.importFile(url) { router.filesPath = [id] }
+                // iOS hands shared files over as a copy in Documents/Inbox; Hum has its own now.
+                if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
             }
             return
         }

@@ -186,3 +186,56 @@ final class TextJoinTests: XCTestCase {
         XCTAssertEqual(TextJoin.insertion(for: "x", before: nil), "x")
     }
 }
+
+final class SettingsSyncTests: XCTestCase {
+    func testStampMarksChangesAndRemovedWords() {
+        var known = SyncDocument()
+        known.settings["polishEnabled"] = SyncSetting(value: .bool(false), updatedAt: 1)
+        known.dictionary["Hum"] = SyncWord(deleted: false, updatedAt: 1)
+        known.dictionary["Old"] = SyncWord(deleted: false, updatedAt: 1)
+        let doc = SettingsSync.stamp(known: known, values: ["polishEnabled": .bool(true)], dictionaryText: "Hum\nLudvig", now: 50)
+        XCTAssertEqual(doc.settings["polishEnabled"], SyncSetting(value: .bool(true), updatedAt: 50))
+        XCTAssertEqual(doc.dictionary["Hum"]?.updatedAt, 1)
+        XCTAssertEqual(doc.dictionary["Ludvig"], SyncWord(deleted: false, updatedAt: 50))
+        XCTAssertEqual(doc.dictionary["Old"], SyncWord(deleted: true, updatedAt: 50))
+    }
+
+    func testFirstSyncLetsTheAccountWin() {
+        // The first stamp uses time 1, so whatever the Mac saved earlier wins.
+        let local = SettingsSync.stamp(known: SyncDocument(), values: ["spokenLanguage": .string("sv,en")], dictionaryText: "Phone", now: 1)
+        var remote = SyncDocument()
+        remote.settings["spokenLanguage"] = SyncSetting(value: .string("en"), updatedAt: 1_700_000_000_000)
+        let merged = SettingsSync.merge(local: local, remote: remote)
+        XCTAssertEqual(merged.settings["spokenLanguage"]?.value, .string("en"))
+        XCTAssertEqual(SettingsSync.outgoing(local: local, remote: remote).dictionary.keys.sorted(), ["Phone"])
+        XCTAssertTrue(SettingsSync.outgoing(local: local, remote: remote).settings.isEmpty)
+    }
+
+    func testTieGoesToTheAccountAndWordsIgnoreCapitals() {
+        var local = SyncDocument(), remote = SyncDocument()
+        local.settings["polishEnabled"] = SyncSetting(value: .bool(true), updatedAt: 5)
+        remote.settings["polishEnabled"] = SyncSetting(value: .bool(false), updatedAt: 5)
+        local.dictionary["polar"] = SyncWord(deleted: false, updatedAt: 3)
+        remote.dictionary["Polar"] = SyncWord(deleted: true, updatedAt: 4)
+        let merged = SettingsSync.merge(local: local, remote: remote)
+        XCTAssertEqual(merged.settings["polishEnabled"]?.value, .bool(false))
+        XCTAssertEqual(merged.dictionary.count, 1)
+        XCTAssertEqual(SettingsSync.dictionaryText(current: "polar\nHum", merged: merged), "")
+    }
+
+    func testDictionaryTextKeepsOrderAndAddsNewWordsLast() {
+        var merged = SyncDocument()
+        merged.dictionary = ["Hum": SyncWord(deleted: false, updatedAt: 1), "Ludvig": SyncWord(deleted: false, updatedAt: 1),
+                             "Convex": SyncWord(deleted: false, updatedAt: 9)]
+        XCTAssertEqual(SettingsSync.dictionaryText(current: "Ludvig\nHum", merged: merged), "Ludvig\nHum\nConvex")
+    }
+
+    func testDecodesTheServerShape() throws {
+        let json = #"{"settings":{"polishEnabled":{"value":true,"updatedAt":12},"hotkey":{"value":{"preset":"custom","keyCode":3},"updatedAt":4}},"dictionary":{"Hum":{"deleted":false,"updatedAt":2}},"historyEnabled":true,"historyEnabledUpdatedAt":7}"#
+        let doc = try JSONDecoder().decode(SyncDocument.self, from: Data(json.utf8))
+        XCTAssertEqual(doc.settings["polishEnabled"]?.value, .bool(true))
+        XCTAssertEqual(doc.historyEnabled, true)
+        XCTAssertEqual(doc.dictionary["Hum"]?.updatedAt, 2)
+        if case .object = doc.settings["hotkey"]?.value {} else { XCTFail("hotkey object") }
+    }
+}
