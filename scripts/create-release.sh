@@ -170,7 +170,18 @@ ditto "$APP_PATH" "$DMG_SRC/Hum.app"
 chmod 755 "$DMG_SRC"
 trap 'rm -rf "$DMG_SRC"' EXIT
 
-create-dmg \
+# Styling the DMG opens a Finder window on screen. With LAYOUT_DMG=<an earlier Hum DMG> its
+# window layout is copied instead, and nothing shows.
+QUIET=()
+if [ -n "$LAYOUT_DMG" ]; then
+  LAYOUT_MOUNT="$(mktemp -d)"
+  hdiutil attach "$LAYOUT_DMG" -nobrowse -readonly -mountpoint "$LAYOUT_MOUNT" >/dev/null
+  cp "$LAYOUT_MOUNT/.DS_Store" "$DMG_SRC/.DS_Store"
+  hdiutil detach "$LAYOUT_MOUNT" >/dev/null
+  QUIET=(--skip-jenkins)
+fi
+
+create-dmg ${QUIET[@]+"${QUIET[@]}"} \
   --volname "Hum" \
   --volicon "speaktype/Assets.xcassets/AppIcon.appiconset/icon_512x512.png" \
   --background "dmg-assets/dmg-background.png" \

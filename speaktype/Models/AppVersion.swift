@@ -32,11 +32,7 @@ extension AppVersion {
 
         self.version = cleanVersion
         self.buildNumber = "0"
-        let rawBody = release.body ?? ""
-        self.releaseNotes = rawBody
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        self.releaseNotes = Self.notes(fromMarkdown: release.body ?? "")
         // Prefer direct DMG asset download URL over the HTML release page
         let dmg = release.assets.first { $0.name.hasSuffix(".dmg") }
         self.downloadURL = dmg?.browserDownloadUrl ?? release.htmlUrl
@@ -44,6 +40,22 @@ extension AppVersion {
 
         let formatter = ISO8601DateFormatter()
         self.releaseDate = formatter.date(from: release.publishedAt) ?? Date()
+    }
+}
+
+extension AppVersion {
+    /// One entry per line of a release's Markdown, without the list marks (the update window
+    /// draws its own bullets), headings or GitHub's "Full Changelog" link.
+    static func notes(fromMarkdown body: String) -> [String] {
+        body.components(separatedBy: .newlines).compactMap { line in
+            var text = line.trimmingCharacters(in: .whitespaces)
+            guard !text.hasPrefix("#"), !text.hasPrefix("**Full Changelog**") else { return nil }
+            for mark in ["- ", "* ", "• "] where text.hasPrefix(mark) {
+                text = String(text.dropFirst(mark.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+            return text.isEmpty || text == "-" ? nil : text
+        }
     }
 }
 

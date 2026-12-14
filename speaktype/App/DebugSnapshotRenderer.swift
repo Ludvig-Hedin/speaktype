@@ -23,6 +23,10 @@
             TranscriptionModeUserDefaults.registerDefaults()
             UserDefaults.standard.register(defaults: ["showDockIcon": true])
             let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "uiSnapshotUpdate") {
+                for dark in [false, true] { updateWindow(dark: dark, out: out) }
+                return true
+            }
             if defaults.bool(forKey: "uiSnapshotPaste") {
                 for dark in [false, true] {
                     snapshot(MiniRecorderView.pastePreview().background(Color(white: dark ? 0.1 : 0.96)),
@@ -166,6 +170,41 @@
             return true
         }
 
+        // MARK: - Software Update window
+
+        private static func updateWindow(dark: Bool, out: URL) {
+            let suffix = dark ? "dark" : "light"
+            let service = UpdateService.shared
+            func update(_ body: String) -> AppVersion {
+                AppVersion(version: "1.0.56", buildNumber: "0", releaseNotes: AppVersion.notes(fromMarkdown: body),
+                           downloadURL: "", isRequired: false, releaseDate: .now)
+            }
+            let short = update("- Recorder waveform moves with every microphone")
+            let long = update("""
+                - **Meetings page.** Your recorded meetings get their own page: upcoming meetings from the calendars on this Mac, past meetings by day, folders and search. "Join and record" opens the call and starts recording.
+                - **Meeting page.** Summary, transcript and your own notes for each meeting. Rename it, move it to a folder, export it as Markdown, or delete it.
+                - **Summaries with Ollama.** "Write summary" now works with a local Ollama model too, including long meetings.
+                - **Next meeting on the Dashboard**, when one starts within 12 hours. Calendar access is asked only when you choose it, and shows under Settings › Permissions.
+                """)
+            func shot(_ name: String, _ version: AppVersion) {
+                capture(UpdateSheet.makeWindow(UpdateSheet(update: version)),
+                        name: "update-\(name)-\(suffix)", dark: dark, out: out)
+            }
+            service.showPreview()
+            shot("short", short)
+            shot("long", long)
+            shot("no-notes", update(""))
+            UserDefaults.standard.set(true, forKey: UpdateService.autoInstallKey)
+            shot("auto-on", short)
+            UserDefaults.standard.removeObject(forKey: UpdateService.autoInstallKey)
+            service.showPreview(phase: "Downloading", status: "12.4 MB of 31 MB • 8.2 MB/s", progress: 0.32)
+            shot("installing", short)
+            service.showPreview(error: "The downloaded update failed verification.")
+            shot("error", short)
+            service.showPreview()
+            page(.settings, "settings-\(suffix)", dark: dark, out: out)
+        }
+
         // MARK: - Meetings
 
         private static func meetingScreens(suffix: String, dark: Bool, out: URL) {
@@ -242,7 +281,6 @@
         /// The whole window as the user sees it: hidden title bar, traffic lights over the
         /// sidebar, captured from the window frame so the buttons are included.
         static func windowShot<V: View>(_ view: V, name: String, size: CGSize, dark: Bool, out: URL) {
-            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let host = NSHostingView(rootView: view
                 .environment(\.colorScheme, dark ? .dark : .light)
                 .tint(Color.controlTint))
@@ -252,9 +290,14 @@
                 backing: .buffered, defer: false)
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
+            window.contentView = host
+            capture(window, name: name, dark: dark, out: out)
+        }
+
+        private static func capture(_ window: NSWindow, name: String, dark: Bool, out: URL) {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.appearance = appearance
             NSApp.appearance = appearance
-            window.contentView = host
             window.setFrameOrigin(NSPoint(x: -40_000, y: -40_000))
             window.orderFrontRegardless()
             RunLoop.main.run(until: Date().addingTimeInterval(1.2))

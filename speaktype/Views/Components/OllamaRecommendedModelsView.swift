@@ -247,13 +247,15 @@ struct OllamaRecommendedModelsView: View {
             bannerError = nil
         }
         do {
-            try await OllamaPolishClient.pullModel(
-                baseURLString: ollamaBaseURL,
-                model: entry.ollamaTag
-            ) { status, fraction in
-                await MainActor.run {
-                    pullStatus = status
-                    pullFraction = fraction
+            try await AppActivity.shared.track {
+                try await OllamaPolishClient.pullModel(
+                    baseURLString: ollamaBaseURL,
+                    model: entry.ollamaTag
+                ) { status, fraction in
+                    await MainActor.run {
+                        pullStatus = status
+                        pullFraction = fraction
+                    }
                 }
             }
         } catch {

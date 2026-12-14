@@ -615,6 +615,7 @@ class AudioRecordingService: NSObject, ObservableObject {
         }
 
         isRecording = false
+        AppActivity.shared.recordingStopped()
         DispatchQueue.main.async {
             self.audioLevel = 0.0
             self.audioFrequency = 0.0

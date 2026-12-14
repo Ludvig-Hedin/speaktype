@@ -28,6 +28,18 @@ class UpdateService: ObservableObject {
     private var manualCheckRequested = false
     private let lastReminderDateKey = "lastUpdateReminderDate"
 
+    /// "Install updates automatically" in Settings and the update window. Off until chosen.
+    static let autoInstallKey = "autoInstallUpdates"
+    private static let waitingVersionKey = "automaticInstallWaitingVersion"
+    private static let waitingSinceKey = "automaticInstallWaitingSince"
+    private static let openWithoutWindowKey = "openWithoutWindowAfterUpdate"
+    /// An update downloaded in the background, waiting for a moment when Hum is not in use.
+    private var downloadedUpdate: (version: String, dmg: URL)?
+    private var isDownloadingInBackground = false
+    private var nextBackgroundTry = Date.distantPast
+    /// How often each version failed to install by itself. After two the user gets the window.
+    private var automaticInstallFailures: [String: Int] = [:]
+
     private init() {
         loadLastCheckDate()
     }
@@ -73,7 +85,10 @@ class UpdateService: ObservableObject {
                         // Silent checks only raise the window on the reminder schedule so
                         // users aren’t nagged on every launch; manual “Check for Updates” always prompts.
                         if !manual {
-                            if self.shouldShowReminder() {
+                            if self.installsAutomatically(releaseVersion.version),
+                               !Self.hasWaitedTooLong() {
+                                // Nothing to ask: it installs when Hum is not in use.
+                            } else if self.shouldShowReminder() {
                                 self.showUpdateWindowPublisher.send(releaseVersion)
                             }
                         } else {
@@ -165,128 +180,215 @@ class UpdateService: ObservableObject {
         // Claim the install synchronously so a fast double click can't start two.
         guard !isInstalling else { return }
         isInstalling = true
+        installProgress = 0
+        installPhase = "Downloading"
+        installStatus = "Preparing download…"
+        installError = nil
 
         Task {
-            await MainActor.run {
-                self.installProgress = 0
-                self.installPhase = "Downloading"
-                self.installStatus = "Preparing download…"
-                self.installError = nil
-            }
-
             do {
-                // 1. Download DMG with progress
-                let dmgURL = try await downloadWithProgress(from: downloadURL)
-
-                // 2. Verify the DMG before mounting it
-                await MainActor.run {
-                    self.installPhase = "Verifying"
-                    self.installStatus = "Checking downloaded update…"
-                    self.setInstallProgress(0.84)
+                let startedAt = Date()
+                let dmgURL = try await Self.download(from: downloadURL) { [weak self] received, total in
+                    self?.showDownloadProgress(received: received, total: total, startedAt: startedAt)
                 }
-                try await Task.detached(priority: .userInitiated) {
-                    try Self.verifyDMG(at: dmgURL)
-                }.value
-
-                // 3. Mount the DMG
-                await MainActor.run {
-                    self.installPhase = "Mounting"
-                    self.installStatus = "Opening downloaded update…"
-                    self.setInstallProgress(0.9)
+                defer { try? FileManager.default.removeItem(at: dmgURL) }
+                try await installDownloaded(dmgURL, inBackground: false, mainWindowOpen: true) { [weak self] in
+                    // Never cut off someone who is speaking. Writing it out may take a while
+                    // too, but not for ever: the user asked for this restart.
+                    var deadline = Date().addingTimeInterval(60)
+                    while AppActivity.shared.isDictating, Date() < deadline {
+                        if AudioRecordingService.shared.isRecordingOrStarting {
+                            deadline = Date().addingTimeInterval(60)
+                        }
+                        self?.installStatus = "Waiting for your dictation to finish…"
+                        try? await Task.sleep(for: .milliseconds(500))
+                    }
                 }
-                let mountPoint = try await Task.detached(priority: .userInitiated) {
-                    try Self.mountDMG(at: dmgURL)
-                }.value
-
-                // 4. Find the .app inside the mounted volume
-                await MainActor.run {
-                    self.installPhase = "Installing"
-                    self.installStatus = "Copying new app into place…"
-                    self.setInstallProgress(0.95)
-                }
-
-                // 5. Find + replace the running app, then detach — all blocking work off the
-                // main actor (this type is implicitly @MainActor) so the UI stays responsive.
-                let installedApp = try await Task.detached(priority: .userInitiated) {
-                    let appInDMG = try Self.findApp(in: mountPoint)
-                    let installed = try Self.replaceCurrentApp(with: appInDMG)
-                    Self.detachDMG(mountPoint: mountPoint)
-                    return installed
-                }.value
-
-                // 7. Relaunch
-                await MainActor.run {
-                    self.installPhase = "Relaunching"
-                    self.installStatus = "Finishing update…"
-                    self.setInstallProgress(1)
-                }
-                relaunch(at: installedApp.path)
-
             } catch {
-                await MainActor.run {
-                    self.isInstalling = false
-                    self.installError = error.localizedDescription
-                    self.installPhase = ""
-                    self.installStatus = ""
-                }
+                setError(error.localizedDescription)
             }
         }
+    }
+
+    /// Verifies and installs a downloaded DMG, then quits and reopens Hum. Everything slow
+    /// happens before `beforeSwap`, which can wait or throw to call it off; after it the app is
+    /// replaced and quits at once. Blocking steps run off the main actor.
+    private func installDownloaded(
+        _ dmgURL: URL, inBackground: Bool, mainWindowOpen: Bool,
+        beforeSwap: () async throws -> Void
+    ) async throws {
+        installPhase = "Verifying"
+        installStatus = "Checking downloaded update…"
+        setInstallProgress(0.84)
+        try await Task.detached(priority: .userInitiated) { try Self.verifyDMG(at: dmgURL) }.value
+
+        installPhase = "Mounting"
+        installStatus = "Opening downloaded update…"
+        setInstallProgress(0.9)
+        let mountPoint = try await Task.detached(priority: .userInitiated) {
+            try Self.mountDMG(at: dmgURL)
+        }.value
+
+        installPhase = "Installing"
+        installStatus = "Copying new app into place…"
+        setInstallProgress(0.95)
+        let currentVersion = AppVersion.currentVersion
+        let currentApp = URL(fileURLWithPath: Bundle.main.bundlePath)
+        let staged = try await Task.detached(priority: .userInitiated) {
+            defer { Self.detachDMG(mountPoint: mountPoint) }
+            let appInDMG = try Self.findApp(in: mountPoint, newerThan: currentVersion)
+            return try Self.stage(appInDMG, nextTo: currentApp)
+        }.value
+        do {
+            try await beforeSwap()
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
+        }
+        let installedApp = try await Task.detached(priority: .userInitiated) {
+            try Self.swapIn(staged, over: currentApp)
+        }.value
+
+        installPhase = "Relaunching"
+        installStatus = "Finishing update…"
+        setInstallProgress(1)
+        if inBackground, !mainWindowOpen {
+            UserDefaults.standard.set(Date(), forKey: Self.openWithoutWindowKey)
+        }
+        relaunch(at: installedApp.path, inBackground: inBackground)
+    }
+
+    // MARK: - Automatic installation
+
+    /// Whether Hum installs `version` by itself instead of asking.
+    func installsAutomatically(_ version: String) -> Bool {
+        isAutoUpdateEnabled && UserDefaults.standard.bool(forKey: Self.autoInstallKey)
+            && automaticInstallFailures[version, default: 0] < 2 && !isVersionSkipped(version)
+    }
+
+    /// True when this version of Hum has had an update waiting for over three days without a
+    /// quiet moment to install it. Then the user is asked after all, instead of silently staying
+    /// behind. Counted from the installed version, so frequent releases don't restart the wait.
+    static func hasWaitedTooLong(
+        installed version: String = AppVersion.currentVersion,
+        defaults: UserDefaults = .standard, now: Date = Date()
+    ) -> Bool {
+        if defaults.string(forKey: waitingVersionKey) == version,
+           let since = defaults.object(forKey: waitingSinceKey) as? Date {
+            return now.timeIntervalSince(since) > 3 * 24 * 3600
+        }
+        defaults.set(version, forKey: waitingVersionKey)
+        defaults.set(now, forKey: waitingSinceKey)
+        return false
+    }
+
+    /// Downloads the available update quietly, then installs it once `canRestart` says Hum is
+    /// not in use. Called every minute; does nothing unless the user turned this on.
+    func runAutomaticInstall(mainWindowOpen: Bool, canRestart: () -> Bool) async {
+        guard let update = availableUpdate, installsAutomatically(update.version),
+              !isInstalling, !isDownloadingInBackground, Date() >= nextBackgroundTry,
+              let url = URL(string: update.downloadURL), url.pathExtension == "dmg"
+        else { return }
+
+        if downloadedUpdate?.version != update.version
+            || !FileManager.default.fileExists(atPath: downloadedUpdate?.dmg.path ?? "") {
+            discardDownloadedUpdate()
+            isDownloadingInBackground = true
+            defer { isDownloadingInBackground = false }
+            do {
+                downloadedUpdate = (update.version, try await Self.download(from: url))
+            } catch {
+                // Offline or a dropped connection: nothing to tell the user, try again later.
+                nextBackgroundTry = Date().addingTimeInterval(3600)
+                return
+            }
+        }
+
+        // The download can take a while, so check again right before replacing the app. The
+        // user may have skipped the version, turned this off or pressed Install in between.
+        guard let dmg = downloadedUpdate?.dmg, !isInstalling,
+              availableUpdate?.version == update.version, installsAutomatically(update.version),
+              canRestart()
+        else { return }
+        isInstalling = true
+        installProgress = 0
+        installError = nil
+        do {
+            try await installDownloaded(dmg, inBackground: true, mainWindowOpen: mainWindowOpen) {
+                // The user came back during those seconds: keep the download for later.
+                guard canRestart(), self.installsAutomatically(update.version) else { throw UpdateError.inUse }
+            }
+            discardDownloadedUpdate()
+        } catch UpdateError.inUse {
+            resetInstallState()
+        } catch {
+            AppLogger.error("Automatic update failed", error: error)
+            discardDownloadedUpdate()
+            automaticInstallFailures[update.version, default: 0] += 1
+            if installsAutomatically(update.version) {
+                resetInstallState()
+                nextBackgroundTry = Date().addingTimeInterval(3600)
+            } else {
+                setError(error.localizedDescription)
+                showUpdateWindowPublisher.send(update)
+            }
+        }
+    }
+
+    /// Downloads that were never installed, e.g. because Hum quit first.
+    nonisolated static func removeOldDownloads(
+        in folder: URL = FileManager.default.temporaryDirectory, fileManager fm: FileManager = .default
+    ) {
+        for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasPrefix(downloadPrefix) && name.hasSuffix(".dmg") {
+            try? fm.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    nonisolated private static let downloadPrefix = "SpeakType-update-"
+
+    private func discardDownloadedUpdate() {
+        if let dmg = downloadedUpdate?.dmg { try? FileManager.default.removeItem(at: dmg) }
+        downloadedUpdate = nil
+    }
+
+    /// True once, right after an automatic update that ran while no Hum window was open.
+    static func shouldOpenWithoutWindow(defaults: UserDefaults = .standard, now: Date = Date()) -> Bool {
+        guard let date = defaults.object(forKey: openWithoutWindowKey) as? Date else { return false }
+        defaults.removeObject(forKey: openWithoutWindowKey)
+        // An old mark means the reopen never happened and the user opened Hum themselves.
+        return abs(now.timeIntervalSince(date)) < 60
     }
 
     // MARK: - Private Helpers
 
-    private func downloadWithProgress(from url: URL) async throws -> URL {
-        let (asyncBytes, response) = try await URLSession.shared.bytes(from: url)
+    private func showDownloadProgress(received: Int64, total: Int64, startedAt: Date) {
+        guard isInstalling, installPhase == "Downloading", total > 0 else { return }
+        let progress = Double(received) / Double(total)
+        let elapsed = max(Date().timeIntervalSince(startedAt), 0.1)
+        setInstallProgress(progress * 0.8)  // download = 0-80%
+        installStatus =
+            "\(Self.byteString(received)) of \(Self.byteString(total)) • \(Self.byteString(Int64(Double(received) / elapsed)))/s"
+    }
 
-        let total = response.expectedContentLength  // may be -1 if unknown
+    /// Downloads to a temporary DMG. `onProgress` gets bytes received and expected.
+    nonisolated static func download(
+        from url: URL,
+        onProgress: (@MainActor @Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws -> URL {
+        let observer = DownloadProgressObserver(onProgress: onProgress)
+        let (file, response) = try await URLSession.shared.download(from: url, delegate: observer)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            try? FileManager.default.removeItem(at: file)
+            throw URLError(.badServerResponse)
+        }
         let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SpeakType-update-\(UUID().uuidString).dmg")
-
-        FileManager.default.createFile(atPath: dest.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: dest)
-        defer { try? handle.close() }
-
-        var received: Int64 = 0
-        var buffer = Data()
-        buffer.reserveCapacity(1024 * 64)
-        let startedAt = Date()
-
-        for try await byte in asyncBytes {
-            buffer.append(byte)
-            received += 1
-
-            // Flush every 64 KB so the UI moves more smoothly.
-            if buffer.count >= 1024 * 64 {
-                handle.write(buffer)
-                buffer.removeAll(keepingCapacity: true)
-
-                if total > 0 {
-                    let progress = Double(received) / Double(total)
-                    let safeElapsed = max(Date().timeIntervalSince(startedAt), 0.1)
-                    let bytesPerSecond = Double(received) / safeElapsed
-                    await MainActor.run {
-                        self.installPhase = "Downloading"
-                        self.setInstallProgress(progress * 0.8)  // download = 0-80%
-                        self.installStatus =
-                            "\(Self.byteString(received)) of \(Self.byteString(total)) • \(Self.byteString(Int64(bytesPerSecond)))/s • \(Int(progress * 100))%"
-                    }
-                }
-            }
-        }
-
-        // Flush remaining bytes
-        if !buffer.isEmpty { handle.write(buffer) }
-
-        await MainActor.run {
-            self.installPhase = "Verifying"
-            self.setInstallProgress(0.82)
-            self.installStatus = "Download complete. Preparing update…"
-        }
-
+            .appendingPathComponent("\(downloadPrefix)\(UUID().uuidString).dmg")
+        try FileManager.default.moveItem(at: file, to: dest)
         return dest
     }
 
-    nonisolated private static func verifyDMG(at dmgURL: URL) throws {
+    nonisolated static func verifyDMG(at dmgURL: URL) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         proc.arguments = ["verify", dmgURL.path]
@@ -300,7 +402,7 @@ class UpdateService: ObservableObject {
         }
     }
 
-    nonisolated private static func mountDMG(at dmgURL: URL) throws -> URL {
+    nonisolated static func mountDMG(at dmgURL: URL) throws -> URL {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         proc.arguments = ["attach", dmgURL.path, "-nobrowse", "-readonly", "-plist"]
@@ -329,7 +431,9 @@ class UpdateService: ObservableObject {
         return URL(fileURLWithPath: mountPath)
     }
 
-    nonisolated private static func findApp(in mountPoint: URL) throws -> URL {
+    /// The Hum app in a mounted update: ours, signed by us and newer than the one running.
+    /// Without the version check a mislabelled release would reinstall itself over and over.
+    nonisolated static func findApp(in mountPoint: URL, newerThan currentVersion: String) throws -> URL {
         let contents = try FileManager.default.contentsOfDirectory(
             at: mountPoint,
             includingPropertiesForKeys: nil
@@ -337,34 +441,27 @@ class UpdateService: ObservableObject {
         guard let appURL = contents.first(where: { $0.pathExtension == "app" }) else {
             throw UpdateError.appNotFoundInDMG
         }
-        guard Bundle(url: appURL)?.bundleIdentifier == "com.ludvighedin.speaktype" else {
+        guard let bundle = Bundle(url: appURL), bundle.bundleIdentifier == "com.ludvighedin.speaktype" else {
             throw UpdateError.invalidAppSignature
         }
 
+        // Intact, and signed with a certificate Apple issued to this team.
         let verify = Process()
         verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        verify.arguments = ["--verify", "--deep", "--strict", appURL.path]
+        verify.arguments = [
+            "--verify", "--deep", "--strict",
+            "-R=anchor apple generic and certificate leaf[subject.OU] = \"XDBG7P4V96\"",
+            appURL.path,
+        ]
         verify.standardOutput = FileHandle.nullDevice
         verify.standardError = FileHandle.nullDevice
         try verify.run()
         verify.waitUntilExit()
         guard verify.terminationStatus == 0 else { throw UpdateError.invalidAppSignature }
 
-        let details = Process()
-        details.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        details.arguments = ["-dv", "--verbose=4", appURL.path]
-        let detailsPipe = Pipe()
-        details.standardOutput = FileHandle.nullDevice
-        details.standardError = detailsPipe
-        try details.run()
-        details.waitUntilExit()
-        let signingText = String(
-            data: detailsPipe.fileHandleForReading.readDataToEndOfFile(),
-            encoding: .utf8
-        ) ?? ""
-        guard details.terminationStatus == 0,
-              signingText.contains("TeamIdentifier=XDBG7P4V96") else {
-            throw UpdateError.invalidAppSignature
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        guard AppVersion.isNewerVersion(version, than: currentVersion) else {
+            throw UpdateError.notNewer
         }
         return appURL
     }
@@ -385,12 +482,29 @@ class UpdateService: ObservableObject {
         over destURL: URL,
         fileManager fm: FileManager = .default
     ) throws -> URL {
+        try swapIn(stage(sourceApp, nextTo: destURL, fileManager: fm), over: destURL, fileManager: fm)
+    }
+
+    /// Copies the new app next to the old one, so the swap itself takes no time.
+    nonisolated static func stage(
+        _ sourceApp: URL, nextTo destURL: URL, fileManager fm: FileManager = .default
+    ) throws -> URL {
         let folder = destURL.deletingLastPathComponent()
         removeStagingLeftovers(in: folder, fileManager: fm)
         let staging = folder.appendingPathComponent(".Hum-update-\(UUID().uuidString).app")
-        defer { try? fm.removeItem(at: staging) }
-        try fm.copyItem(at: sourceApp, to: staging)
+        do {
+            try fm.copyItem(at: sourceApp, to: staging)
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+        return staging
+    }
 
+    nonisolated static func swapIn(
+        _ staging: URL, over destURL: URL, fileManager fm: FileManager = .default
+    ) throws -> URL {
+        defer { try? fm.removeItem(at: staging) }
         let contents = destURL.appendingPathComponent("Contents")
         let newContents = staging.appendingPathComponent("Contents")
         // After the swap the old contents sit in the staging folder, which `defer` removes.
@@ -452,11 +566,7 @@ class UpdateService: ObservableObject {
         }
     }
 
-    nonisolated private static func replaceCurrentApp(with sourceApp: URL) throws -> URL {
-        try installUpdate(from: sourceApp, over: URL(fileURLWithPath: Bundle.main.bundlePath))
-    }
-
-    nonisolated private static func detachDMG(mountPoint: URL) {
+    nonisolated static func detachDMG(mountPoint: URL) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         proc.arguments = ["detach", mountPoint.path, "-force"]
@@ -465,21 +575,24 @@ class UpdateService: ObservableObject {
         try? proc.run()
     }
 
-    private func relaunch(at bundlePath: String) {
-        Self.relaunchAfterExit(at: bundlePath)
+    private func relaunch(at bundlePath: String, inBackground: Bool) {
+        Self.relaunchAfterExit(at: bundlePath, inBackground: inBackground)
         DispatchQueue.main.async {
+            // An open dialog would otherwise refuse the quit and leave the update half done.
+            for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
             NSApplication.shared.terminate(nil)
         }
     }
 
     /// Starts a small shell that waits for this process to exit, then opens `bundlePath`.
+    /// `inBackground` opens it without taking focus from the app in front.
     @discardableResult
-    nonisolated static func relaunchAfterExit(at bundlePath: String) -> Bool {
+    nonisolated static func relaunchAfterExit(at bundlePath: String, inBackground: Bool = false) -> Bool {
         let pid = ProcessInfo.processInfo.processIdentifier
         // The path is passed as an argument ($1), never pasted into the script text.
         let script = """
             while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-            open "$1"
+            open \(inBackground ? "-g " : "")"$1"
             """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -507,25 +620,69 @@ class UpdateService: ObservableObject {
     }
 
     private func setError(_ message: String) {
-        DispatchQueue.main.async {
-            self.installError = message
-            self.isInstalling = false
-            self.installPhase = ""
-            self.installStatus = ""
-        }
+        resetInstallState()
+        installError = message
     }
 
-    @MainActor
+    #if DEBUG
+    /// Snapshot renderer only: show the window while installing or after a failure.
+    func showPreview(phase: String = "", status: String = "", progress: Double = 0, error: String? = nil) {
+        guard DebugSnapshotRenderer.isActive else { return }
+        isInstalling = !phase.isEmpty
+        installPhase = phase
+        installStatus = status
+        installProgress = progress
+        installError = error
+    }
+    #endif
+
+    private func resetInstallState() {
+        isInstalling = false
+        installPhase = ""
+        installStatus = ""
+        installProgress = 0
+    }
+
     private func setInstallProgress(_ target: Double) {
-        let clamped = min(max(target, installProgress), 1)
-        installProgress = installProgress + (clamped - installProgress) * 0.45
-        if clamped - installProgress < 0.01 {
-            installProgress = clamped
-        }
+        installProgress = min(max(target, installProgress), 1)
     }
 
     private static func byteString(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+// MARK: - Download progress
+
+/// `URLSession.download(from:delegate:)` never calls the byte callbacks, so watch the task's
+/// own progress, at most ten times a second.
+nonisolated private final class DownloadProgressObserver: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: (@MainActor @Sendable (Int64, Int64) -> Void)?
+    private let lock = NSLock()
+    private var observation: NSKeyValueObservation?
+    private var lastReport = Date.distantPast
+
+    init(onProgress: (@MainActor @Sendable (Int64, Int64) -> Void)?) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        guard let onProgress else { return }
+        let watcher = task.progress.observe(\.fractionCompleted) { [weak self, weak task] _, _ in
+            guard let self, let task, self.shouldReport() else { return }
+            let received = task.countOfBytesReceived
+            let total = task.countOfBytesExpectedToReceive
+            Task { @MainActor in onProgress(received, total) }
+        }
+        lock.withLock { observation = watcher }
+    }
+
+    private func shouldReport() -> Bool {
+        lock.withLock {
+            guard Date().timeIntervalSince(lastReport) >= 0.1 else { return false }
+            lastReport = Date()
+            return true
+        }
     }
 }
 
@@ -537,6 +694,8 @@ enum UpdateError: LocalizedError {
     case copyFailed(String)
     case verificationFailed
     case invalidAppSignature
+    case notNewer
+    case inUse
 
     var errorDescription: String? {
         switch self {
@@ -545,6 +704,8 @@ enum UpdateError: LocalizedError {
         case .copyFailed(let msg): return "Failed to install: \(msg)"
         case .verificationFailed: return "The downloaded update failed verification."
         case .invalidAppSignature: return "The update is not a valid Hum app."
+        case .notNewer: return "You already have this version of Hum."
+        case .inUse: return "Hum is in use."
         }
     }
 }

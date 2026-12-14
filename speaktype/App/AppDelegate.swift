@@ -20,6 +20,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var localKeyUpMonitor: Any?
     private var scheduledUpdateChecks: Task<Void, Never>?
     private weak var updateWindow: NSWindow?
+    private var wasQuietAtLastCheck = false
     /// Last app other than SpeakType that was frontmost — the target for "Paste last
     /// transcript", since opening the menu bar window can make SpeakType frontmost.
     private var lastExternalApp: NSRunningApplication?
@@ -158,6 +159,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         startScheduledUpdateChecks()
 
+        // Reopened by an automatic update that ran with no window open: stay out of the way.
+        if UserDefaults.standard.bool(forKey: "hasCompletedOnboarding"),
+           UpdateService.shouldOpenWithoutWindow() {
+            closeMainWindows()
+            DispatchQueue.main.async { [weak self] in self?.closeMainWindows() }
+        }
+
         // Scan disk for Core ML models, sync `selectedModelVariant`, then warm WhisperKit so the first hotkey is responsive.
         Task(priority: .userInitiated) {
             await ModelDownloadService.shared.refreshDownloadedModels()
@@ -226,8 +234,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// A "standard" window is any visible titled window (dashboard, onboarding, or the update
     /// sheet) — but not the borderless mini-recorder panel or the menu-bar popover. The update
     /// window is intentionally counted so the Dock icon stays present while it is on screen.
-    private func hasVisibleStandardWindow() -> Bool {
-        for window in NSApp.windows {
+    private func hasVisibleStandardWindow(otherThan excluded: NSWindow? = nil) -> Bool {
+        for window in NSApp.windows where window !== excluded {
             guard window.isVisible else { continue }
             if window is NSPanel { continue }
             if window.styleMask.contains(.titled) {
@@ -235,6 +243,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         return false
+    }
+
+    private func closeMainWindows() {
+        for window in NSApp.windows where window.isVisible && !(window is NSPanel)
+            && window.styleMask.contains(.titled) {
+            window.close()
+        }
     }
 
     // MARK: - Public API (called from MenuBarDashboardView)
@@ -632,17 +647,42 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Update Checking
 
+    /// Looks for updates once a day (retrying every hour when offline) and, when the user
+    /// turned on automatic installs, puts them in place while Hum is not in use.
     private func startScheduledUpdateChecks() {
-        scheduledUpdateChecks = Task(priority: .utility) {
+        scheduledUpdateChecks = Task(priority: .utility) { [weak self] in
             let updates = UpdateService.shared
+            let appFolder = Bundle.main.bundleURL.deletingLastPathComponent()
+            await Task.detached(priority: .utility) {
+                UpdateService.removeOldDownloads()
+                UpdateService.removeStagingLeftovers(in: appFolder)
+            }.value
+            var nextTry = Date.distantPast
             while !Task.isCancelled {
-                if updates.isAutoUpdateEnabled, updates.shouldCheckForUpdates(),
+                if Date() >= nextTry,
+                   updates.isAutoUpdateEnabled, updates.shouldCheckForUpdates(),
                    !AudioRecordingService.shared.isMicBusy,
                    HistoryService.shared.retryingItemIDs.isEmpty {
+                    nextTry = Date().addingTimeInterval(3600)
                     await updates.checkForUpdates(silent: true)
                 }
-                try? await Task.sleep(for: .seconds(3600))
+                await self?.installUpdateWhenUnused()
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(15))
             }
+        }
+    }
+
+    /// No key, click or mouse move for this long means nobody is about to dictate.
+    private static let unusedTime: TimeInterval = 180
+
+    private func installUpdateWhenUnused() async {
+        // Two quiet checks in a row, so a job that is just handing over to the next one counts.
+        let quiet = !AppActivity.shared.isBusy
+        defer { wasQuietAtLastCheck = quiet }
+        guard quiet, wasQuietAtLastCheck else { return }
+        await UpdateService.shared.runAutomaticInstall(mainWindowOpen: hasVisibleStandardWindow(otherThan: updateWindow)) {
+            !AppActivity.shared.isBusy && !NSApp.isActive && !AppActivity.hasUnfinishedInput
+                && AppActivity.secondsSinceUserInput >= Self.unusedTime
         }
     }
 
@@ -660,16 +700,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let updateSheetView = UpdateSheet(update: update)
-            .modifier(KeyboardFocusEffect(visibility: keyboardFocusVisibility))
-        let hostingController = NSHostingController(rootView: updateSheetView)
-
-        let window = NSWindow(contentViewController: hostingController)
-        window.title = "Software Update"
-        window.styleMask = [.titled, .closable]
-        window.isReleasedWhenClosed = false
+        let window = UpdateSheet.makeWindow(
+            UpdateSheet(update: update)
+                .modifier(KeyboardFocusEffect(visibility: keyboardFocusVisibility)))
+        // Follow Light or Dark chosen in Settings, like the rest of Hum.
+        let theme = UserDefaults.standard.string(forKey: "appTheme").flatMap(AppTheme.init(rawValue:)) ?? .system
+        switch theme {
+        case .light: window.appearance = NSAppearance(named: .aqua)
+        case .dark: window.appearance = NSAppearance(named: .darkAqua)
+        case .system: window.appearance = nil
+        }
         window.center()
-        window.isMovableByWindowBackground = true
         updateWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

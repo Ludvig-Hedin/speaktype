@@ -23,13 +23,15 @@ enum TranscriptionFinalizer {
         let budget: Duration = configuration.cleanupProvider.isRemote
             ? .milliseconds(min(30_000, 8_000 + 12 * words))
             : .seconds(30)
-        return await polishWithinBudget(rawTranscript: rawTranscript, budget: budget) {
-            if WritingPolishService.willPolish(configuration: configuration) {
-                await MainActor.run {
-                    if !Task.isCancelled { onPolish() }
+        return await AppActivity.shared.track {
+            await polishWithinBudget(rawTranscript: rawTranscript, budget: budget) {
+                if WritingPolishService.willPolish(configuration: configuration) {
+                    await MainActor.run {
+                        if !Task.isCancelled { onPolish() }
+                    }
                 }
+                return await WritingPolishService.polish(rawTranscript: rawTranscript, configuration: configuration)
             }
-            return await WritingPolishService.polish(rawTranscript: rawTranscript, configuration: configuration)
         }
     }
 
@@ -78,6 +80,12 @@ enum TranscriptionFinalizer {
     }
 
     static func summarizeTranscript(_ transcript: String, configuration: WritingPolishConfiguration) async throws -> String {
+        try await AppActivity.shared.track {
+            try await runSummary(transcript, configuration: configuration)
+        }
+    }
+
+    private static func runSummary(_ transcript: String, configuration: WritingPolishConfiguration) async throws -> String {
         let provider = WritingPolishService.effectiveProvider(configuration)
         if provider == .ollama {
             // Local cleanup set in AI Models: summarize with the same Ollama model.
@@ -113,10 +121,12 @@ enum TranscriptionFinalizer {
         let worker = Task.detached(priority: .userInitiated) {
             await WritingPolishService.polish(rawTranscript: transcript, configuration: configuration)
         }
-        return await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
+        return await AppActivity.shared.track {
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
         }
     }
 }

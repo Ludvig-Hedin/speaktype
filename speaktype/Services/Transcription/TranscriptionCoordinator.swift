@@ -15,6 +15,14 @@ enum TranscriptionCoordinator {
     static func transcribe(
         audioFile: URL, language: String, allowRemote: Bool = true
     ) async throws -> TranscriptionOutcome {
+        try await AppActivity.shared.track {
+            try await runChain(audioFile: audioFile, language: language, allowRemote: allowRemote)
+        }
+    }
+
+    private static func runChain(
+        audioFile: URL, language: String, allowRemote: Bool
+    ) async throws -> TranscriptionOutcome {
         let chain = resolveChain().filter { allowRemote || !$0.isRemote }
         guard !chain.isEmpty else { throw CoordinatorError.noProviderAvailable }
 

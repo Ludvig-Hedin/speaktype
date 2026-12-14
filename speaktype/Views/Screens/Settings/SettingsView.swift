@@ -424,6 +424,7 @@ private struct AppearanceSection: View {
 
 private struct UpdatesSection: View {
     @AppStorage("autoUpdate") private var autoUpdate = true
+    @AppStorage(UpdateService.autoInstallKey) private var autoInstall = false
     @StateObject private var updateService = UpdateService.shared
 
     var body: some View {
@@ -436,6 +437,25 @@ private struct UpdatesSection: View {
                         .foregroundStyle(Color.textPrimary)
                     Spacer()
                     Toggle("Check for updates automatically", isOn: $autoUpdate).labelsHidden()
+                }
+                .settingsRowPadding()
+                .clickActionPointerCursor()
+
+                RowDivider()
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Install automatically")
+                            .font(Typography.bodyMedium)
+                            .foregroundStyle(Color.textPrimary)
+                        Text("Hum restarts by itself when you're not using your Mac.")
+                            .font(Typography.caption)
+                            .foregroundStyle(Color.textMuted)
+                    }
+                    .opacity(autoUpdate ? 1 : 0.45)
+                    Spacer()
+                    Toggle("Install updates automatically", isOn: $autoInstall).labelsHidden()
+                        .disabled(!autoUpdate)
                 }
                 .settingsRowPadding()
                 .clickActionPointerCursor()
