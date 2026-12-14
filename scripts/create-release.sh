@@ -176,9 +176,11 @@ QUIET=()
 if [ -n "$LAYOUT_DMG" ]; then
   LAYOUT_MOUNT="$(mktemp -d)"
   hdiutil attach "$LAYOUT_DMG" -nobrowse -readonly -mountpoint "$LAYOUT_MOUNT" >/dev/null
-  cp "$LAYOUT_MOUNT/.DS_Store" "$DMG_SRC/.DS_Store"
+  LAYOUT_FILE="$(mktemp -d)/.DS_Store"
+  cp "$LAYOUT_MOUNT/.DS_Store" "$LAYOUT_FILE"
   hdiutil detach "$LAYOUT_MOUNT" >/dev/null
-  QUIET=(--skip-jenkins)
+  # Added to the mounted image: hdiutil leaves .DS_Store out of a copied folder.
+  QUIET=(--skip-jenkins --add-file .DS_Store "$LAYOUT_FILE" 0 0)
 fi
 
 create-dmg ${QUIET[@]+"${QUIET[@]}"} \
