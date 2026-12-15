@@ -1,5 +1,6 @@
 import ApplicationServices
 import Cocoa
+import NaturalLanguage
 
 class ClipboardService {
     static let shared = ClipboardService()
@@ -122,7 +123,13 @@ class ClipboardService {
         return PasteboardSnapshot(items: items)
     }
 
-    func restore(_ snapshot: PasteboardSnapshot) {
+    func restore(_ snapshot: PasteboardSnapshot, plainFallback: String? = nil) {
+        if snapshot.isSensitive {
+            // Never republish protected contents. When Hum would normally leave the
+            // temporary transcript behind, strip the app-specific notice from it.
+            if let plainFallback { _ = write(plainFallback, transient: true) }
+            return
+        }
         pasteboard.clearContents()
         let items = snapshot.items.compactMap { entries -> NSPasteboardItem? in
             guard !entries.isEmpty else { return nil }
@@ -137,6 +144,32 @@ class ClipboardService {
         }
     }
 
+    nonisolated static let t3DictationNoticeKey = "appendT3DictationNotice"
+
+    /// Only a confirmed paste target gets a speech hint. History and manual copies stay verbatim.
+    nonisolated static func pasteContent(
+        _ text: String, isDictation: Bool, bundleIdentifier: String?, defaults: UserDefaults = .standard,
+        preferredLanguage: String? = Locale.preferredLanguages.first
+    ) -> String {
+        guard isDictation, bundleIdentifier == "com.t3tools.t3code",
+              defaults.object(forKey: t3DictationNoticeKey) as? Bool ?? true else { return text }
+        let swedish = "Det här är transkriberat från tal, så enstaka ord kan ha blivit fel."
+        let english = "This was transcribed from speech, so a few words may be wrong."
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(swedish), !trimmed.hasSuffix(english) else { return text }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(String(trimmed.prefix(1024)))
+        let match = recognizer.languageHypotheses(withMaximum: 1).first
+        let useSwedish: Bool
+        if trimmed.count < 32 && (match?.value ?? 0) < 0.7 {
+            useSwedish = preferredLanguage?.split(separator: "-").first == "sv"
+        } else {
+            useSwedish = match?.key == .swedish
+        }
+        // T3 also hosts a terminal. Don't add a newline that could submit a command.
+        return text + " " + (useSwedish ? swedish : english)
+    }
+
     /// Put `text` into `target` (or the frontmost app) with a simulated ⌘V, then restore the
     /// user's previous clipboard. `beforePaste` runs right before focus moves (close panels there).
     /// With `pressReturn`, Return follows the paste (sends the message); empty `text` sends
@@ -145,6 +178,7 @@ class ClipboardService {
     func pasteText(
         _ text: String,
         into target: NSRunningApplication?,
+        isDictation: Bool,
         pressReturn: Bool = false,
         beforePaste: () -> Void = {}
     ) async -> PasteResult {
@@ -181,17 +215,22 @@ class ClipboardService {
         } else {
             previous = snapshot()
         }
+        let bundleIdentifier = destination.bundleIdentifier
+        let content = await Task.detached(priority: .userInitiated) {
+            Self.pasteContent(text, isDictation: isDictation, bundleIdentifier: bundleIdentifier)
+        }.value
         guard !Task.isCancelled else { return .cancelled }
         guard destination.isStillFocused(), pasteboard.changeCount == count else { return .copyFailed }
-        guard let ourChangeCount = write(text, transient: true) else { return .copyFailed }
+        guard let ourChangeCount = write(content, transient: true) else { return .copyFailed }
+        let plainFallback = content == text ? nil : text
         pendingRestore = (previous, ourChangeCount)
         guard !Task.isCancelled, pasteboard.changeCount == ourChangeCount, paste() else {
-            restoreIfUnchanged(ourChangeCount)
+            restoreIfUnchanged(ourChangeCount, plainFallback: plainFallback)
             return Task.isCancelled ? .cancelled : .copyFailed
         }
 
         let result = await Self.checkDelivery(
-            text: text, before: destination.before,
+            text: content, before: destination.before,
             pressReturn: pressReturn, read: destination.readValue,
             sendReturn: { destination.isStillFocused() && self.postReturn() })
         // Restore independently. Never hold up the recovery button, or overwrite
@@ -199,16 +238,16 @@ class ClipboardService {
         let delay = result == .pasted ? Self.restoreDelay : Self.unconfirmedRestoreDelay
         Task {
             try? await Task.sleep(for: delay)
-            restoreIfUnchanged(ourChangeCount)
+            restoreIfUnchanged(ourChangeCount, plainFallback: plainFallback)
         }
         return result
     }
 
-    private func restoreIfUnchanged(_ count: Int) {
+    private func restoreIfUnchanged(_ count: Int, plainFallback: String?) {
         guard let pending = pendingRestore, pending.changeCount == count else { return }
         pendingRestore = nil
-        if pasteboard.changeCount == count, !pending.snapshot.isSensitive {
-            restore(pending.snapshot)
+        if pasteboard.changeCount == count {
+            restore(pending.snapshot, plainFallback: plainFallback)
         }
     }
 
@@ -294,6 +333,7 @@ class ClipboardService {
     /// The app and text field that had focus when the paste was sent.
     private struct FocusSnapshot {
         let pid: pid_t
+        let bundleIdentifier: String?
         /// Nil when the app does not expose its focused field (some Electron apps).
         let element: AXUIElement?
         /// The field's text before the paste. Nil when it cannot be read.
@@ -307,7 +347,7 @@ class ClipboardService {
             }
             let element = focusedElement(of: front.processIdentifier)
             return FocusSnapshot(
-                pid: front.processIdentifier, element: element,
+                pid: front.processIdentifier, bundleIdentifier: front.bundleIdentifier, element: element,
                 before: element.flatMap { Self.string(kAXValueAttribute, of: $0) })
         }
 

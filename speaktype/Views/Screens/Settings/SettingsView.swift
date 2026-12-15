@@ -251,6 +251,7 @@ private struct GeneralBehaviorSection: View {
     @AppStorage("showMenuBarIcon") private var showMenuBarIcon: Bool = true
     @AppStorage("showDockIcon") private var showDockIcon: Bool = true
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = true
+    @AppStorage(ClipboardService.t3DictationNoticeKey) private var appendT3DictationNotice = true
 
     var body: some View {
         SettingsSection(title: "General") {
@@ -286,6 +287,14 @@ private struct GeneralBehaviorSection: View {
                     isOn: $showMenuBarIcon
                 )
                 .disabled(!showDockIcon)
+
+                RowDivider()
+
+                settingToggle(
+                    "Add a dictation note in T3 Code",
+                    help: "Tells T3 Code that the text was dictated and may contain transcription errors.",
+                    isOn: $appendT3DictationNotice
+                )
             }
         }
     }

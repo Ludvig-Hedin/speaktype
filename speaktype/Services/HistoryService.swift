@@ -532,9 +532,11 @@ class HistoryService: ObservableObject {
     }
 
     /// Most recent successful transcript, for "Paste last transcript".
-    var lastTranscriptText: String? {
-        items.first(where: { !$0.isFailed && !$0.transcript.isEmpty })?.transcript
+    var lastTranscript: HistoryItem? {
+        items.first(where: { !$0.isFailed && !$0.transcript.isEmpty })
     }
+
+    var lastTranscriptText: String? { lastTranscript?.transcript }
 
     func setPolishedTranscript(_ text: String, for id: UUID) async {
         guard !deletingIDs.contains(id),

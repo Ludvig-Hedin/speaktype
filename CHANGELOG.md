@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.57] - 2026-12-15
+- Hum now adds a short note when you dictate into T3 Code to flag possible transcription errors. Turn it off in Settings › General. Your saved transcripts stay unchanged.
+
 ## [1.0.56] - 2026-12-14
 - **Updates can install themselves.** Turn on "Install automatically" under Settings › Updates, or in the update window. Hum downloads the update and restarts when you're not using your Mac, never during a dictation or meeting.
 - **New update window.** Cleaner layout that matches the rest of Hum, with readable release notes and no jump when the download starts.

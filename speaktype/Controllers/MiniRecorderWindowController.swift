@@ -233,6 +233,7 @@ class MiniRecorderWindowController: NSObject {
             let result = await ClipboardService.shared.pasteText(
                 text,
                 into: pasteTarget,
+                isDictation: true,
                 pressReturn: pressReturn,
                 // The pill stays up to show the checkmark. It is a non-activating panel, but
                 // make sure it can't hold key focus while ⌘V is sent to the target app.
@@ -269,10 +270,10 @@ class MiniRecorderWindowController: NSObject {
 
     /// Paste text that is not from a fresh recording (e.g. "Paste last transcript" in the menu
     /// bar) into `target`, or whatever app is frontmost.
-    func pasteExistingText(_ text: String, into target: NSRunningApplication?) {
+    func pasteExistingTranscript(_ item: HistoryItem, into target: NSRunningApplication?) {
         let target = target ?? NSWorkspace.shared.frontmostApplication
         Task { @MainActor in
-            _ = await ClipboardService.shared.pasteText(text, into: target)
+            _ = await ClipboardService.shared.pasteText(item.transcript, into: target, isDictation: item.isMeeting != true)
         }
     }
 

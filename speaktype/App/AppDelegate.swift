@@ -260,12 +260,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Paste the most recent transcript into the app the user was working in.
     func pasteLastTranscriptFromMenuBar() {
-        guard let text = HistoryService.shared.lastTranscriptText else { return }
+        guard let item = HistoryService.shared.lastTranscript else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let isSelfFrontmost =
             frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-        miniRecorderController?.pasteExistingText(
-            text, into: isSelfFrontmost ? lastExternalApp : frontmost)
+        miniRecorderController?.pasteExistingTranscript(
+            item, into: isSelfFrontmost ? lastExternalApp : frontmost)
     }
 
     // MARK: - Emoji Picker Suppression
