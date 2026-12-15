@@ -206,6 +206,12 @@ class ClipboardService {
             return .pasted
         }
 
+        let bundleIdentifier = destination.bundleIdentifier
+        let content = await Task.detached(priority: .userInitiated) {
+            Self.pasteContent(text, isDictation: isDictation, bundleIdentifier: bundleIdentifier)
+        }.value
+        guard !Task.isCancelled else { return .cancelled }
+
         // A paste still waiting to restore holds the user's real clipboard: inherit it, or the
         // earlier dictation would be "restored" instead and the original lost.
         let count = pasteboard.changeCount
@@ -215,11 +221,6 @@ class ClipboardService {
         } else {
             previous = snapshot()
         }
-        let bundleIdentifier = destination.bundleIdentifier
-        let content = await Task.detached(priority: .userInitiated) {
-            Self.pasteContent(text, isDictation: isDictation, bundleIdentifier: bundleIdentifier)
-        }.value
-        guard !Task.isCancelled else { return .cancelled }
         guard destination.isStillFocused(), pasteboard.changeCount == count else { return .copyFailed }
         guard let ourChangeCount = write(content, transient: true) else { return .copyFailed }
         let plainFallback = content == text ? nil : text
