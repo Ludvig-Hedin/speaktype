@@ -44,6 +44,8 @@ class AudioRecordingService: NSObject, ObservableObject {
 
     /// Peak normalized level (0...1, −50 dB floor) of the take in progress. audioQueue only.
     private var currentPeakLevel: Float = 0
+    /// What the waveform shows, measured against the room (see `VoiceMeter`). audioQueue only.
+    private var voiceMeter = VoiceMeter()
     /// Whether any buffer of this take could be measured. Some devices deliver formats the
     /// meter can't read (e.g. non-interleaved multichannel, 24-bit); then we never skip.
     private var didMeasureLevel = false
@@ -486,6 +488,7 @@ class AudioRecordingService: NSObject, ObservableObject {
 
         shouldDiscardCurrentRecordingOutput = false
         currentPeakLevel = 0
+        voiceMeter = VoiceMeter()
         didMeasureLevel = false
         resetMainWriterState()
         resetChunkWriterState()
@@ -785,7 +788,8 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         if metering == .unreadable {
             // The waveform must still move: use the capture connection's own power meter.
             let power = connection.audioChannels.map(\.averagePowerLevel).max() ?? -160
-            let level = Self.normalizedLevel(decibels: power)
+            let level = displayLevel(
+                decibels: power, seconds: Float(CMSampleBufferGetDuration(sampleBuffer).seconds))
             DispatchQueue.main.async { self.audioLevel = level }
         }
 
@@ -911,6 +915,12 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
         let clamped = max(-50, min(0, decibels))
         let level = (clamped + 50) / 50
         return level < 0.01 ? 0 : level
+    }
+
+    /// The level the waveform draws. Never lower than the fixed scale, so it only adds movement
+    /// for voices that scale would call silence. MUST be called on `audioQueue`.
+    private func displayLevel(decibels: Float, seconds: Float) -> Float {
+        max(Self.normalizedLevel(decibels: decibels), voiceMeter.level(decibels: decibels, seconds: seconds))
     }
 
     enum Metering: Equatable {
@@ -1061,8 +1071,10 @@ extension AudioRecordingService: AVCaptureAudioDataOutputSampleBufferDelegate {
             if normalizedLevel >= Self.speechPeakThreshold { lastVoiceAt = now }
         }
 
+        let shownLevel = displayLevel(
+            decibels: rms > 0 ? dB : -160, seconds: Float(frameCount) / Float(asbd.mSampleRate))
         DispatchQueue.main.async {
-            self.audioLevel = normalizedLevel
+            self.audioLevel = shownLevel
             self.audioFrequency = normalizedFreq
         }
         return multichannel ? .displayOnly : .measured

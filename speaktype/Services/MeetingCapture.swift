@@ -27,6 +27,8 @@ nonisolated final class MeetingTrack: @unchecked Sendable {
     let status = OSAllocatedUnfairLock(initialState: OSStatus(noErr))
     let heardSignal = OSAllocatedUnfairLock(initialState: false)
     let level = OSAllocatedUnfairLock(initialState: Float.zero)
+    /// Guarded by `ioLock`.
+    private var voiceMeter = VoiceMeter()
     private let offsetURL: URL
     private let origin: Double
     private let anchorsURL: URL
@@ -87,9 +89,17 @@ nonisolated final class MeetingTrack: @unchecked Sendable {
             let samples = data.assumingMemoryBound(to: Float.self)
             let count = min(Int(frames), Int(buffers.pointee.mBuffers.mDataByteSize) / 4)
             var peak: Float = 0
-            for i in stride(from: 0, to: count, by: 16) { peak = max(peak, abs(samples[i])) }
+            var sumSquares: Float = 0
+            for i in stride(from: 0, to: count, by: 16) {
+                peak = max(peak, abs(samples[i]))
+                sumSquares += samples[i] * samples[i]
+            }
             let measured = min(1, peak * 4)
-            level.withLock { $0 = measured }
+            // A quiet voice barely shows on that scale, so the meter's reading wins when higher.
+            let rms = sqrt(sumSquares / Float(max(1, (count + 15) / 16)))
+            let shown = max(measured, voiceMeter.level(
+                decibels: rms > 0 ? 20 * log10(rms) : -160, seconds: Float(Double(frames) / inputRate)))
+            level.withLock { $0 = shown }
             if measured > 0.001 { heardSignal.withLock { $0 = true } }
         }
     }

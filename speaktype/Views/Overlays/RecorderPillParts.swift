@@ -12,11 +12,14 @@ struct LiveWaveform: View {
     private let minHeight: CGFloat = 3
     private let maxHeight: CGFloat = 18
 
-    @State private var smoothed: CGFloat = 0
+    @State private var smoother = LevelSmoother()
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isLive)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
+            // Followed per frame, not per new reading: after the last word the level stays at
+            // zero, and the bars still have to sink all the way back to rest.
+            let smoothed = isLive ? smoother.follow(level, at: t) : smoother.reset()
             Canvas { gc, size in
                 let center = CGFloat(barCount - 1) / 2
                 let total = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing
@@ -26,7 +29,7 @@ struct LiveWaveform: View {
                     let distance = abs(CGFloat(i) - center) / center
                     let weight = 1 - distance * 0.55
                     let wave = 0.65 + 0.35 * sin(t * 7 + Double(i) * 0.85)
-                    let energy = isLive ? smoothed * weight * CGFloat(wave) : 0
+                    let energy = smoothed * weight * CGFloat(wave)
                     let h = minHeight + (maxHeight - minHeight) * min(1, energy)
                     let rect = CGRect(x: x, y: (size.height - h) / 2, width: barWidth, height: h)
                     gc.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2),
@@ -36,16 +39,30 @@ struct LiveWaveform: View {
             }
         }
         .frame(width: CGFloat(barCount) * (barWidth + spacing) - spacing, height: maxHeight)
-        .onChange(of: level) { _, newValue in
-            // Fast attack, slower release, so speech reads as motion instead of flicker.
-            let target = CGFloat(pow(max(0, newValue), 0.75))
-            let blend: CGFloat = target > smoothed ? 0.6 : 0.18
-            smoothed += (target - smoothed) * blend
-        }
-        .onChange(of: isLive) { _, live in
-            if !live { smoothed = 0 }
-        }
         .accessibilityLabel("Listening")
+    }
+}
+
+/// Fast attack, slower release, so speech reads as motion instead of flicker. A class so the
+/// waveform can step it while drawing without triggering another render.
+final class LevelSmoother {
+    private var value: CGFloat = 0
+    private var lastTime: TimeInterval?
+
+    func follow(_ level: Float, at time: TimeInterval) -> CGFloat {
+        // The first frame, and the first after a stall, count as one ordinary frame.
+        let elapsed = min(max(0, time - (lastTime ?? time - 1.0 / 30.0)), 0.1)
+        lastTime = time
+        let target = CGFloat(pow(max(0, level), 0.75))
+        let settle = target > value ? 0.023 : 0.106
+        value += (target - value) * (1 - exp(-elapsed / settle))
+        return value
+    }
+
+    func reset() -> CGFloat {
+        value = 0
+        lastTime = nil
+        return 0
     }
 }
 
