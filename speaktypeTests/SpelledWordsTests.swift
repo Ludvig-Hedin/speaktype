@@ -75,6 +75,38 @@ final class SpelledWordsTests: XCTestCase {
         ] { check(text, text) }
     }
 
+    func testOrdinaryWordsNextToAbbreviationsStay() {
+        for text in [
+            "The I-O-S is better than Android.", "The I O S is better than Android.", "Does the U-S-A use this?",
+            "Vi fixade S-E-O, sen gick vi hem.", "Open the app, A-P-I, and docs.", "Everything is set, S-E-O, ads and so on.",
+            "Look at what, W-A-S-M, does.", "Write the code, C-O-R-S, again.", "We use Hubble, H-T-M-L, and more.",
+            "My name is J. R. R. Tolkien.", "Punkterna heter A, C, D.", "Sizes are small, S, M, L.",
+            "Patty, P as in Peter, A, T, I.",
+        ] { check(text, text) }
+    }
+
+    func testComparedWordsBothStay() {
+        check("It's not Catherine, it's K-A-T-H-R-Y-N.", "It's not Catherine, it's Kathryn.")
+        check("Det är inte Karin, det är C-A-R-I-N.", "Det är inte Karin, det är Carin.")
+        check("Inte Patty, P-A-T-T-Y, utan P-A-T-I.", "Inte Patty utan Pati.")
+        check("Is it Patty, P-A-T-T-Y, or P-A-T-I?", "Is it Patty or Pati?")
+        check("Patty is spelled P-A-T-I, not P-A-T-T-Y.", "Pati, not Patty.")
+        check("I met Patty and P-A-T-I.", "I met Patty and Pati.")
+    }
+
+    func testNamesThatAreAlsoWordsStayElsewhere() {
+        check("I met Will, W-I-L-L-E. Will you come?", "I met Wille. Will you come?")
+        check("I met May, M-A-E. In May we travel.", "I met Mae. In May we travel.")
+    }
+
+    func testNothingIsLeftBehind() {
+        check("Eric Smith and Erik Jones, that's E-R-I-K.", "Eric Smith and Erik Jones.")
+        check("Say hi to “Patty,” P-A-T-I. Then go.", "Say hi to “Pati”. Then go.")
+        check("Say hi to \"Patty\", \"P-A-T-I\". Then go.", "Say hi to \"Pati\". Then go.")
+        check("That's what Patty is, P-A-T-I, right.", "That's what Pati is, right.")
+        check("Call Jeff, G-E-O-F-F.", "Call Geoff.")
+    }
+
     func testLongTextIsQuick() {
         let text = String(repeating: "Say hi to Patty, P-A-T-I, and A-B-C or X, Y, Z. ", count: 400)
         let started = Date()

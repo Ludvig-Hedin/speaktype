@@ -54,6 +54,21 @@ enum SpelledWords {
         "called", "named", "heter", "hette", "kallas", "kallad", "kallat",
     ]
 
+    /// Two different things are being compared, so both have to stay: "not Catherine, it's K-A-T-H-R-Y-N".
+    private nonisolated static let contrasts: Set<String> = [
+        "not", "or", "but", "and", "versus", "vs", "than", "instead", "without",
+        "inte", "ej", "eller", "utan", "men", "och", "än", "istället",
+    ]
+    private nonisolated static let negations: Set<String> = ["not", "isn't", "isnt", "inte", "ej"]
+    /// Names that are also ordinary words. Other places in the text may mean the ordinary word.
+    private nonisolated static let commonWords: Set<String> = [
+        "will", "may", "mark", "april", "june", "august", "rose", "grace", "hope", "faith", "joy", "art", "bill",
+        "sue", "pat", "jack", "frank", "nick", "rob", "drew", "chase", "grant", "guy", "miles", "sky", "dawn",
+        "summer", "autumn", "right", "white", "brown", "green", "black", "young", "stone", "wood", "price",
+        "short", "long", "hall", "page", "banks", "rivers", "baker", "cook", "fields", "brooks", "west", "north",
+        "china", "turkey", "paris", "maj", "mars", "sten", "björn", "lena", "stig", "berg", "ros", "lilja",
+    ]
+
     // MARK: - Deciding
 
     private struct Edit {
@@ -71,7 +86,8 @@ enum SpelledWords {
     }
 
     private struct Candidate {
-        enum Place { case before, further, after }
+        /// `instead`: the letters become the word, and the word that was heard stays.
+        enum Place { case before, further, after, instead }
         var range: NSRange
         var score: Double
         var place: Place
@@ -92,7 +108,9 @@ enum SpelledWords {
 
     private nonisolated static func edit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {
         let source = text as NSString
-        let letters = source.substring(with: run).filter(\.isLetter)
+        let written = source.substring(with: run)
+        let letters = written.filter(\.isLetter)
+        let isHyphenated = written.contains { "-‐‑–".contains($0) }
         let before = tokens(before: run.location, in: text)
         let after = tokens(after: run.upperBound, in: text)
 
@@ -104,9 +122,16 @@ enum SpelledWords {
             if spellingCues.contains(token) { hasCue = true } else if !fillers.contains(token) { break }
             anchorEnd -= 1
         }
-        // "Anna and E-V-A" are two people. "Patty, and it's spelled P-A-T-I" is one.
-        if !hasCue, before[anchorEnd...].contains(where: { ["and", "och"].contains($0.text.lowercased()) }) {
-            anchorEnd = before.count
+        if !hasCue, anchorEnd < before.count, anchorEnd > 0 {
+            let first = before[anchorEnd], last = before[before.count - 1]
+            // "Patty, it's P-A-T-I" and "Patty is P-A-T-I" are about spelling. In "what Patty is, P-A-T-I"
+            // the little word belongs to the sentence.
+            let isAside = hasPause(from: before[anchorEnd - 1].range.upperBound, to: first.range.location, in: source)
+                || !hasPause(from: last.range.upperBound, to: run.location, in: source)
+            // "Anna and E-V-A" are two people.
+            if !isAside || before[anchorEnd...].contains(where: { contrasts.contains($0.text.lowercased()) }) {
+                anchorEnd = before.count
+            }
         }
         // "Spelled with P-H" is about a part of the word, not the whole word.
         if let last = before.last?.text.lowercased(), last == "with" || last == "med" { return nil }
@@ -117,14 +142,18 @@ enum SpelledWords {
                 let words = Array(before[(end - count)..<end])
                 guard isOnePhrase(words, in: source),
                       !crossesLine(from: words.last!.range.upperBound, to: run.location, in: source) else { break }
-                let gap = source.substring(with: between(words.last!.range.upperBound, run.location))
-                if let score = accept(words, letters: letters, paused: gap.contains { !$0.isWhitespace },
+                let isStart = startsSentence(words[0].range.location, in: source)
+                if let score = accept(words, letters: letters, isHyphenated: isHyphenated, isStart: isStart,
+                                      paused: hasPause(from: words.last!.range.upperBound, to: run.location, in: source),
                                       hasCue: hasCue && end == anchorEnd) {
-                    candidates.append(Candidate(range: union(words), score: score, place: .before))
+                    // "It's not Catherine, it's K-A-T-H-R-Y-N."
+                    let isNegated = end < before.count && !hasCue && end > count
+                        && negations.contains(before[end - count - 1].text.lowercased())
+                    candidates.append(Candidate(range: union(words), score: score, place: isNegated ? .instead : .before))
                 }
             }
         }
-        if letters.count >= 3 {
+        if letters.count >= 3, isHyphenated {
             // "Like Bevel has, B-E-V-E-L": a few words in between, so it has to be close.
             for index in stride(from: before.count - 2, through: max(0, before.count - 7), by: -1) {
                 let token = before[index]
@@ -132,7 +161,8 @@ enum SpelledWords {
                 guard !gap.contains(where: { ".!?…\n".contains($0) }) else { break }
                 let score = similarity(token.text, letters)
                 if token.isPlain, score >= 0.75, isName(token.text) || score >= 0.99 {
-                    candidates.append(Candidate(range: token.range, score: score, place: .further))
+                    let isContrast = before[(index + 1)...].contains { contrasts.contains($0.text.lowercased()) }
+                    candidates.append(Candidate(range: token.range, score: score, place: isContrast ? .instead : .further))
                 }
             }
         }
@@ -143,7 +173,8 @@ enum SpelledWords {
                   !source.substring(with: between(run.upperBound, words[0].range.location))
                     .contains(where: { ".!?…\n".contains($0) }) else { break }
             let score = similarity(joined(words), letters)
-            if words.allSatisfy(\.isPlain), score >= (letters.count == 2 ? 0.99 : 0.6), sameStart(joined(words), letters) || score >= 0.75 {
+            // An ordinary word after an abbreviation is just the next word: "the I-O-S is better".
+            if words.allSatisfy(\.isPlain), score >= 0.99 || (letters.count >= 3 && isName(words[0].text) && score >= 0.74) {
                 candidates.append(Candidate(range: union(words), score: score, place: .after))
             }
         }
@@ -151,7 +182,10 @@ enum SpelledWords {
         // The closest match wins. When equal: the nearest word before the letters.
         var best: Candidate?
         for candidate in candidates where best == nil || candidate.score > best!.score + 0.001 { best = candidate }
-        guard let best else { return joinedName(letters, run: run, before: before, hasCue: hasCue, in: source, dictionary: dictionary) }
+        guard let best else {
+            guard isHyphenated else { return nil }
+            return joinedName(letters, run: run, before: before, hasCue: hasCue, in: source, dictionary: dictionary)
+        }
 
         let heard = source.substring(with: best.range)
         let (stem, ending) = splitPossessive(heard)
@@ -163,12 +197,15 @@ enum SpelledWords {
         switch best.place {
         case .before:
             let gap = source.substring(with: between(best.range.upperBound, run.location))
-            let closing = String(gap.prefix { "\"”’»)".contains($0) })
+            // A quote right before the letters opens around them. Any other closes around the word.
+            let opensLetters = gap.count > 1 && gap.last.map { "\"“”«".contains($0) } == true
+            let closing = String((opensLetters ? gap.dropLast() : gap[...]).filter { "\"”»".contains($0) })
             let aside = asideEnd(run: run, heard: stem, letters: letters, after: after, in: source)
             let start = best.range.location
             var replacement = spelled + ending + closing
             var end = aside
             if gap.contains("("), character(at: end, in: source) == ")" { end += 1 }
+            if opensLetters, let quote = character(at: end, in: source), "\"”»".contains(quote) { end += 1 }
             let next = character(at: end, in: source)
             if let mark = gap.first(where: { "?!".contains($0) }) {
                 replacement.append(mark)
@@ -183,8 +220,14 @@ enum SpelledWords {
             }
             return Edit(range: between(start, end), replacement: replacement, score: best.score, correction: correction)
 
+        case .instead:
+            return Edit(range: run, replacement: spelled, score: best.score, correction: nil)
+
         case .further:
-            let start = trimBack(from: run.location, in: source)
+            // "Erik Jones, that's E-R-I-K": the little words go with the letters.
+            let start = anchorEnd > 0 && before[anchorEnd - 1].range.location >= best.range.location
+                ? trimBack(from: min(run.location, before[anchorEnd - 1].range.upperBound), in: source)
+                : trimBack(from: run.location, in: source)
             let middle = source.substring(with: between(best.range.upperBound, start))
             return Edit(range: between(best.range.location, run.upperBound),
                         replacement: spelled + ending + middle, score: best.score, correction: correction)
@@ -205,7 +248,10 @@ enum SpelledWords {
     }
 
     /// How well the words fit the letters, or nil when they are probably unrelated.
-    private nonisolated static func accept(_ words: [Token], letters: String, paused: Bool, hasCue: Bool) -> Double? {
+    /// Lowercase words need a closer match: an ordinary word before an abbreviation has to stay.
+    private nonisolated static func accept(
+        _ words: [Token], letters: String, isHyphenated: Bool, isStart: Bool, paused: Bool, hasCue: Bool
+    ) -> Double? {
         guard words.allSatisfy(\.isPlain) else { return nil }
         let heard = joined(words)
         guard heard.count >= 2 else { return nil }
@@ -213,10 +259,13 @@ enum SpelledWords {
         if score >= 0.99 { return score }
         guard letters.count >= 3, heard.count >= 3 else { return nil }
         if words.count > 1 { return score >= 0.7 && sameStart(heard, letters) ? score : nil }
-        // Without a pause an ordinary word is just the word before: "please call C-A-R-L".
-        if !paused, !hasCue, !isName(heard) { return score >= 0.8 ? score : nil }
+        if !hasCue, !isName(heard) || isStart {
+            // "Please call C-A-R-L" has no pause; "small, S, M, L" is a list.
+            if !paused || !isHyphenated { return score >= 0.8 ? score : nil }
+            return score >= (letters.count == 3 ? 0.74 : 0.6) ? score : nil
+        }
         if letters.count == 3 { return score >= 0.6 ? score : nil }
-        if sameStart(heard, letters) { return score >= (hasCue ? 0.34 : 0.4) ? score : nil }
+        if sameStart(heard, letters) { return score >= (hasCue ? 0.34 : 0.55) ? score : nil }
         return score >= (hasCue ? 0.5 : 0.6) ? score : nil
     }
 
@@ -258,8 +307,14 @@ enum SpelledWords {
     private nonisolated static func replaceOthers(_ correction: (heard: String, spelled: String), in text: String) -> String {
         let heard = NSRegularExpression.escapedPattern(for: correction.heard)
         let others = regex(#"(?<![\p{L}\p{M}\p{N}@#._/\\-])"# + heard + #"(?![\p{L}\p{M}\p{N}@_/\\-]|\.[\p{L}\p{N}])"#)
-        return others.stringByReplacingMatches(
-            in: text, range: full(text), withTemplate: NSRegularExpression.escapedTemplate(for: correction.spelled))
+        guard !commonWords.contains(correction.heard.lowercased()) else { return text }
+        let result = NSMutableString(string: text)
+        for match in others.matches(in: text, range: full(text)).reversed() {
+            // Every word has a capital there, so a short one may be something else.
+            if correction.heard.count < 5, startsSentence(match.range.location, in: text as NSString) { continue }
+            result.replaceCharacters(in: match.range, with: correction.spelled)
+        }
+        return result as String
     }
 
     // MARK: - Similarity
@@ -283,7 +338,7 @@ enum SpelledWords {
 
     private nonisolated static func sounds(_ word: String) -> [Character] {
         var text = word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
-        for (from, to) in [("ph", "f"), ("c", "k"), ("q", "k"), ("z", "s"), ("w", "v"), ("y", "i")] {
+        for (from, to) in [("ph", "f"), ("ge", "je"), ("gi", "ji"), ("c", "k"), ("q", "k"), ("z", "s"), ("w", "v"), ("y", "i")] {
             text = text.replacingOccurrences(of: from, with: to)
         }
         var result: [Character] = []
@@ -400,6 +455,10 @@ enum SpelledWords {
 
     private nonisolated static func startsWithCapital(after location: Int, in source: NSString) -> Bool {
         character(at: location + 1, in: source)?.isUppercase == true
+    }
+
+    private nonisolated static func hasPause(from start: Int, to end: Int, in source: NSString) -> Bool {
+        source.substring(with: between(start, end)).contains { !$0.isWhitespace }
     }
 
     private nonisolated static func crossesLine(from start: Int, to end: Int, in source: NSString) -> Bool {
