@@ -48,11 +48,13 @@ final class Typing: ObservableObject {
         case .go, .route: key = ReturnKey(symbol: "arrow.right", label: "Go", isBlue: true)
         case .search, .google, .yahoo: key = ReturnKey(symbol: "magnifyingglass", label: "Search", isBlue: true)
         case .send: key = ReturnKey(symbol: "arrow.up", label: "Send", isBlue: true)
-        case .next, .continue: key = ReturnKey(symbol: "arrow.right", label: "Next", isBlue: true)
+        case .next, .continue: key = ReturnKey(symbol: "chevron.right", label: "Next")
         case .done, .join: key = ReturnKey(symbol: "checkmark", label: "Done", isBlue: true)
         default: break
         }
-        if proxy.enablesReturnKeyAutomatically == true, !proxy.hasText { key.isEnabled = false }
+        // `hasText` lags behind the keyboard's own edits; the text around the cursor doesn't.
+        if proxy.enablesReturnKeyAutomatically == true, (proxy.documentContextBeforeInput ?? "").isEmpty,
+           (proxy.documentContextAfterInput ?? "").isEmpty, (proxy.selectedText ?? "").isEmpty { key.isEnabled = false }
         if key != returnKey { returnKey = key }
         let allowed = corrector.fieldAllows(proxy)
         if !isPreview, showPredictions != allowed { showPredictions = allowed }
@@ -262,7 +264,7 @@ final class Typing: ObservableObject {
     }
 
     func display(_ item: Suggestion) -> String {
-        item.role == .typed ? "“\(item.text)”" : display(item.text)
+        item.role == .typed ? "”\(item.text)”" : display(item.text)
     }
 
     func display(_ word: String) -> String {
@@ -383,7 +385,7 @@ final class Typing: ObservableObject {
         flushPendingKey()
         if playSound { click() }
         lastSpace = nil
-        defer { updateAutoCapital() }
+        defer { updateAutoCapital(); hostChanged() }
         if let text = search {
             search = String(text.dropLast())
             return
@@ -456,6 +458,8 @@ final class Typing: ObservableObject {
     func updateAutoCapital() {
         if search != nil { return }
         guard let proxy else { return }
+        // iOS doesn't always report the keyboard's own edits, so the return key is checked here too.
+        fieldChanged()
         defer { keys?.sync() }
         let context = KeyboardContext(proxy)
         refreshSuggestions(snapshot: context)

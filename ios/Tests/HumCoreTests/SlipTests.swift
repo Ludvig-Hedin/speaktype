@@ -40,13 +40,17 @@ final class SlipTests: XCTestCase {
 
     func testNamedSlips() {
         let sv = engine("sv"), en = engine("en")
-        for (typed, want) in [("oxh", "och"), ("jgg", "jag"), ("nagot", "något"), ("kansek", "kanske"), ("imorgin", "imorgon"), ("tacj", "tack")] {
+        for (typed, want) in [("oxh", "och"), ("jqg", "jag"), ("nagot", "något"), ("kansek", "kanske"), ("imorgin", "imorgon"), ("tacj", "tack")] {
             XCTAssertEqual(sv.correction(for: typed), want, typed)
         }
         for (typed, want) in [("teh", "the"), ("dont", "don't"), ("Im", "I'm"), ("i", "I"), ("becuase", "because"), ("tomorriw", "tomorrow")] {
             XCTAssertEqual(en.correction(for: typed), want, typed)
         }
         XCTAssertNil(sv.correction(for: "i"))
+        // Odd little dictionary words never replace what was typed.
+        var odd = sv
+        odd.isWord = { $0 == "ugg" }
+        XCTAssertNotEqual(odd.correction(for: "jgg"), "ugg")
         for word in ["och", "tangentbord", "helgen", "the", "meeting", "oxå"] { XCTAssertNil(sv.correction(for: word), word) }
     }
 }

@@ -152,12 +152,18 @@ private struct PredictionStrip: View {
                         .background {
                             // The word the space bar will type.
                             if item.role == .fix {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.key).padding(.vertical, 2)
+                                Capsule().fill(Theme.key.opacity(0.42))
                             }
                         }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+            // Always thirds, like Apple's.
+            if !suggestions.items.isEmpty {
+                ForEach(suggestions.items.count..<max(3, suggestions.items.count), id: \.self) { _ in
+                    Color.clear.frame(maxWidth: .infinity)
+                }
             }
         }
         .padding(.horizontal, 8)

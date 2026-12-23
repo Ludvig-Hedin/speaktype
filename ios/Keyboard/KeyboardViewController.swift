@@ -81,7 +81,21 @@ final class KeyboardViewController: UIInputViewController {
             gesture.cancelsTouchesInView = false
         }
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        // Coming from another keyboard, iOS fills in the field's details a moment late.
+        matchField()
+        typing.hostChanged()
+        settle?.cancel()
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            matchField()
+            typing.hostChanged()
+            // The first look at the emoji should be as quick as the second.
+            await Task.detached(priority: .utility) { EmojiPanel.warmUp() }.value
+        }
     }
+
+    private var settle: Task<Void, Never>?
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.left, .right, .bottom] }
 
@@ -117,6 +131,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        settle?.cancel()
         guard !SnapshotMode.active else { return }
         model.disappear()
         typing.endEditing()

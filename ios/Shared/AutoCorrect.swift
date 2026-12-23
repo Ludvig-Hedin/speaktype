@@ -86,6 +86,8 @@ struct AutoCorrect {
             let common = frequency?(candidate)
             let inDictionary = common != nil || (guesses?.words.contains(candidate) ?? isWord(candidate))
             guard inDictionary || count >= Self.knownCount else { return }
+            // The system dictionary knows many odd little words ("ugg"); nobody means those.
+            if common == nil, frequency != nil, candidate.count <= 3, count < Self.knownCount { return }
             let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) + 2.2 * (common ?? 0) - 2.4 * cost
             let matchesLanguage = guesses?.preferred.contains(candidate) ?? (fitsLanguage?(candidate) == true)
             let ranked = score + (matchesLanguage ? 1.4 : 0)

@@ -104,6 +104,16 @@ private struct EmojiColumn: Hashable {
 }
 
 struct EmojiPanel: View {
+    /// Builds the emoji pages and loads the emoji font, away from the main thread.
+    nonisolated static func warmUp() {
+        guard !EmojiColumn.all.isEmpty else { return }
+        let first = EmojiCatalog.results(category: .recent, recent: []).joined()
+        let size = CGSize(width: 1000, height: 44)
+        _ = UIGraphicsImageRenderer(size: size).image { _ in
+            (first as NSString).draw(in: CGRect(origin: .zero, size: size), withAttributes: [.font: UIFont.systemFont(ofSize: 35)])
+        }
+    }
+
     @ObservedObject var model: KeyboardModel
     @ObservedObject var typing: Typing
     @State private var animated = false

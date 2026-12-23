@@ -96,6 +96,7 @@ final class KeyPlaneView: UIView, KeyPressHandler {
 
     private func draw(_ key: KeyLayout.Key, on cap: KeyCap, look: Look) {
         cap.blue = false
+        cap.isDimmed = false
         cap.alpha = 1
         cap.accessibilityCustomActions = nil
         switch key.kind {
@@ -139,8 +140,9 @@ final class KeyPlaneView: UIView, KeyPressHandler {
             cap.accessibilityLabel = "Space"
             cap.activate = { [weak typing] in typing?.space() }
         case .enter:
-            cap.show(symbol: look.enter.symbol, size: 19, weight: look.enter.isBlue ? .semibold : .regular)
+            cap.show(symbol: look.enter.symbol, size: 19)
             cap.blue = look.enter.isBlue && look.enter.isEnabled
+            cap.isDimmed = !look.enter.isEnabled
             cap.accessibilityLabel = look.enter.label
             cap.activate = { [weak typing] in typing?.newline() }
         case .delete:
@@ -148,7 +150,7 @@ final class KeyPlaneView: UIView, KeyPressHandler {
             cap.accessibilityLabel = "Delete"
             cap.activate = { [weak typing] in typing?.delete() }
         }
-        cap.tintColor = cap.blue ? .white : UIColor(key.kind == .mic && look.micIsLive ? Theme.blue : Theme.ink)
+        cap.tintColor = cap.blue ? .white : cap.isDimmed ? .tertiaryLabel : UIColor(key.kind == .mic && look.micIsLive ? Theme.blue : Theme.ink)
     }
 
     /// Darkens held keys. Characters show their popup instead.
@@ -360,6 +362,8 @@ private final class KeyCap: UIView {
 
     var isPressed = false { didSet { if isPressed != oldValue { paint() } } }
     var blue = false { didSet { if blue != oldValue { paint() } } }
+    /// Return in an empty field that has nothing to send.
+    var isDimmed = false { didSet { if isDimmed != oldValue { paint() } } }
     /// Apple's keys go blank while the space bar moves the cursor.
     var isBlank = false {
         didSet {
@@ -415,7 +419,7 @@ private final class KeyCap: UIView {
 
     private func paint() {
         face.backgroundColor = blue ? UIColor.systemBlue.withAlphaComponent(isPressed ? 0.7 : 1)
-            : UIColor(isPressed ? Theme.keyPressed : Theme.key)
+            : UIColor(isPressed || isDimmed ? Theme.keyPressed : Theme.key)
     }
 
     override func layoutSubviews() {
