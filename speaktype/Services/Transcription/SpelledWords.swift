@@ -95,16 +95,17 @@ enum SpelledWords {
         var place: Place
     }
 
-    /// "P A T I I think": the last I is the next word, not a letter in the name.
+    /// "P A T I I think", "f, a, r, o, i morgon": the last letter is the next word, not part of the name.
     private nonisolated static func bestEdit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {
         let whole = edit(for: run, in: text, dictionary: dictionary)
         let letters = (text as NSString).substring(with: run)
-        guard letters.hasSuffix(" I"), !letters.contains(where: { "-‐‑–".contains($0) }),
+        guard [" I", " i", " å", " a"].contains(where: letters.hasSuffix), !letters.contains(where: { "-‐‑–".contains($0) }),
               letters.filter(\.isLetter).count >= 4 else { return whole }
         let shorter = letters.dropLast().reversed().drop { !$0.isLetter }.count
         guard let trimmed = edit(for: NSRange(location: run.location, length: shorter), in: text, dictionary: dictionary)
         else { return whole }
-        let doubled = letters.filter(\.isLetter).hasSuffix("II")
+        let lastTwo = letters.lowercased().filter(\.isLetter).suffix(2)
+        let doubled = lastTwo.first == lastTwo.last
         return trimmed.score > (whole?.score ?? 0) || (doubled && trimmed.score >= (whole?.score ?? 0)) ? trimmed : whole
     }
 

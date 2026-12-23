@@ -38,6 +38,12 @@ final class SpelledWordsTests: XCTestCase {
         }
         check("Say hi to Patty, P A T I I think.", "Say hi to Pati I think.")
         check("The name is Hum H U M I think.", "The name is Hum I think.")
+        check("Kolla på faro, f a r o i morgon.", "Kolla på faro i morgon.")
+        check("Kolla på Faro, f, a, r, o, i morgon.", "Kolla på Faro, i morgon.")
+        check("Ring Patty, p a t t i i morgon.", "Ring Patti i morgon.")
+        check("Ring Levi, l e v i.", "Ring Levi.")
+        check("Ring Anna, a n n a.", "Ring Anna.")
+        check("Call Hanna, h a n n a a bit later.", "Call Hanna a bit later.")
         // Word for word what Whisper wrote for spoken test audio.
         check("Kan du kolla på den här sajten, faro, f, e, r, r, o, w, och göra något liknande.",
               "Kan du kolla på den här sajten, ferrow, och göra något liknande.")
