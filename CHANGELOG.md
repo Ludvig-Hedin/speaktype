@@ -9,16 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [1.0.63] - 2026-12-23
 - **Spelled words work with Whisper on your Mac too.** Whisper sometimes writes the letters as "p, a, t, i". Hum now turns those into the word as well.
-
-## [1.0.62] - 2026-12-23
-- **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum shows a short message about it until you close it.
-
-## [1.0.61] - 2026-12-23
-- **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum tells you once, the first time it opens after this update.
-- The new name message and the update window open in the middle of the screen.
-
-## [1.0.60] - 2026-12-23
-- **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum tells you once, the first time it opens after this update.
+- Removed the message about the new name that 1.0.60 to 1.0.62 showed.
+- The update window opens in the middle of the screen.
 
 ## [1.0.59] - 2026-12-23
 - **Spell a word and Hum gets it right.** Say "Patty, P-A-T-I" and Hum writes "Pati", without the letters. It works in your dictations with writing polish on or off. The same name elsewhere in the dictation is corrected too.
