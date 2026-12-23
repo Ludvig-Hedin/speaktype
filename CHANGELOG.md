@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.60] - 2026-12-23
+- **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum tells you once, the first time it opens after this update.
+
 ## [1.0.59] - 2026-12-23
 - **Spell a word and Hum gets it right.** Say "Patty, P-A-T-I" and Hum writes "Pati", without the letters. It works in your dictations with writing polish on or off. The same name elsewhere in the dictation is corrected too.
 

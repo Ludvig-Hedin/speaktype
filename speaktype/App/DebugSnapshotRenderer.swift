@@ -27,6 +27,13 @@
                 for dark in [false, true] { updateWindow(dark: dark, out: out) }
                 return true
             }
+            if defaults.bool(forKey: "uiSnapshotRename") {
+                for dark in [false, true] {
+                    capture(UpdateSheet.makeWindow(RenameNotice(close: {})),
+                            name: dark ? "rename-dark" : "rename-light", dark: dark, out: out)
+                }
+                return true
+            }
             if defaults.bool(forKey: "uiSnapshotPaste") {
                 for dark in [false, true] {
                     snapshot(MiniRecorderView.pastePreview().background(Color(white: dark ? 0.1 : 0.96)),

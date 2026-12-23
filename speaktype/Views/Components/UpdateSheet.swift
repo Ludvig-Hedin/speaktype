@@ -225,14 +225,14 @@ struct UpdateSheet: View {
 
 extension UpdateSheet {
     /// Same frame as the main window: no title bar, the close button sits on the content.
-    static func makeWindow<Content: View>(_ content: Content) -> NSWindow {
+    static func makeWindow<Content: View>(_ content: Content, title: String = "Software Update") -> NSWindow {
         let host = NSHostingController(rootView: content)
         // The content leaves room for the close button itself; no extra title bar space.
         host.safeAreaRegions = []
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         // Hidden, but still read by VoiceOver and listed in the Window menu.
-        window.title = "Software Update"
+        window.title = title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
