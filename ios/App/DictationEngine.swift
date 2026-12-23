@@ -243,7 +243,10 @@ final class DictationEngine: ObservableObject {
         do {
             let raw = try await TranscriptionRouter.shared.transcribe(url)
             guard !Task.isCancelled, status.requestID == id else { return }
-            let text = await TextModel.polish(raw)
+            // "Patty, P-A-T-I" becomes "Pati", with writing polish on or off.
+            let dictionary = AppSettings.shared.keywords
+            let spelled = await Task.detached { SpelledWords.apply(to: raw, dictionary: dictionary) }.value
+            let text = await TextModel.polish(spelled)
             guard !Task.isCancelled, status.requestID == id else { return }
             lastTranscript = text
             Library.shared.add(HistoryItem(id: id, date: started, kind: .dictation, transcript: text, duration: duration))
