@@ -22,12 +22,4 @@ final class RenameNoticeTests: XCTestCase {
         defaults.set(true, forKey: "hasCompletedOnboarding")  // setup finished later
         XCTAssertFalse(RenameNotice.shouldShow(defaults: defaults))
     }
-
-    /// A window without its final size is centered by its corner, and lands off to the side.
-    func testWindowsHaveTheirSizeBeforeTheyAreCentered() {
-        XCTAssertEqual(UpdateSheet.makeWindow(RenameNotice(close: {})).frame.width, 400)
-        XCTAssertGreaterThan(UpdateSheet.makeWindow(RenameNotice(close: {})).frame.height, 200)
-        XCTAssertEqual(
-            UpdateSheet.makeWindow(UpdateSheet(update: .mockUpdate)).frame.width, UpdateSheet.width)
-    }
 }

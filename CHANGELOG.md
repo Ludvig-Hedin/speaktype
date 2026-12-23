@@ -7,10 +7,6 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
-## [1.0.61] - 2026-12-23
-- **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum tells you once, the first time it opens after this update.
-- The new name message and the update window open in the middle of the screen.
-
 ## [1.0.60] - 2026-12-23
 - **SpeakType is now called Hum.** It's the same app with a new name and icon. Your dictations, shortcuts and settings are still here. Hum tells you once, the first time it opens after this update.
 

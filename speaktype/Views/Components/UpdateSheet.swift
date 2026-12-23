@@ -238,8 +238,6 @@ extension UpdateSheet {
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isReleasedWhenClosed = false
-        // SwiftUI sizes the window only once it shows; center() needs the size before that.
-        window.setContentSize(host.view.fittingSize)
         window.isMovableByWindowBackground = true
         return window
     }
