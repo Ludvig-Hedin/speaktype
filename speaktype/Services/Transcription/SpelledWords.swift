@@ -33,10 +33,11 @@ enum SpelledWords {
     // MARK: - Finding the letters
 
     /// "P-A-T-I", or at least three single capitals: "P A T I", "P, A, T, I", "P. A. T. I".
+    /// Whisper also writes small letters, "p, a, t, i"; those need at least four.
     /// Not part of a longer word, address or code: "A-B-test", "G-P-T-4", "e-v.se".
     private nonisolated static let letterRun = regex(
         #"(?<![\p{L}\p{M}\p{N}@._/\\+#'’-])(?:\p{L}(?:-\p{L})+|\p{L}(?:[‐‑–]\p{L})+|\p{L}(?: [-–] \p{L})+"#
-            + #"|\p{Lu}(?: \p{Lu}){2,}|\p{Lu}(?:, \p{Lu}){2,}|\p{Lu}(?:\. ?\p{Lu}){2,})"#
+            + #"|\p{Lu}(?: \p{Lu}){2,}|\p{Lu}(?:, \p{Lu}){2,}|\p{Lu}(?:\. ?\p{Lu}){2,}|\p{Ll}(?:, \p{Ll}){3,}|\p{Ll}(?: \p{Ll}){3,})"#
             + #"(?![\p{L}\p{M}\p{N}@_/\\+#]|[-‐‑–][\p{L}\p{N}]|\.[\p{L}\p{N}])"#)
 
     private nonisolated static let word = regex(#"[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}]+)?"#)
@@ -276,8 +277,8 @@ enum SpelledWords {
         guard letters.count >= 3, heard.count >= 3 else { return nil }
         if words.count > 1 { return score >= 0.7 && sameStart(heard, letters) ? score : nil }
         if !hasCue, !isName(heard) || isStart {
-            // "Please call C-A-R-L" has no pause; "small, S, M, L" is a list.
-            if !paused || !isHyphenated { return score >= 0.8 ? score : nil }
+            // "Please call C-A-R-L" has no pause; "small, S, M, L" is a list. Four or more is spelling.
+            if !paused || (!isHyphenated && letters.count < 4) { return score >= 0.8 ? score : nil }
             return score >= (letters.count == 3 ? 0.74 : 0.6) ? score : nil
         }
         if letters.count == 3 { return score >= 0.6 ? score : nil }
