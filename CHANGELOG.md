@@ -6,10 +6,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
-
-## [1.0.63] - 2026-12-23
 - The update window opens in the middle of the screen.
-- Removed the message about the new name that 1.0.60 to 1.0.62 showed.
+- Removed the message about the new name that 1.0.60 to 1.0.62 showed. Those versions are withdrawn, 1.0.59 is the latest release.
 
 ## [1.0.59] - 2026-12-23
 - **Spell a word and Hum gets it right.** Say "Patty, P-A-T-I" and Hum writes "Pati", without the letters. It works in your dictations with writing polish on or off. The same name elsewhere in the dictation is corrected too.
