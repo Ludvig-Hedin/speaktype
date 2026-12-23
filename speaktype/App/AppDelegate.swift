@@ -20,7 +20,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var localKeyUpMonitor: Any?
     private var scheduledUpdateChecks: Task<Void, Never>?
     private weak var updateWindow: NSWindow?
-    private weak var renameWindow: NSWindow?
     private var wasQuietAtLastCheck = false
     /// Last app other than SpeakType that was frontmost — the target for "Paste last
     /// transcript", since opening the menu bar window can make SpeakType frontmost.
@@ -167,11 +166,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in self?.closeMainWindows() }
         }
 
-        // After the main window, so the news lands on top of it.
-        if !AppStorageIsolation.isRunningTests, RenameNotice.shouldShow() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showRenameNotice() }
-        }
-
         // Scan disk for Core ML models, sync `selectedModelVariant`, then warm WhisperKit so the first hotkey is responsive.
         Task(priority: .userInitiated) {
             await ModelDownloadService.shared.refreshDownloadedModels()
@@ -225,8 +219,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleWindowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === renameWindow { RenameNotice.markSeen() }
-        // The rest is only relevant when running as a background agent.
+        // Only relevant when running as a background agent.
         guard !UserDefaults.standard.bool(forKey: "showDockIcon") else { return }
 
         // After the window finishes closing, drop back to a background agent if no
@@ -241,8 +234,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// A "standard" window is any visible titled window (dashboard, onboarding, or the update
     /// sheet) — but not the borderless mini-recorder panel or the menu-bar popover. The update
     /// window is intentionally counted so the Dock icon stays present while it is on screen.
-    private func hasVisibleStandardWindow(otherThan excluded: [NSWindow?] = []) -> Bool {
-        for window in NSApp.windows where !excluded.contains(where: { $0 === window }) {
+    private func hasVisibleStandardWindow(otherThan excluded: NSWindow? = nil) -> Bool {
+        for window in NSApp.windows where window !== excluded {
             guard window.isVisible else { continue }
             if window is NSPanel { continue }
             if window.styleMask.contains(.titled) {
@@ -687,7 +680,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let quiet = !AppActivity.shared.isBusy
         defer { wasQuietAtLastCheck = quiet }
         guard quiet, wasQuietAtLastCheck else { return }
-        await UpdateService.shared.runAutomaticInstall(mainWindowOpen: hasVisibleStandardWindow(otherThan: [updateWindow, renameWindow])) {
+        await UpdateService.shared.runAutomaticInstall(mainWindowOpen: hasVisibleStandardWindow(otherThan: updateWindow)) {
             !AppActivity.shared.isBusy && !NSApp.isActive && !AppActivity.hasUnfinishedInput
                 && AppActivity.secondsSinceUserInput >= Self.unusedTime
         }
@@ -710,38 +703,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let window = UpdateSheet.makeWindow(
             UpdateSheet(update: update)
                 .modifier(KeyboardFocusEffect(visibility: keyboardFocusVisibility)))
-        followTheme(window)
-        window.center()
-        updateWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    /// Unlike an update this asks for nothing, so it never takes focus from another app.
-    private func showRenameNotice() {
-        if AppActivity.shared.isBusy {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.showRenameNotice() }
-            return
-        }
-        let window = UpdateSheet.makeWindow(
-            RenameNotice(close: { [weak self] in self?.renameWindow?.close() })
-                .modifier(KeyboardFocusEffect(visibility: keyboardFocusVisibility)),
-            title: "New Name")
-        followTheme(window)
-        window.center()
-        renameWindow = window
-        // Nor from a text field in Hum, where the next Return would close it unread.
-        let isTyping = NSApp.keyWindow?.firstResponder is NSTextView
-        if NSApp.isActive, !isTyping { window.makeKeyAndOrderFront(nil) } else { window.orderFrontRegardless() }
-    }
-
-    /// Follow Light or Dark chosen in Settings, like the rest of Hum.
-    private func followTheme(_ window: NSWindow) {
+        // Follow Light or Dark chosen in Settings, like the rest of Hum.
         let theme = UserDefaults.standard.string(forKey: "appTheme").flatMap(AppTheme.init(rawValue:)) ?? .system
         switch theme {
         case .light: window.appearance = NSAppearance(named: .aqua)
         case .dark: window.appearance = NSAppearance(named: .darkAqua)
         case .system: window.appearance = nil
         }
+        window.center()
+        updateWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
