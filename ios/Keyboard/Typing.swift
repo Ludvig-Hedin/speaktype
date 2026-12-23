@@ -1,39 +1,72 @@
 import SwiftUI
 import UIKit
 
-@MainActor
-protocol PendingKey: AnyObject {
-    func commitBeforeNextKey()
-}
-
 /// Typing on the Hum keyboard, the way Apple's keyboard behaves: one-shot shift, caps lock on
 /// a double tap, capitals at the start of a sentence, a full stop on a double space, and the
 /// number and symbol pages.
 @MainActor
 final class Typing: ObservableObject {
     enum Shift { case off, once, locked }
-    enum Page { case letters, numbers, symbols }
+    typealias Page = KeyLayout.Page
+
+    /// The return key says what it does in this field, like Apple's.
+    struct ReturnKey: Equatable {
+        var symbol = "return"
+        var label = "Return"
+        var isBlue = false
+        var isEnabled = true
+    }
 
     @Published private(set) var shift: Shift = .off
     @Published private(set) var page: Page = .letters
 
     private weak var controller: UIInputViewController?
-    // The second thumb may come down and lift before the first thumb lifts.
     lazy var keyPreview = KeyPreview()
-    private var pressDocument: UUID?
+    /// The keys on screen; typed keys that are still held are finished before anything else.
+    weak var keys: KeyPlaneView?
     private var manualShift: KeyboardContext?
-    private weak var activeKey: PendingKey?
-    var pendingKey: PendingKey? {
-        get {
-            guard let activeKey, pressDocument == proxy?.documentIdentifier else { return nil }
-            return activeKey
-        }
-        set {
-            activeKey = newValue
-            pressDocument = newValue == nil ? nil : proxy?.documentIdentifier
-        }
+    private var shiftHeld = false
+    private var shiftTurnedOn = false
+    private var shiftJustLocked = false
+    func flushPendingKey() { keys?.flush() }
+
+    var field: UUID? { proxy?.documentIdentifier }
+
+    /// Words can be swiped where they can be corrected, at the start of a word.
+    var canSwipe: Bool {
+        guard search == nil, let proxy, corrector.isAllowed(in: proxy) else { return false }
+        return PredictionInput.prefix(in: proxy.documentContextBeforeInput ?? "") != nil
     }
-    func flushPendingKey() { pendingKey?.commitBeforeNextKey() }
+
+    private(set) var returnKey = ReturnKey()
+
+    /// Reads what the field asks for. Called when the field or its text changes.
+    func fieldChanged() {
+        guard let proxy else { return }
+        var key = ReturnKey()
+        switch proxy.returnKeyType ?? .default {
+        case .go, .route: key = ReturnKey(symbol: "arrow.right", label: "Go", isBlue: true)
+        case .search, .google, .yahoo: key = ReturnKey(symbol: "magnifyingglass", label: "Search", isBlue: true)
+        case .send: key = ReturnKey(symbol: "arrow.up", label: "Send", isBlue: true)
+        case .next, .continue: key = ReturnKey(symbol: "arrow.right", label: "Next", isBlue: true)
+        case .done, .join: key = ReturnKey(symbol: "checkmark", label: "Done", isBlue: true)
+        default: break
+        }
+        if proxy.enablesReturnKeyAutomatically == true, !proxy.hasText { key.isEnabled = false }
+        if key != returnKey { returnKey = key }
+        let allowed = corrector.fieldAllows(proxy)
+        if !isPreview, showPredictions != allowed { showPredictions = allowed }
+        if field != lastField {
+            lastField = field
+            // Number fields open on the numbers; every other field on the letters.
+            switch proxy.keyboardType ?? .default {
+            case .numberPad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation, .phonePad: page = .numbers
+            default: if page != .letters { page = .letters }
+            }
+        }
+        keys?.sync()
+    }
+    private var lastField: UUID?
 
     private var refresh: Task<Void, Never>?
     func hostChanged() {
@@ -76,8 +109,9 @@ final class Typing: ObservableObject {
     var isUpper: Bool { shift != .off }
 
     func endEditing() {
-        pendingKey = nil
+        keys?.stop()
         manualShift = nil
+        shiftHeld = false
         keyPreview.dismiss(after: 0)
         refresh?.cancel()
         refresh = nil
@@ -99,14 +133,25 @@ final class Typing: ObservableObject {
     @Published private(set) var showPredictions = true
     @Published private(set) var search: String?
     @Published private(set) var recent: [String] = []
+    struct Suggestion: Hashable {
+        /// `typed` keeps the word as written; `fix` is what the space bar will make of it.
+        enum Role { case word, typed, fix }
+        let text: String
+        var role = Role.word
+    }
     final class Suggestions: ObservableObject {
-        @Published var words: [String] = []
+        @Published var items: [Suggestion] = []
     }
     let suggestions = Suggestions()
+    /// Set just before `proposal` when its first two words are the typed word and its correction.
+    private var proposalFix: String?
     private var proposal: PredictionInput? {
         didSet {
-            let words = proposal?.words ?? []
-            if suggestions.words != words { suggestions.words = words }
+            let fix = proposalFix
+            let items = (proposal?.words ?? []).enumerated().map { index, word in
+                Suggestion(text: word, role: fix == nil || index > 1 ? .word : (index == 0 ? .typed : .fix))
+            }
+            if suggestions.items != items { suggestions.items = items }
         }
     }
     private var lastQuery: KeyboardContext?
@@ -166,13 +211,16 @@ final class Typing: ObservableObject {
 
     func refreshSuggestions(force: Bool = false, snapshot: KeyboardContext? = nil) {
         guard !isPreview, panel == nil, let proxy else { return }
-        let allowed = corrector.isAllowed(in: proxy, following: snapshot?.following)
-        if showPredictions != allowed { showPredictions = allowed }
-        guard allowed else { cancelLookup(); proposal = nil; swipeResult = nil; generatedSpace = nil; return }
+        // The bar stays while the cursor visits a word or text is selected, so the keys never jump.
+        guard corrector.isAllowed(in: proxy, following: snapshot?.following) else {
+            cancelLookup(); proposalFix = nil; proposal = nil; swipeResult = nil; generatedSpace = nil
+            return
+        }
         let context = snapshot ?? KeyboardContext(proxy)
         if let proposal, proposal.context.document != context.document { self.proposal = nil }
         if let space = generatedSpace, !space.matches(context), !space.pending(context) { generatedSpace = nil }
         if let result = swipeResult, result.matches(context) || result.pending(context) {
+            proposalFix = nil
             proposal = result
             return
         }
@@ -183,13 +231,16 @@ final class Typing: ObservableObject {
         lastQuery = context
         guard let prefix = PredictionInput.prefix(in: context.before) else { proposal = nil; return }
         let engine = corrector.predictions
+        let rules = corrector.rules
         let tail = String(context.before.suffix(120))
         // Proxy callbacks often repeat the same edit. Only publish the latest result
         // in the original document. Never pass the proxy or the whole field to a worker.
         lookup = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let words = await Task.detached(priority: .userInitiated) {
-                engine.suggestions(before: tail)
+            let (words, fix) = await Task.detached(priority: .userInitiated) { () -> ([String], Corrector.Answer?) in
+                let words = engine.suggestions(before: tail)
+                guard prefix.count >= 1 else { return (words, nil) }
+                return (words, rules.answer(for: prefix, before: String(tail.dropLast(prefix.count))))
             }.value
             guard let self, !Task.isCancelled else { return }
             guard panel == nil, let proxy = self.proxy, proxy.documentIdentifier == context.document,
@@ -198,8 +249,20 @@ final class Typing: ObservableObject {
                 proposal = nil
                 return
             }
-            proposal = words.isEmpty ? nil : PredictionInput(context: context, replacing: prefix, words: words)
+            // Ready before the space bar needs it.
+            if let fix { corrector.remember(fix) }
+            var shown = words
+            proposalFix = nil
+            if let fixed = fix?.correction, fixed != prefix {
+                proposalFix = fixed
+                shown = [prefix, fixed] + words.filter { $0.lowercased() != fixed.lowercased() }.prefix(1)
+            }
+            proposal = shown.isEmpty ? nil : PredictionInput(context: context, replacing: prefix, words: shown)
         }
+    }
+
+    func display(_ item: Suggestion) -> String {
+        item.role == .typed ? "“\(item.text)”" : display(item.text)
     }
 
     func display(_ word: String) -> String {
@@ -210,12 +273,16 @@ final class Typing: ObservableObject {
         }
     }
 
-    func accept(_ word: String) {
+    func accept(_ item: Suggestion) {
+        flushPendingKey()
+        let word = item.text
         guard let proxy, let proposal, proposal.words.contains(word), corrector.isAllowed(in: proxy),
               proposal.matches(KeyboardContext(proxy)) else { refreshSuggestions(); return }
         click()
         corrector.otherKey()
-        let insertion = proposal.inserting(display(word), swipe: swipeResult != nil)
+        // Choosing the word as typed means it is right: never correct it again.
+        if item.role == .typed { corrector.keep(word) }
+        let insertion = proposal.inserting(item.role == .typed ? word : display(word), swipe: swipeResult != nil)
         swipeResult = nil
         lastSpace = nil
         KeyboardEdit(replacing: proposal.replacing, with: insertion).apply(to: proxy)
@@ -224,14 +291,13 @@ final class Typing: ObservableObject {
         refreshSuggestions()
     }
 
-    func finishTrace(_ path: LetterTrace, unit: CGFloat) {
-        let start = path.start
-        guard path.distance >= unit * 0.9, path.keys.count >= 2, search == nil,
-              let proxy, corrector.isAllowed(in: proxy) else { type(start, playSound: false); return }
+    /// Types the word a stroke over the letters means.
+    func finishSwipe(_ points: [CGPoint], first: String) {
+        guard search == nil, let proxy, corrector.isAllowed(in: proxy) else { type(first, playSound: false); return }
         let context = KeyboardContext(proxy)
-        guard PredictionInput.prefix(in: context.before) != nil else { type(start, playSound: false); return }
-        let options = corrector.predictions.swipe(keys: path.keys, before: String(context.before.suffix(120))).map(display)
-        guard let word = options.first else { type(start, playSound: false); return }
+        guard PredictionInput.prefix(in: context.before) != nil else { type(first, playSound: false); return }
+        let options = corrector.predictions.swipe(points: points, before: String(context.before.suffix(120))).map(display)
+        guard let word = options.first else { type(first, playSound: false); return }
         cancelLookup()
         lastShiftTap = nil
         lastSpace = nil
@@ -242,6 +308,7 @@ final class Typing: ObservableObject {
         let result = base.afterInserting(insertion, choices: options)
         generatedSpace = insertion.hasSuffix(" ") ? result : nil
         swipeResult = result
+        proposalFix = nil
         proposal = result
         if shift == .once { shift = .off }
     }
@@ -268,7 +335,7 @@ final class Typing: ObservableObject {
         lastSpace = nil
         // A letter in between ends a shift double tap.
         lastShiftTap = nil
-        if shift == .once { shift = .off }
+        if shift == .once, !shiftHeld { shift = .off }
         // Apple goes back to letters after an apostrophe on the symbol pages.
         if page != .letters, key == "'" { page = .letters }
         hostChanged()
@@ -301,20 +368,20 @@ final class Typing: ObservableObject {
         if page != .letters { page = .letters }
     }
 
-    func newline() {
+    func newline(playSound: Bool = true) {
         flushPendingKey()
         if search != nil { search = nil; return }
         swipeResult = nil
         generatedSpace = nil
-        click()
+        if playSound { click() }
         if let proxy { corrector.wordEnded(proxy: proxy, current: KeyboardContext(proxy), separator: "\n") }
         lastSpace = nil
         updateAutoCapital()
     }
 
-    func delete() {
+    func delete(word: Bool = false, playSound: Bool = true) {
         flushPendingKey()
-        click()
+        if playSound { click() }
         lastSpace = nil
         defer { updateAutoCapital() }
         if let text = search {
@@ -330,27 +397,55 @@ final class Typing: ObservableObject {
         swipeResult = nil
         // Right after an autocorrect fix, delete brings back what was typed.
         if let proxy, corrector.undoIfJustFixed(proxy: proxy) { return }
-        proxy?.deleteBackward()
+        guard word, let proxy, (proxy.selectedText ?? "").isEmpty else { proxy?.deleteBackward(); return }
+        for _ in 0..<Self.lastWordLength(proxy.documentContextBeforeInput ?? "") { proxy.deleteBackward() }
     }
 
-    func shiftTapped() {
-        flushPendingKey()
-        click()
+    /// The word before the cursor with the spaces after it; at least one character.
+    static func lastWordLength(_ before: String) -> Int {
+        let word = before.reversed().drop { $0 == " " }.prefix { !$0.isWhitespace }.count
+        let spaces = before.reversed().prefix { $0 == " " }.count
+        return max(1, word + spaces)
+    }
+
+    /// Shift acts when the finger lands. A capital that was already on is only turned off when
+    /// the finger lifts, because holding shift while typing a letter must give a capital.
+    func shiftDown() {
         let now = Date()
+        shiftHeld = true
+        shiftTurnedOn = false
         manualShift = proxy.map { KeyboardContext($0) }
-        defer { lastShiftTap = now }
         // A quick second tap locks capitals, also when the first tap turned off a capital
         // that the start of a sentence had switched on.
         if let last = lastShiftTap, now.timeIntervalSince(last) < 0.35, shift != .locked {
             shift = .locked
+            shiftJustLocked = true
+            lastShiftTap = nil
             return
         }
-        shift = shift == .off ? .once : .off
+        lastShiftTap = now
+        if shift == .off {
+            shift = .once
+            shiftTurnedOn = true
+        }
     }
 
-    func show(_ page: Page) {
+    func shiftUp(used: Bool) {
+        shiftHeld = false
+        if shiftJustLocked { shiftJustLocked = false; return }
+        if used {
+            if shift == .once { shift = .off }
+            lastShiftTap = nil
+            manualShift = nil
+            updateAutoCapital()
+        } else if !shiftTurnedOn {
+            shift = .off
+        }
+    }
+
+    func show(_ page: Page, playSound: Bool = true) {
         flushPendingKey()
-        click()
+        if playSound { click() }
         self.page = page
         if page == .letters { updateAutoCapital() }
     }
@@ -361,8 +456,10 @@ final class Typing: ObservableObject {
     func updateAutoCapital() {
         if search != nil { return }
         guard let proxy else { return }
+        defer { keys?.sync() }
         let context = KeyboardContext(proxy)
         refreshSuggestions(snapshot: context)
+        if shiftHeld { return }
         // A trailing selection callback from the previous tap must not undo Shift.
         if manualShift?.matches(context) == true { return }
         manualShift = nil
@@ -396,6 +493,7 @@ final class Typing: ObservableObject {
         self.shift = shift
         self.panel = nil
         self.search = nil
+        self.proposalFix = nil
         self.proposal = PredictionInput(context: KeyboardContext(document: UUID(), before: "", following: ""),
                                         replacing: "", words: ["Jag", "Hej", "I"])
     }

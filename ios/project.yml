@@ -27,7 +27,7 @@ targets:
       - Core
       # The keyboard's views too, so screenshot runs can draw the keyboard inside the app.
       - path: Keyboard
-        excludes: ["Info.plist"]
+        excludes: ["Info.plist", "SwipeKeys.swift", "SpaceKey.swift"]
     info:
       path: App/Info.plist
       properties:
@@ -65,7 +65,9 @@ targets:
     type: app-extension
     platform: iOS
     sources:
-      - Keyboard
+      # SwipeKeys and SpaceKey are replaced by KeyPlane and KeyPresses.
+      - path: Keyboard
+        excludes: ["SwipeKeys.swift", "SpaceKey.swift"]
       - path: Shared
         excludes: ["*.entitlements"]
     info:

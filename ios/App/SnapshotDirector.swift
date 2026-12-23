@@ -212,8 +212,8 @@ final class SnapshotDirector {
         guard let surface = keyboard?.view else { return }
         window?.layoutIfNeeded()
         let unit = (surface.bounds.width - 6) / 11
-        let key = CGRect(x: 3 + unit * 2, y: 3 + KeyboardView.stripHeight + KeyboardView.rowHeight,
-                         width: unit, height: KeyboardView.rowHeight)
+        let key = CGRect(x: 3 + unit * 2, y: 3 + 36 + 54,
+                         width: unit, height: 54)
         let preview = KeyPreview()
         surface.addSubview(preview)
         preview.show(label: "e", key: key)

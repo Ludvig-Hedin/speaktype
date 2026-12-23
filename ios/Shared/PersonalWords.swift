@@ -17,8 +17,15 @@ enum PersonalWords {
 
     /// Both lists together. A word the user kept (a fix to itself) wins over any fix.
     static func load() -> (personal: [String: Int], fixes: [String: String]) {
-        let imported = read(.imported)
-        let learned = read(.learned)
+        decode(raw())
+    }
+
+    /// Both lists as stored, to see cheaply whether anything changed.
+    static func raw() -> [Data?] { [Bridge.readData(List.imported.rawValue), Bridge.readData(List.learned.rawValue)] }
+
+    static func decode(_ raw: [Data?]) -> (personal: [String: Int], fixes: [String: String]) {
+        let imported = unpack(raw[0])
+        let learned = unpack(raw[1])
         var personal = imported.personal
         for (word, count) in learned.personal { personal[word, default: 0] += count }
         var fixes = imported.fixes
@@ -44,7 +51,11 @@ enum PersonalWords {
     }
 
     private static func read(_ list: List) -> (personal: [String: Int], fixes: [String: String]) {
-        guard let stored = Bridge.readData(list.rawValue),
+        unpack(Bridge.readData(list.rawValue))
+    }
+
+    private static func unpack(_ stored: Data?) -> (personal: [String: Int], fixes: [String: String]) {
+        guard let stored,
               let data = try? (stored as NSData).decompressed(using: .zlib) as Data else { return ([:], [:]) }
         return AutoCorrect.decode(data)
     }

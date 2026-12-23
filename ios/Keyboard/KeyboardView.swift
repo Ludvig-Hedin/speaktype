@@ -5,27 +5,20 @@ struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
     @ObservedObject var typing: Typing
 
-    /// Apple's row pitch and key size (measured from iOS 26 screenshots).
-    static let rowHeight: CGFloat = 54
-    static let stripHeight: CGFloat = 36
-    private static let top: CGFloat = 3
-    private var rowHeight: CGFloat { Self.rowHeight }
-    private let side: CGFloat = 3
+    @ObservedObject var metrics: KeyboardMetrics
 
-    /// Five rows like Apple's four plus the number row. The strip above the keys only takes
-    /// room while it has something to show, so the keys sit where Apple's do.
-    static func height(strip: Bool) -> CGFloat {
-        top + rowHeight * 5 + (strip ? stripHeight : 0)
-    }
+    static let top: CGFloat = 3
+    /// Apple's row pitch (measured from iOS 26 screenshots).
+    private var rowHeight: CGFloat { metrics.rowHeight }
 
     var body: some View {
         VStack(spacing: 0) {
             if model.hasStrip && typing.search == nil {
-                strip.frame(height: Self.stripHeight)
+                strip.frame(height: metrics.stripHeight)
             } else if !showsPanel && typing.panel == nil && typing.showPredictions {
-                PredictionStrip(typing: typing, suggestions: typing.suggestions).frame(height: Self.stripHeight)
+                PredictionStrip(typing: typing, suggestions: typing.suggestions).frame(height: metrics.stripHeight)
             } else if typing.search != nil && !showsPanel {
-                EmojiMatches(typing: typing).frame(height: Self.stripHeight)
+                EmojiMatches(typing: typing).frame(height: metrics.stripHeight)
             }
             if showsPanel {
                 DictationPanel(model: model)
@@ -33,7 +26,7 @@ struct KeyboardView: View {
                     .transition(.opacity)
             } else if typing.panel != nil && typing.search == nil {
                 EmojiPanel(model: model, typing: typing)
-                    .frame(height: rowHeight * 5 + (model.hasStrip ? 0 : Self.stripHeight))
+                    .frame(height: rowHeight * 5 + (model.hasStrip ? 0 : metrics.stripHeight))
             } else {
                 keys
                     .frame(height: rowHeight * 5)
@@ -99,171 +92,44 @@ struct KeyboardView: View {
     // MARK: - Keys
 
     private var keys: some View {
-        GeometryReader { geometry in
-            let unit = (geometry.size.width - side * 2) / 11
-            VStack(spacing: 0) {
-                if let search = typing.search {
-                    HStack(spacing: 9) {
-                        Image(systemName: "magnifyingglass")
-                        Text(search.isEmpty ? "Search emoji" : search)
-                            .foregroundStyle(search.isEmpty ? Theme.secondary : Theme.ink)
-                            .lineLimit(1).truncationMode(.head)
-                        Spacer()
-                        Button { typing.stopSearch() } label: {
-                            Image(systemName: "xmark.circle.fill").frame(width: 40, height: 42)
-                        }.accessibilityLabel("Close search")
-                    }
-                    .foregroundStyle(Theme.ink).padding(.leading, 14)
-                    .background(Theme.key, in: RoundedRectangle(cornerRadius: 9))
-                    .padding(.horizontal, 3).frame(height: rowHeight)
-                } else {
-                    row(Self.numberRow, unit: unit * 1.1)
+        VStack(spacing: 0) {
+            if let search = typing.search {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass")
+                    Text(search.isEmpty ? "Search emoji" : search)
+                        .foregroundStyle(search.isEmpty ? Theme.secondary : Theme.ink)
+                        .lineLimit(1).truncationMode(.head)
+                    Spacer()
+                    Button { typing.stopSearch() } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 40, height: 42)
+                    }.accessibilityLabel("Close search")
                 }
-                switch typing.page {
-                case .letters:
-                    VStack(spacing: 0) {
-                        row(Self.letters[0], unit: unit, letters: true)
-                        row(Self.letters[1], unit: unit, letters: true)
-                        thirdRow(Self.letters[2], unit: unit)
-                    }
-                case .numbers:
-                    row(Self.numbers[0], unit: unit)
-                    row(Self.numbers[1], unit: unit)
-                    thirdRow(Self.numbers[2], unit: unit)
-                case .symbols:
-                    row(Self.symbols[0], unit: unit)
-                    row(Self.symbols[1], unit: unit)
-                    thirdRow(Self.symbols[2], unit: unit)
-                }
-                bottomRow(unit: unit)
+                .foregroundStyle(Theme.ink).padding(.leading, 14)
+                .background(Theme.key, in: RoundedRectangle(cornerRadius: 9))
+                .padding(.horizontal, 6).frame(height: rowHeight)
             }
-            .padding(.horizontal, side)
+            KeyPlane(model: model, typing: typing, rowHeight: rowHeight, micIsLive: model.micIsLive,
+                     searching: typing.search != nil, page: typing.page, shift: typing.shift)
         }
     }
+}
 
-    /// A row of plain keys, each `unit` wide, centred.
-    private func row(_ keys: [String], unit: CGFloat, letters: Bool = false) -> some View {
-        HStack(spacing: 0) {
-            ForEach(keys, id: \.self) { key in
-                keyView(key, letter: letters).frame(width: unit)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+/// The size of the rows. A phone on its side gets lower ones, like Apple's keyboard.
+@MainActor
+final class KeyboardMetrics: ObservableObject {
+    @Published private(set) var rowHeight: CGFloat = 54
+    @Published private(set) var stripHeight: CGFloat = 36
+
+    func fit(width: CGFloat) {
+        let sideways = width > 500
+        let row: CGFloat = sideways ? 38 : 54
+        guard row != rowHeight else { return }
+        rowHeight = row
+        stripHeight = sideways ? 32 : 36
     }
 
-    @ViewBuilder
-    private func keyView(_ key: String, letter: Bool) -> some View {
-        CharacterTouchKey(key: key, label: label(key), typing: typing,
-                          isLetter: letter && typing.search == nil)
-    }
-
-    private func label(_ key: String) -> String {
-        typing.page == .letters && typing.isUpper ? key.uppercased() : key
-    }
-
-    /// Shift (or the page switch) on the left, delete on the right, like Apple's.
-    private func thirdRow(_ keys: [String], unit: CGFloat) -> some View {
-        let wide = unit * 1.29
-        let letterWidth = typing.page == .letters ? unit : (unit * 11 - wide * 2 - unit * 0.6) / CGFloat(keys.count)
-        return HStack(spacing: 0) {
-            Group {
-                switch typing.page {
-                case .letters:
-                    SpecialKey(action: typing.shiftTapped) {
-                        Image(systemName: shiftIcon).font(.system(size: 19, weight: .medium))
-                    }
-                    .accessibilityLabel(typing.shift == .locked ? "Caps Lock" : "Shift")
-                case .numbers:
-                    SpecialKey(action: { typing.show(.symbols) }) { Text("#+=").font(.system(size: 16)) }
-                        .accessibilityLabel("More symbols")
-                case .symbols:
-                    SpecialKey(action: { typing.show(.numbers) }) { Text("123").font(.system(size: 16)) }
-                        .accessibilityLabel("Numbers")
-                }
-            }
-            .frame(width: wide)
-            Spacer(minLength: 0)
-            ForEach(keys, id: \.self) { key in
-                keyView(key, letter: typing.page == .letters).frame(width: letterWidth)
-            }
-            Spacer(minLength: 0)
-            DeleteKey(action: typing.delete)
-                .frame(width: wide)
-        }
-        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-    }
-
-    private var shiftIcon: String {
-        switch typing.shift {
-        case .off: return "shift"
-        case .once: return "shift.fill"
-        case .locked: return "capslock.fill"
-        }
-    }
-
-    /// Keep the microphone beside the smiley on every page, even when iOS requires a globe.
-    private func bottomRow(unit: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            SpecialKey(action: { typing.show(typing.page == .letters ? .numbers : .letters) }) {
-                Text(typing.page == .letters ? "123" : "ABC").font(.system(size: 18))
-            }
-            .frame(width: unit * (model.showsGlobe ? 1.12 : 1.28))
-            .accessibilityLabel(typing.page == .letters ? "Numbers" : "Letters")
-            if model.showsGlobe {
-                SpecialKey(action: model.nextKeyboard) {
-                    Image(systemName: "globe").font(.system(size: 20))
-                }
-                .frame(width: unit * 1.08)
-                .accessibilityLabel("Next keyboard")
-            }
-            SpecialKey(action: typing.toggleEmoji) {
-                Image(systemName: "face.smiling").font(.system(size: 21))
-            }
-            .accessibilityLabel("Emoji")
-            .frame(width: unit * (model.showsGlobe ? 1.08 : 1.22))
-            MicKey(model: model)
-                .disabled(typing.search != nil)
-                .opacity(typing.search == nil ? 1 : 0.4)
-                .frame(width: unit * (model.showsGlobe ? 1.08 : 1.22))
-            SpaceKey(typing: typing)
-            CharacterTouchKey(key: ".", label: ".", typing: typing, isLetter: false)
-                .accessibilityLabel("Full stop")
-                .frame(width: unit)
-            CharacterTouchKey(key: "@", label: "@", typing: typing, isLetter: false)
-                .accessibilityLabel("At")
-                .frame(width: unit)
-            SpecialKey(action: typing.newline) {
-                Image(systemName: "return").font(.system(size: 19))
-            }
-            .frame(width: unit * (model.showsGlobe ? 1.54 : 1.94))
-            .accessibilityLabel("Return")
-        }
-        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-    }
-
-    // MARK: - Layouts
-
-    /// The number row stays on every page.
-    static let numberRow = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-
-    /// Apple's Swedish layout.
-    static let letters = [
-        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
-        ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ö", "ä"],
-        ["z", "x", "c", "v", "b", "n", "m"],
-    ]
-
-    static let numbers = [
-        ["-", "/", ":", ";", "(", ")", "kr", "&", "@", "\"", "+"],
-        ["€", "$", "£", "%", "*", "=", "#", "_", "<", ">", "~"],
-        [".", ",", "?", "!", "'"],
-    ]
-
-    static let symbols = [
-        ["[", "]", "{", "}", "#", "%", "^", "*", "+", "=", "§"],
-        ["_", "\\", "|", "~", "<", ">", "€", "$", "£", "¥", "·"],
-        [".", ",", "?", "!", "'"],
-    ]
+    /// Five rows (Apple's four and the number row) and the strip above them.
+    func height(strip: Bool) -> CGFloat { KeyboardView.top + rowHeight * 5 + (strip ? stripHeight : 0) }
 }
 
 private struct PredictionStrip: View {
@@ -272,13 +138,24 @@ private struct PredictionStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(Array(suggestions.words.enumerated()), id: \.offset) { index, word in
-                if index > 0 { Rectangle().fill(Theme.ink.opacity(0.16)).frame(width: 0.5, height: 18) }
-                Button { typing.accept(word) } label: {
-                    Text(typing.display(word)).font(.system(size: 16)).foregroundStyle(Theme.ink)
+            ForEach(Array(suggestions.items.enumerated()), id: \.offset) { index, item in
+                if index > 0 {
+                    // No line beside the highlighted word, like Apple's.
+                    let line = item.role != .fix && suggestions.items[index - 1].role != .fix
+                    Rectangle().fill(Theme.ink.opacity(line ? 0.16 : 0)).frame(width: 0.5, height: 18)
+                }
+                Button { typing.accept(item) } label: {
+                    Text(typing.display(item)).font(.system(size: 16)).foregroundStyle(Theme.ink)
                         .lineLimit(1).minimumScaleFactor(0.78)
                         .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background {
+                            // The word the space bar will type.
+                            if item.role == .fix {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.key).padding(.vertical, 2)
+                            }
+                        }
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -381,85 +258,24 @@ private struct DictationPanel: View {
 
 // MARK: - Keys
 
-/// The look of one key, as on Apple's iOS 26 keyboard: one solid colour for every key, no
-/// shadow. The touch area also covers the gap around it, like Apple's.
-struct KeyFace<Label: View>: View {
-    let pressed: Bool
-    @ViewBuilder var label: Label
-
-    var body: some View {
-        label
-            .foregroundStyle(Theme.ink)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(pressed ? Theme.keyPressed : Theme.key,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .padding(.horizontal, 3)
-            .padding(.vertical, 5.5)
-            .contentShape(Rectangle())
-    }
-}
-
-private struct KeyPress: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        KeyFace(pressed: configuration.isPressed) { configuration.label }
-    }
-}
-
-struct SpecialKey<Label: View>: View {
-    let action: () -> Void
-    @ViewBuilder var label: Label
-
-    var body: some View {
-        Button(action: action) { label }
-            .buttonStyle(KeyPress())
-    }
-}
-
-/// Hum's microphone: speech to text with the model chosen in the Hum app. Blue while the
-/// microphone is on, so the next dictation starts right away.
-private struct MicKey: View {
-    @ObservedObject var model: KeyboardModel
-
-    var body: some View {
-        Button(action: model.micTapped) {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 20))
-                .foregroundStyle(model.micIsLive ? Theme.blue : Theme.ink)
-        }
-        .buttonStyle(KeyPress())
-        .accessibilityLabel("Dictate with Hum")
-    }
-}
-
-/// Deletes once on touch, then repeats while held, like Apple's key. The repeat stops when the
-/// finger lifts, when iOS cancels the touch, and when the key goes away.
+/// The emoji page's delete key: deletes once on touch, then repeats while held. The repeat stops
+/// when the finger lifts, when iOS cancels the touch, and when the key goes away.
 struct DeleteKey: View {
     let action: () -> Void
-    var plain = false
     @State private var held = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
-        Group {
-            if plain {
-                Image(systemName: held ? "delete.left.fill" : "delete.left")
-                    .font(.system(size: 19))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            } else {
-                KeyFace(pressed: held) {
-                    Image(systemName: held ? "delete.left.fill" : "delete.left")
-                        .font(.system(size: 18.5))
-                        .offset(y: 1)
-                }
-            }
-        }
-        // UIKit touches always end or cancel, so the repeat can never be left running.
-        .overlay(TouchTracker { down in down ? start() : stop() })
-        .onDisappear { stop() }
-        .accessibilityLabel("Delete")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { action() }
+        Image(systemName: held ? "delete.left.fill" : "delete.left")
+            .font(.system(size: 19))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // UIKit touches always end or cancel, so the repeat can never be left running.
+            .overlay(TouchTracker { down in down ? start() : stop() })
+            .onDisappear { stop() }
+            .accessibilityLabel("Delete")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
     }
 
     private func start() {

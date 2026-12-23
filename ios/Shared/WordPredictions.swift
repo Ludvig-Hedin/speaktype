@@ -4,46 +4,16 @@ import Foundation
 /// The only personal input is the same word counts used by autocorrect, never stored sentences.
 struct WordPredictions {
     private let personal: [String: Int]
-    private struct Endpoints: Hashable {
-        let first: Character
-        let last: Character
-    }
-
-    // Swipe completion is synchronous. Index each path once, grouped by its two
-    // endpoints. One shared byte buffer avoids a heap allocation for every word.
-    // The two 30k personal word lists contribute at most 48 bytes per entry.
-    private struct SwipeWord {
-        let word: String
-        let offset: Int32
-        let count: UInt8
-        let distance: Double
-    }
-    private static let keyIDs = Dictionary(uniqueKeysWithValues:
-        AutoCorrect.alphabet.enumerated().map { ($1, UInt8($0)) })
-    private var swipeKeys: [UInt8] = []
-    private var swipeWords: [Endpoints: [SwipeWord]] = [:]
+    private var swipes = SwipeIndex()
     // Short prefixes are the busiest ones. Personal-only words have no language
     // weighting, so their best three can be selected once as the list loads.
     private var short: [String: Candidates] = [:]
     private var byPair: [String: [String]] = [:]
-    private var common: [Character: [String]] = [:]
-    private static let phraseWords = Set(phrases.values.joined())
 
     init(personal: [String: Int]) {
         self.personal = personal
-        for word in Self.vocabulary.keys {
-            if let first = word.first {
-                indexSwipe(word, first: first)
-                common[first, default: []].append(word)
-            }
-        }
-        for (word, count) in personal where count >= AutoCorrect.knownCount && Self.vocabulary[word] == nil {
-            guard let first = word.first, word.utf8.count <= 48,
-                  indexSwipe(word, first: first) else { continue }
-            if Self.phraseWords.contains(word) {
-                common[first, default: []].append(word)
-                continue
-            }
+        for (word, count) in personal where count >= AutoCorrect.knownCount && Lexicon.entry(word) == nil {
+            guard let first = word.first, word.utf8.count <= 48, swipes.add(word) else { continue }
             let score = Self.personalWeight(count)
             if word.count > 1 { short[String(first), default: Candidates()].add(word, score: score) }
             if word.count > 2 {
@@ -54,25 +24,10 @@ struct WordPredictions {
         }
     }
 
-    @discardableResult
-    private mutating func indexSwipe(_ word: String, first: Character) -> Bool {
-        let start = swipeKeys.count
-        var last: Character?
-        var distance = 0.0
-        for key in word where last != key {
-            guard let id = Self.keyIDs[key] else {
-                swipeKeys.removeLast(swipeKeys.count - start)
-                return false
-            }
-            if let last { distance += Self.distance(from: last, to: key) }
-            swipeKeys.append(id)
-            last = key
-        }
-        let ends = Endpoints(first: first, last: last ?? first)
-        let entry = SwipeWord(word: word, offset: Int32(start), count: UInt8(swipeKeys.count - start),
-                              distance: distance)
-        swipeWords[ends, default: []].append(entry)
-        return true
+    /// Reads the word lists before the first key press needs them.
+    static func warmUp() {
+        _ = Lexicon.byInitial
+        _ = SwipeIndex.lexicon
     }
 
     private static func personalWeight(_ count: Int) -> Double {
@@ -88,7 +43,7 @@ struct WordPredictions {
 
     private static func language(of words: [String]) -> String? {
         for word in words.reversed() {
-            if let lang = vocabulary[word]?.language { return lang }
+            if let lang = Lexicon.words[word]?.language { return lang }
             if word.contains(where: { "åäö".contains($0) }) { return "sv" }
         }
         return nil
@@ -118,7 +73,7 @@ struct WordPredictions {
     }
 
     private func weight(_ word: String, context: Context) -> Double {
-        let entry = Self.vocabulary[word]
+        let entry = Lexicon.words[word]
         var score = entry?.frequency ?? 0
         if let lang = context.language, let candidate = entry?.language {
             score += lang == candidate ? 2 : -1
@@ -150,69 +105,25 @@ struct WordPredictions {
                 best.add(word, score: weight(word, context: context))
             }
         }
-        for word in common[first] ?? [] where word != prefix && word.hasPrefix(prefix) {
+        for word in Lexicon.byInitial[first] ?? [] where word != prefix && word.hasPrefix(prefix) && !Lexicon.neverOffered.contains(word) {
             best.add(word, score: weight(word, context: context))
         }
         return best.words.map { AutoCorrect.matchCase($0, like: typed) }
     }
 
-    /// A stroke includes the keys crossed between letters. Keep its endpoints, match letters in
-    /// order, and prefer candidates whose path accounts for the turns the finger actually took.
-    func swipe(keys: String, before: String) -> [String] {
-        guard keys.utf8.count <= 192 else { return [] }
-        let path = Self.collapsed(keys.lowercased())
-        guard path.count >= 2, let first = path.first, let last = path.last else { return [] }
-        let ends = Endpoints(first: first, last: last)
-        guard let words = swipeWords[ends] else { return [] }
-        // next[position, key] is the position just after the next occurrence of that key.
-        // The stroke is bounded to 192 bytes, leaving 255 as the missing-key sentinel.
-        let width = Self.keyIDs.count
-        var next = Array(repeating: UInt8.max, count: (path.count + 1) * width)
-        for i in path.indices.reversed() {
-            guard let key = Self.keyIDs[path[i]] else { return [] }
-            for j in 0..<width { next[i * width + j] = next[(i + 1) * width + j] }
-            next[i * width + Int(key)] = UInt8(i + 1)
-        }
+    /// The words a stroke across the letters most likely means. `points` are in key widths from
+    /// the top left corner of the letters, rows counted as 1.
+    func swipe(points: [CGPoint], before: String) -> [String] {
+        guard let stroke = SwipeStroke(points) else { return [] }
         let context = Context(before)
-        let length = Self.pathLength(path)
         var best = Candidates()
-        candidates: for candidate in words {
-            guard candidate.count >= 2, candidate.count <= path.count else { continue }
-            let detour = 1 - candidate.distance / length
-            guard detour <= 0.52 else { continue }
-            // The first and last keys are already matched by the index.
-            let start = Int(candidate.offset)
-            var cursor = 1
-            for index in (start + 1)..<(start + Int(candidate.count) - 1) {
-                let key = swipeKeys[index]
-                cursor = Int(next[cursor * width + Int(key)])
-                if cursor >= path.count { continue candidates }
+        for index in [SwipeIndex.lexicon, swipes] {
+            index.matches(stroke) { word, distance in
+                if Lexicon.neverOffered.contains(word) { return }
+                best.add(word, score: weight(word, context: context) * 1.1 - distance * 9)
             }
-            let word = candidate.word
-            let extraKeys = path.count - Int(candidate.count)
-            let score = weight(word, context: context) * 0.34 - detour * 15 - Double(extraKeys) * 0.2
-            best.add(word, score: score + (extraKeys == 0 ? 5 : 0))
         }
         return best.words
-    }
-
-    private static func collapsed(_ text: String) -> [Character] {
-        var letters: [Character] = []
-        for key in text where key != letters.last { letters.append(key) }
-        return letters
-    }
-
-    private static func pathLength(_ letters: [Character]) -> Double {
-        var distance = 0.0
-        for (a, b) in zip(letters, letters.dropFirst()) {
-            distance += Self.distance(from: a, to: b)
-        }
-        return distance
-    }
-
-    private static func distance(from a: Character, to b: Character) -> Double {
-        guard let start = AutoCorrect.position[a], let end = AutoCorrect.position[b] else { return 0 }
-        return hypot(end.x - start.x, (end.y - start.y) * 1.5)
     }
 
     /// Do not sort the entire personal vocabulary while typing.
@@ -264,70 +175,4 @@ struct WordPredictions {
         "on": ["the", "my", "a"], "on my": ["way", "phone", "own"], "for": ["the", "you", "a"],
         "let": ["me", "us", "it"], "let me": ["know", "see", "check"], "sounds": ["good", "great", "like"]
     ]
-
-    private struct Entry {
-        let language: String?
-        let frequency: Double
-    }
-
-    private static let vocabulary: [String: Entry] = {
-        var lexicon: [String: Entry] = [:]
-        func add(_ words: String, _ language: String) {
-            for (index, token) in words.split(whereSeparator: \.isWhitespace).enumerated() {
-                let word = String(token)
-                let frequency = 3 / (1 + Double(index) / 85)
-                if let old = lexicon[word] {
-                    lexicon[word] = Entry(language: old.language == language ? language : nil,
-                                          frequency: max(frequency, old.frequency))
-                } else {
-                    lexicon[word] = Entry(language: language, frequency: frequency)
-                }
-            }
-        }
-        add("""
-            jag det är att och du i en har på vi för som inte med den kan till av ett om så men var mig dig
-            hej tack kommer ska bara bra hur vad när nu ja nej vill göra här då de han hon ha vara bli får
-            från eller dom också vet min man din detta idag imorgon ses allt mycket skulle tänker hemma ni
-            går händer blir snart helt redan behöver låter gärna varför kväll efter finns upp sen tid igen
-            verkligen jobb jobbar alla själv under lite känns kul in oss kanske via ut klart absolut samma
-            där vägen väg hem hos innan utan jo hoppas fint gång skriva nog fram varje runt dessa tillsammans
-            honom henne låt läget visst tag dem mer väl flera någon sina sånt rätt prata träffas ringa skicka
-            kolla möte vecka dag dagar glad roligt gott god morgon natt helg helgen morgondagens toppen super
-            perfekt jättemycket precis lätt svårt senare alltid aldrig ibland kom gjort gör ta gå säg säga
-            ring hjälper hjälp hjälpa hjälpen skickar åka åker älskar saknar puss kram tackar hallå tja
-            förlåt grattis lycka kör funkar fungerar fråga frågor svenska engelska stockholm göteborg kaffe
-            lunch middag fredag lördag söndag måndag tisdag onsdag torsdag ikväll eftermiddag igår minuter
-            klockan förmiddag tidigt sent först andra sista börja börjar slutar sluta hitta hittat stor liten
-            nytt ny nya mår bättre bäst okej fin trevlig resten testa bokar boka åkte kunde tänkte verkar
-            byta nästa håller sedan måste fortfarande plats varit berättar säker hinner vänta väntar nämligen
-            köpa ord skriver skickade testar världen värld halloj tänkt haft oxå jättebra grymt kl timme
-            timmar faktiskt älskling mysigt köper bästa litet skönt jobbet inne ute välkommen meddelande
-            telefon tangentbord läsa förstås förbättra svara berätta höra hörs komma efteråt början typ
-            bilder bild namn första tala grym riktigt varmt antingen tagit tiden just klar tillbaks tillhör
-            hälsningar vän er japp drar välkomna mail halva sekunder svensk två tre fyra fem gilla gillar
-            alltså menar tycker frågar ringde lägga sett jul jagar bildar barn duktig rolig vädret
-            hans hennes deras vår våra minns mitt mina dina ditt självklart väljer välja pengar jobbat noga
-            """, "sv")
-        add("""
-            the i you to and a is it that for in are of have on can we this was with be do my your at so will
-            not me what how all thanks would just know if about like no yes up good now there go as but get
-            from see want when day one time then out think here an am really hello thank hey love more some
-            into after been who could should need great did today tomorrow home soon going well right nice
-            back also work send let please still much us take sure meeting them too come where free make
-            looks happy new only long got fine god men via super later anything next something than people
-            world things down over other why first again way doing check last best help better tonight most
-            everyone wait already getting tell never same always both awesome actually cool hope okay perfect
-            amazing ready hi morning night afternoon evening weekend lunch dinner coffee friday monday
-            tuesday wednesday thursday saturday sunday week month year yesterday moment looking forward sorry
-            welcome birthday congratulations call text coming message working office friends fun family team
-            together english swedish sent writing keyboard swipe test maybe minute minutes off few before
-            talk around very feel exactly makes sense because use own start place phone thing look find
-            thought absolutely works everything any another meet life easy sounds waiting earlier talking
-            made say play were by every luck apple beautiful hours days feeling read company project regards
-            date follow remember might keep friend he she him her its their our his does they even senders
-            until must without during different enough once seems such
-            someone bit
-            """, "en")
-        return lexicon
-    }()
 }

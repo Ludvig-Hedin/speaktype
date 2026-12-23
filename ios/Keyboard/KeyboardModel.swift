@@ -26,6 +26,8 @@ final class KeyboardModel: ObservableObject {
     private var observer: SignalObserver?
     private var timer: Timer?
     private var timerInterval: TimeInterval = 0
+    private var idleCheck: Task<Void, Never>?
+    private var lastStatus: DictationStatus?
     private var flash: Task<Void, Never>?
     private var waitingID: UUID?
     /// Dictations this keyboard watched while recording, with the text field it was in. Only
@@ -71,7 +73,9 @@ final class KeyboardModel: ObservableObject {
 
     func appear() {
         if hasFullAccess {
-            try? Bridge.send(KeyboardReport(fullAccess: true, seen: Date()), to: Bridge.keyboardName)
+            Task.detached(priority: .utility) {
+                try? Bridge.send(KeyboardReport(fullAccess: true, seen: Date()), to: Bridge.keyboardName)
+            }
         }
         observer = SignalObserver(Bridge.statusName) { [weak self] in self?.refresh() }
         refresh()
@@ -184,6 +188,7 @@ final class KeyboardModel: ObservableObject {
     }
 
     func nextKeyboard() { controller?.advanceToNextInputMode() }
+    func keyboardList(from view: UIView, with event: UIEvent) { controller?.handleInputModeList(from: view, with: event) }
 
     @discardableResult
     private func send(_ action: DictationRequest.Action, _ id: UUID) -> Bool {
@@ -214,6 +219,19 @@ final class KeyboardModel: ObservableObject {
         } else if level != 0 {
             level = 0
         }
+        // Idle: Hum tells the keyboard about news, so this only notices that the microphone
+        // turned off. Read it away from the main thread, which belongs to typing.
+        if mode == .idle, pending == nil, waitingText == nil {
+            guard idleCheck == nil else { return }
+            idleCheck = Task { [weak self] in
+                let status = await Task.detached(priority: .utility) { Bridge.status }.value
+                guard let self else { return }
+                idleCheck = nil
+                // The heartbeat alone is not news.
+                if status.isLive != micIsLive || status.phase != lastStatus?.phase || status.requestID != lastStatus?.requestID { refresh() }
+            }
+            return
+        }
         refresh()
     }
 
@@ -231,6 +249,7 @@ final class KeyboardModel: ObservableObject {
             return
         }
         let status = Bridge.status
+        lastStatus = status
         let live = status.isLive
         if micIsLive != live { micIsLive = live }
 

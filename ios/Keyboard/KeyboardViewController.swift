@@ -5,6 +5,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController {
     private(set) lazy var model = KeyboardModel(controller: self)
     private(set) lazy var typing = Typing(controller: self)
+    private let metrics = KeyboardMetrics()
     private var host: UIHostingController<KeyboardView>?
     private var height: NSLayoutConstraint?
     private var watchHeight: AnyCancellable?
@@ -16,13 +17,13 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let host = UIHostingController(rootView: KeyboardView(model: model, typing: typing))
+        let host = UIHostingController(rootView: KeyboardView(model: model, typing: typing, metrics: metrics))
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        let height = view.heightAnchor.constraint(equalToConstant: KeyboardView.height(strip: hasStrip))
+        let height = view.heightAnchor.constraint(equalToConstant: metrics.height(strip: hasStrip))
         height.priority = .init(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -38,7 +39,8 @@ final class KeyboardViewController: UIInputViewController {
             model.$mode.map { _ in () }.eraseToAnyPublisher(),
             model.$waitingText.map { _ in () }.eraseToAnyPublisher(),
             typing.$panel.map { _ in () }.eraseToAnyPublisher(),
-            typing.$showPredictions.map { _ in () }.eraseToAnyPublisher()
+            typing.$showPredictions.map { _ in () }.eraseToAnyPublisher(),
+            metrics.$rowHeight.map { _ in () }.eraseToAnyPublisher()
         ]).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateHeight() }
     }
@@ -48,7 +50,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateHeight() {
-        let wanted = KeyboardView.height(strip: hasStrip)
+        let wanted = metrics.height(strip: hasStrip)
         guard let height, height.constant != wanted else { return }
         height.constant = wanted
     }
@@ -58,14 +60,51 @@ final class KeyboardViewController: UIInputViewController {
         guard !SnapshotMode.active else { return }
         model.disappear()
         model.appear()
+        matchField()
+        requestSupplementaryLexicon { [weak self] lexicon in
+            let entries = lexicon.entries.map { ($0.userInput, $0.documentText) }
+            Task { @MainActor in self?.typing.corrector.use(shortcutsAndNames: entries) }
+        }
         typing.corrector.load(fullAccess: { [weak self] in self?.hasFullAccess == true }) { [weak self] in
             self?.typing.refreshSuggestions(force: true)
         }
         typing.updateAutoCapital()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !SnapshotMode.active else { return }
+        // iOS holds back touches near the screen's edges for its own gestures, which makes
+        // q, a, å and ä feel slow or miss. A keyboard needs them at once.
+        for gesture in view.window?.gestureRecognizers ?? [] {
+            gesture.delaysTouchesBegan = false
+            gesture.cancelsTouchesInView = false
+        }
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+    }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.left, .right, .bottom] }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        metrics.fit(width: view.bounds.width)
+    }
+
+    /// Follows the field: its colours and its return key.
+    private func matchField() {
+        let style: UIUserInterfaceStyle
+        switch textDocumentProxy.keyboardAppearance ?? .default {
+        case .dark: style = .dark
+        case .light: style = .light
+        default: style = .unspecified
+        }
+        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
+        typing.fieldChanged()
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        matchField()
         typing.corrector.cursorMoved(in: textDocumentProxy)
         typing.hostChanged()
     }

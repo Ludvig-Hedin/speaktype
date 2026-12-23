@@ -129,7 +129,7 @@ struct EmojiPanel: View {
                     }.accessibilityLabel("Next keyboard")
                 }
                 categories
-                DeleteKey(action: typing.delete, plain: true).frame(width: 40)
+                DeleteKey(action: { typing.delete() }).frame(width: 40)
             }
             .frame(height: 46).padding(.horizontal, 3)
         }

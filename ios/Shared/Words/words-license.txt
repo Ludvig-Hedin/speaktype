@@ -1,0 +1,7 @@
+words-sv.txt and words-en.txt are based on FrequencyWords by Hermit Dave
+(https://github.com/hermitdave/FrequencyWords), built from OpenSubtitles 2018
+(http://www.opensubtitles.org), licensed under Creative Commons Attribution-ShareAlike 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/).
+Changes: counts removed, and only words the macOS dictionary accepts are kept,
+without most abbreviations of up to three letters.
+These two lists are shared under the same licence. Made with ios/Tools/build-words.swift.

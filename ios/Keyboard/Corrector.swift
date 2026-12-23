@@ -23,19 +23,80 @@ final class Corrector {
     private(set) var lastFix: Fix?
     private var engine = AutoCorrect(isWord: { _ in false })
     private(set) var predictions = WordPredictions(personal: [:])
-    private let checker = UITextChecker()
-    private let languages: [String]
-    private var cache: [String: Bool] = [:]
+    private let speller = Speller()
+    /// Text replacements from Settings ("omw"), and names from Contacts.
+    private var shortcuts: [String: String] = [:]
+    private var names: [String: String] = [:]
+    /// The last word looked at, answered in the background while it was typed.
+    private var ready: Answer?
     /// Words typed since the list was loaded, saved when the keyboard closes.
     private var learned: [String: Int] = [:]
     private var kept: Set<String> = []
 
     init() {
-        let available = UITextChecker.availableLanguages
-        languages = ["sv", "en"].compactMap { prefix in
-            available.first { $0 == prefix } ?? available.first { $0.hasPrefix(prefix + "_") || $0.hasPrefix(prefix + "-") }
+        engine.isWord = { [speller] in speller.isWord($0) }
+        engine.frequency = { Lexicon.words[$0]?.frequency }
+    }
+
+    struct Answer {
+        let typed: String
+        let language: String?
+        let correction: String?
+    }
+
+    /// Everything needed to correct a word, copied so it can work away from the main thread.
+    struct Rules {
+        fileprivate let engine: AutoCorrect
+        fileprivate let speller: Speller
+        fileprivate let shortcuts: [String: String]
+        fileprivate let names: [String: String]
+        /// False until the user's own words are read, so their slang is never "corrected".
+        fileprivate let isReady: Bool
+
+        func answer(for typed: String, before: String) -> Answer {
+            let language = WordPredictions.preferredLanguage(before: before)
+            return Answer(typed: typed, language: language, correction: isReady ? correction(for: typed, language: language) : nil)
         }
-        engine.isWord = { [weak self] word in self?.isDictionaryWord(word) ?? false }
+
+        private func correction(for typed: String, language: String?) -> String? {
+            let word = typed.lowercased()
+            if engine.fixes[word] == word { return nil }
+            if let full = shortcuts[word] { return full }
+            if Lexicon.words[word] == nil, let name = names[word] { return typed == word ? name : nil }
+            var engine = engine
+            engine.language = language
+            return engine.correction(for: typed) { [speller] in speller.guesses(for: $0, preferred: language) }
+        }
+    }
+
+    var rules: Rules { Rules(engine: engine, speller: speller, shortcuts: shortcuts, names: names, isReady: isReady) }
+
+    func remember(_ answer: Answer) { ready = answer }
+
+    func use(shortcutsAndNames entries: [(String, String)]) {
+        shortcuts = [:]
+        names = [:]
+        for (typed, text) in entries {
+            let key = typed.lowercased()
+            if key != text.lowercased() { shortcuts[key] = text } else if text != key { names[key] = text }
+        }
+        ready = nil
+    }
+
+    private var isReady = false
+    /// The user's words stay in memory while iOS keeps the keyboard alive, so the next time it
+    /// opens it is ready at once.
+    private static var cached: (raw: [Data?], words: (personal: [String: Int], fixes: [String: String]), index: WordPredictions)?
+
+    private func apply(_ words: (personal: [String: Int], fixes: [String: String]), _ index: WordPredictions) {
+        engine.personal = words.personal
+        engine.fixes = words.fixes
+        // Preserve pending edits if a previous save failed.
+        for (word, count) in learned { engine.personal[word, default: 0] += count }
+        for word in kept { engine.fixes[word] = word }
+        predictions = index
+        ready = nil
+        isReady = true
     }
 
     /// Reads the user's words (only reachable with Full Access).
@@ -47,31 +108,33 @@ final class Corrector {
         loading = nil
         canLearn = fullAccess
         guard fullAccess() else {
-            engine.personal = [:]
-            engine.fixes = [:]
-            predictions = WordPredictions(personal: [:])
+            Self.cached = nil
+            apply(([:], [:]), WordPredictions(personal: [:]))
+            Task.detached(priority: .userInitiated) { WordPredictions.warmUp() }
             return
         }
+        let before = Self.cached
+        if let before { apply(before.words, before.index) }
         loading = Task { [weak self] in
-            let (saved, index) = await Task.detached(priority: .userInitiated) {
-                let words = PersonalWords.load()
-                return (words, WordPredictions(personal: words.personal))
+            let fresh = await Task.detached(priority: .userInitiated) { () -> ([Data?], (personal: [String: Int], fixes: [String: String]), WordPredictions)? in
+                WordPredictions.warmUp()
+                let raw = PersonalWords.raw()
+                if let before, before.raw == raw { return nil }
+                let words = PersonalWords.decode(raw)
+                return (raw, words, WordPredictions(personal: words.personal))
             }.value
             guard let self, !Task.isCancelled else { return }
             loading = nil
             guard fullAccess() else {
-                engine.personal = [:]
-                engine.fixes = [:]
-                predictions = WordPredictions(personal: [:])
+                Self.cached = nil
+                apply(([:], [:]), WordPredictions(personal: [:]))
                 ready()
                 return
             }
-            engine.personal = saved.personal
-            engine.fixes = saved.fixes
-            // Preserve pending edits if a previous save failed.
-            for (word, count) in learned { engine.personal[word, default: 0] += count }
-            for word in kept { engine.fixes[word] = word }
-            predictions = index
+            if let fresh {
+                Self.cached = (fresh.0, fresh.1, fresh.2)
+                apply(fresh.1, fresh.2)
+            }
             ready()
         }
     }
@@ -95,22 +158,18 @@ final class Corrector {
     func wordEnded(proxy: UITextDocumentProxy, current: KeyboardContext, separator: String) -> String {
         lastFix = nil
         let before = current.before
-        guard loading == nil, let (typed, punctuation) = Self.lastWord(before),
+        guard let (typed, punctuation) = Self.lastWord(before),
               isAllowed(in: proxy, following: current.following) else {
             proxy.insertText(separator)
             return before + separator
         }
         let prefix = String(before.dropLast(typed.count + punctuation.count).suffix(96))
-        let correction = engine.correction(for: typed) { [self] word in
-            let preferred = WordPredictions.preferredLanguage(before: prefix)
-            let range = NSRange(word.startIndex..., in: word)
-            var result = AutoCorrect.Guesses()
-            for language in languages {
-                let suggestions = checker.guesses(forWordRange: range, in: word, language: language) ?? []
-                result.add(suggestions, preferredLanguage: preferred.map { language.hasPrefix($0) } ?? false)
-            }
-            return result
+        var answer = ready
+        if answer?.typed != typed || answer?.language != WordPredictions.preferredLanguage(before: prefix) {
+            answer = rules.answer(for: typed, before: prefix)
         }
+        ready = nil
+        let correction = answer?.correction
         if let corrected = correction, corrected != typed {
             let removedCount = typed.count + punctuation.count
             let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
@@ -136,11 +195,17 @@ final class Corrector {
         guard fix.context.matches(current), current.before.hasSuffix(fix.corrected + fix.tail),
               Date().timeIntervalSince(fix.made) < Self.undoWindow, (proxy.selectedText ?? "").isEmpty else { return false }
         KeyboardEdit(replacing: fix.corrected + fix.tail, with: fix.typed + fix.tail.dropLast()).apply(to: proxy)
-        let word = fix.typed.lowercased()
-        learn(fix.typed, by: AutoCorrect.knownCount)
+        keep(fix.typed)
+        return true
+    }
+
+    /// The user means this word: it is never corrected again.
+    func keep(_ typed: String) {
+        let word = typed.lowercased()
+        learn(typed, by: AutoCorrect.knownCount)
         engine.fixes[word] = word
         if canLearn() { kept.insert(word) }
-        return true
+        ready = nil
     }
 
     func otherKey() { lastFix = nil }
@@ -168,9 +233,14 @@ final class Corrector {
     /// No fixing in fields that ask for none, or for addresses, links and codes; never with a
     /// selection or with the cursor inside a word.
     func isAllowed(in proxy: UITextDocumentProxy, following: String? = nil) -> Bool {
-        if proxy.isSecureTextEntry == true { return false }
         if !(proxy.selectedText ?? "").isEmpty { return false }
         if let next = (following ?? proxy.documentContextAfterInput)?.first, next.isLetter || next.isNumber { return false }
+        return fieldAllows(proxy)
+    }
+
+    /// Whether this kind of field wants suggestions at all, wherever the cursor is.
+    func fieldAllows(_ proxy: UITextDocumentProxy) -> Bool {
+        if proxy.isSecureTextEntry == true { return false }
         if proxy.autocorrectionType == .no { return false }
         switch proxy.keyboardType {
         case .URL, .emailAddress, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad: return false
@@ -193,23 +263,50 @@ final class Corrector {
         let word = String(text.reversed().prefix { $0.isLetter }.reversed())
         guard !word.isEmpty else { return nil }
         if let previous = text.dropLast(word.count).last,
-           "@#/_.-:\\".contains(previous) || previous.isNumber { return nil }
+           "@#/_.-:\\'’".contains(previous) || previous.isNumber { return nil }
         return (word, punctuation)
     }
+}
 
-    private func isDictionaryWord(_ word: String) -> Bool {
-        languages.contains { isWord(word, language: $0) }
+/// The system dictionaries. One word at a time, on its own queue, so the background lookup and
+/// the space bar can share them.
+final class Speller: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "hum.speller", qos: .userInteractive)
+    private let checker = UITextChecker()
+    private let languages: [String]
+    private var cache: [String: Bool] = [:]
+
+    init() {
+        let available = UITextChecker.availableLanguages
+        languages = ["sv", "en"].compactMap { prefix in
+            available.first { $0 == prefix } ?? available.first { $0.hasPrefix(prefix + "_") || $0.hasPrefix(prefix + "-") }
+        }
     }
 
-    private func isWord(_ word: String, language: String) -> Bool {
-        let key = language + ":" + word
-        if let known = cache[key] { return known }
-        let range = NSRange(location: 0, length: (word as NSString).length)
-        let known = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0,
-                                                    wrap: false, language: language).location == NSNotFound
-        if cache.count > 5_000 { cache.removeAll() }
-        cache[key] = known
-        return known
+    func isWord(_ word: String) -> Bool {
+        queue.sync {
+            if let known = cache[word] { return known }
+            let range = NSRange(location: 0, length: (word as NSString).length)
+            let known = languages.contains { language in
+                checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false,
+                                              language: language).location == NSNotFound
+            }
+            if cache.count > 5_000 { cache.removeAll() }
+            cache[word] = known
+            return known
+        }
+    }
+
+    func guesses(for word: String, preferred: String?) -> AutoCorrect.Guesses {
+        queue.sync {
+            let range = NSRange(word.startIndex..., in: word)
+            var result = AutoCorrect.Guesses()
+            for language in languages {
+                let suggestions = checker.guesses(forWordRange: range, in: word, language: language) ?? []
+                result.add(suggestions, preferredLanguage: preferred.map { language.hasPrefix($0) } ?? false)
+            }
+            return result
+        }
     }
 }
 

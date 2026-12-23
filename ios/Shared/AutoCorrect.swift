@@ -12,6 +12,11 @@ struct AutoCorrect {
     /// The system dictionary (Swedish and English); gets a lowercased word.
     var isWord: (String) -> Bool
 
+    /// How common a word is (0 to 3) in the keyboard's own word list, or nil when it isn't there.
+    var frequency: ((String) -> Double?)?
+    /// The language of the sentence so far, "sv" or "en".
+    var language: String?
+
     /// Prefer the sentence language when ranking candidates, while accepting either language.
     var fitsLanguage: ((String) -> Bool)?
 
@@ -41,10 +46,12 @@ struct AutoCorrect {
     /// What `typed` should become, or nil when it should stay as typed.
     func correction(for typed: String, guesses: ((String) -> Guesses)? = nil) -> String? {
         let word = typed.lowercased()
+        if word == "i", typed == "i", language == "en" { return fixes["i"] == nil ? "I" : nil }
         // Long words cost many dictionary lookups and are rarely slips worth guessing at.
         guard (2...Self.longest).contains(word.count), word.allSatisfy({ Self.position[$0] != nil }) else { return nil }
         // A fix to itself marks a word the user undid a correction of: theirs, never changed.
         if let fix = fixes[word] { return fix == word ? nil : Self.matchCase(fix, like: typed) }
+        if let full = Self.contractions[word], (personal[word] ?? 0) < Self.slipCeiling { return Self.matchCase(full, like: typed) }
         if isKnown(word) { return nil }
         guard let best = bestCandidate(for: word, guesses: guesses?(word)) else { return nil }
         return Self.matchCase(best, like: typed)
@@ -53,7 +60,7 @@ struct AutoCorrect {
     /// A word the user means: in the dictionary, or one they write often that isn't just a
     /// slip of a much more common word of theirs.
     func isKnown(_ word: String) -> Bool {
-        if isWord(word) { return true }
+        if frequency?(word) != nil || isWord(word) { return true }
         guard let count = personal[word], count >= Self.knownCount else { return false }
         return dominatingVariant(of: word) == nil
     }
@@ -76,9 +83,10 @@ struct AutoCorrect {
         var best: (word: String, score: Double)?
         func consider(_ candidate: String, cost: Double) {
             let count = personal[candidate] ?? 0
-            let inDictionary = guesses?.words.contains(candidate) ?? isWord(candidate)
+            let common = frequency?(candidate)
+            let inDictionary = common != nil || (guesses?.words.contains(candidate) ?? isWord(candidate))
             guard inDictionary || count >= Self.knownCount else { return }
-            let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) - 2 * cost
+            let score = log(1 + Double(count)) + (inDictionary ? 1.5 : 0) + 2.2 * (common ?? 0) - 2.4 * cost
             let matchesLanguage = guesses?.preferred.contains(candidate) ?? (fitsLanguage?(candidate) == true)
             let ranked = score + (matchesLanguage ? 1.4 : 0)
             if let best, ranked < best.score || (ranked == best.score && candidate >= best.word) { return }
@@ -89,7 +97,7 @@ struct AutoCorrect {
         }
         // A personal word may be missing from both system dictionaries. Check each
         // pair of positions once, in place, without any further spell-check requests.
-        if best == nil, word.count >= 5, !personal.isEmpty {
+        if best == nil, word.count >= 5, !personal.isEmpty || frequency != nil {
             let original = Array(word)
             var letters = original
             for i in original.indices {
@@ -99,7 +107,7 @@ struct AutoCorrect {
                         for (second, d2) in Self.neighbours[original[j]] ?? [] {
                             letters[j] = second
                             let candidate = String(letters)
-                            if (personal[candidate] ?? 0) >= Self.knownCount {
+                            if (personal[candidate] ?? 0) >= Self.knownCount || frequency?(candidate) != nil {
                                 consider(candidate, cost: 1 + 0.4 * (d1 + d2))
                             }
                         }
@@ -153,6 +161,12 @@ struct AutoCorrect {
                 changed[index] = neighbour
                 out.append((String(changed), 0.5 + 0.4 * distance))
             }
+            // Dots and accents left out.
+            for accented in accents[letter] ?? [] where neighbours[letter]?.contains(where: { $0.0 == accented }) != true {
+                var changed = letters
+                changed[index] = accented
+                out.append((String(changed), 0.9))
+            }
         }
         return out
     }
@@ -186,6 +200,17 @@ struct AutoCorrect {
         }
         return map
     }()
+
+    static let accents: [Character: [Character]] = ["a": ["å", "ä"], "o": ["ö"], "e": ["é"]]
+
+    /// English words people type without the apostrophe. Only spellings that mean nothing else.
+    static let contractions: [String: String] = [
+        "dont": "don't", "didnt": "didn't", "doesnt": "doesn't", "isnt": "isn't", "arent": "aren't",
+        "wasnt": "wasn't", "werent": "weren't", "havent": "haven't", "hasnt": "hasn't", "hadnt": "hadn't",
+        "couldnt": "couldn't", "wouldnt": "wouldn't", "shouldnt": "shouldn't", "cant": "can't", "im": "I'm",
+        "ive": "I've", "youre": "you're", "theyre": "they're", "youve": "you've", "weve": "we've",
+        "theyve": "they've", "thats": "that's", "whats": "what's", "heres": "here's", "theres": "there's",
+    ]
 
     static func areNeighbours(_ a: Character, _ b: Character) -> Bool {
         neighbours[a]?.contains { $0.0 == b } == true

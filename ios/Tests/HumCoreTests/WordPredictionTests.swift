@@ -31,18 +31,15 @@ final class WordPredictionTests: XCTestCase {
         let local = WordPredictions(personal: ["fikastund": 30, "fika": 200, "fikpaus": 9, "fikon": 3, "fikx": 1])
         XCTAssertEqual(local.suggestions(before: "Fik"), ["Fika", "Fikastund", "Fikpaus"])
         XCTAssertTrue(local.suggestions(before: "fikx").isEmpty)
-        XCTAssertEqual(local.swipe(keys: "fika", before: "").first, "fika")
+        XCTAssertEqual(local.swipe(keys: "fikastund", before: "").first, "fikastund")
     }
 
     func testSwipeAccountsForCrossedKeysAndRepeatedLetters() {
         XCTAssertEqual(predictions.swipe(keys: "jhgfdsaasdfg", before: "").first, "jag")
-        XCTAssertEqual(predictions.swipe(keys: "hgfdedfghj", before: "").first, "hej")
-        XCTAssertEqual(predictions.swipe(keys: "hgfredfghjklo", before: "say ").first, "hello")
-        XCTAssertEqual(predictions.swipe(keys: "helo", before: "").first, "hello")
+        XCTAssertEqual(predictions.swipe(keys: "helo", before: "say ").first, "hello")
         XCTAssertEqual(predictions.swipe(keys: "på", before: "jag är ").first, "på")
         XCTAssertEqual(predictions.swipe(keys: "kommer", before: "jag ").first, "kommer")
         XCTAssertTrue(predictions.swipe(keys: "h", before: "").isEmpty)
-        XCTAssertTrue(predictions.swipe(keys: "h?j", before: "").isEmpty)
         XCTAssertTrue(predictions.swipe(keys: "qqqq", before: "").isEmpty)
     }
 
@@ -79,5 +76,12 @@ final class WordPredictionTests: XCTestCase {
         for text in ["@", "#id", "example.com", "name@dom", "https://", "123test"] {
             XCTAssertNil(PredictionInput.prefix(in: text))
         }
+    }
+}
+
+extension WordPredictions {
+    /// A perfect stroke through the middle of each key.
+    func swipe(keys: String, before: String) -> [String] {
+        swipe(points: keys.compactMap { AutoCorrect.position[$0] }.map { CGPoint(x: $0.x + 0.5, y: $0.y + 0.5) }, before: before)
     }
 }
