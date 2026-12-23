@@ -7,6 +7,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ## [Unreleased]
 - **Web:** Free-only launch. Pricing shows one free plan with every feature and a note that Pro comes later; price rows and FAQ answers follow. Set `NEXT_PUBLIC_PAID_PLANS_OPEN=1` to show paid plans.
 
+## [1.0.59] - 2026-12-23
+- **Spell a word and Hum gets it right.** Say "Patty, P-A-T-I" and Hum writes "Pati", without the letters. It works in every language and with writing polish off. The same name earlier in the dictation is corrected too.
+
 ## [1.0.58] - 2026-12-21
 - **The recorder moves when you talk quietly.** The waveform now follows your voice against the room you are in. Before, a soft voice or a low microphone volume could leave it standing still while Hum was recording. The meeting recorder does the same.
 

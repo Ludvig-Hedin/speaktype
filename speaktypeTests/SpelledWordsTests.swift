@@ -1,0 +1,84 @@
+import XCTest
+@testable import speaktype
+
+final class SpelledWordsTests: XCTestCase {
+    private func check(_ heard: String, _ expected: String, dictionary: [String] = [],
+                       file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(SpelledWords.apply(to: heard, dictionary: dictionary), expected, file: file, line: line)
+    }
+
+    func testSpelledWordReplacesTheHeardWord() {
+        check("Maybe the name is Patty, P-A-T-I.", "Maybe the name is Pati.")
+        check("My friend Patty, P-A-T-I, called me.", "My friend Pati called me.")
+        check("Her name is Patty. P-A-T-I. She called.", "Her name is Pati. She called.")
+        check("Is her name Patty? P-A-T-I.", "Is her name Pati?")
+        check("Ask Patty (P-A-T-I) about it.", "Ask Pati about it.")
+        check("Patty's, P-A-T-I, car is red.", "Pati's car is red.")
+        check("Patty, P-A-T-I", "Pati")
+        check("a desert, D-E-S-S-E-R-T, please", "a dessert please")
+    }
+
+    /// The shapes people really dictate, with the words GPT Transcribe wrote.
+    func testRealDictations() {
+        check("något som Bevel has, B-E-V-E-L. It has a nice view", "något som Bevel has. It has a nice view")
+        check("min tråd angående Biscap, B-I-Z-C-A-P, Biscap, om att lägga till", "min tråd angående Bizcap om att lägga till")
+        check("nu heter den HUM, H-U-M. Kan du", "nu heter den HUM. Kan du")
+        check("Hitta min humma, H-U-M, och sen", "Hitta min hum och sen")
+        check("Lauren Tan, T-A-N, hon som jobbar", "Lauren Tan, hon som jobbar")
+        check("typ Revion, R-E-V-I-O-N. De är", "typ Revion. De är")
+        check("alltså Gemini Neon, N-E-O-N. Och då", "alltså Gemini Neon. Och då")
+        check("som den här Faro, F-E-R-R-O-W, den här demosidan", "som den här Ferrow, den här demosidan")
+    }
+
+    func testOtherWaysToWriteTheLetters() {
+        for letters in ["P A T I", "P, A, T, I", "P. A. T. I", "P.A.T.I", "P - A - T - I", "p-a-t-i", "P–A–T–I"] {
+            check("Say hi to Patty, \(letters) and Anna.", "Say hi to Pati and Anna.")
+        }
+        check("Say hi to Patty, P A T I I think.", "Say hi to Pati I think.")
+        check("The name is Hum H U M I think.", "The name is Hum I think.")
+        check("Ring Åsa, Å-S-S-A.", "Ring Åssa.")
+    }
+
+    func testWordsAboutSpellingDisappearToo() {
+        check("Her name is Patty, spelled P-A-T-I, and", "Her name is Pati and")
+        check("Her name is Patty. It's spelled P-A-T-I. Call", "Her name is Pati. Call")
+        check("Hon heter Patty, det stavas P-A-T-I.", "Hon heter Pati.")
+        check("The company is called B-I-Z-C-A-P.", "The company is called Bizcap.")
+        check("Det heter F-N-X-T nu.", "Det heter FNXT nu.")
+    }
+
+    func testSeveralWordsAndRepeats() {
+        check("the app Biz Cap, B-I-Z-C-A-P, is", "the app BizCap is")
+        check("use Open AI, O-P-E-N-A-I.", "use OpenAI.")
+        check("Anna and E-V-A", "Anna and E-V-A")
+        check("Patty, and it's spelled P-A-T-I.", "Pati.")
+        check("Ring Lauren Tann, L-A-U-R-E-N T-A-N, idag.", "Ring Lauren Tan, idag.")
+        check("It is P-A-T-I, Patty, who called.", "It is Pati, who called.")
+        check("I met Patty yesterday. Her name is Patty, P-A-T-I. Patty is nice.",
+              "I met Pati yesterday. Her name is Pati. Pati is nice.")
+        check("Anna, Patty, P-A-T-I, Johan and Eva", "Anna, Pati, Johan and Eva")
+        check("Patty, P-A-T-I, and Kaya, K-I-A.", "Pati and Kia.")
+    }
+
+    func testDictionaryDecidesTheCapitals() {
+        check("open bizz cap, B-I-Z-C-A-P.", "open BizCap.", dictionary: ["BizCap"])
+        check("det heter H-U-M nu", "det heter Hum nu", dictionary: ["Hum"])
+    }
+
+    func testOtherLettersStay() {
+        for text in [
+            "tobias@ev.studio, E-W då", "instead-new.e-v.se", "Choose between options A, B, C and D.",
+            "in the U-S-A", "He moved to the U-S-A.", "an A-B test", "run A-B-testing", "the G-P-T-4 model",
+            "about A-B-C", "call C-A-R-L", "stavas med C-K", "spelled with P-H", "EG från Fonoa, EG E stavas",
+            "Plan A. B. C. D.", "see https://x-y.com/a-b-c", "x-axis and y-axis", "e-mail me", "T-shirt", "J-O and I",
+            "no letters here at all", "",
+        ] { check(text, text) }
+    }
+
+    func testLongTextIsQuick() {
+        let text = String(repeating: "Say hi to Patty, P-A-T-I, and A-B-C or X, Y, Z. ", count: 400)
+        let started = Date()
+        XCTAssertFalse(SpelledWords.apply(to: text).contains("P-A-T-I"))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+}

@@ -4,9 +4,15 @@ import OSLog
 /// Single place that turns Whisper output into what we paste, save, and show—after optional writing polish.
 enum TranscriptionFinalizer {
 
+    /// "Patty, P-A-T-I" becomes "Pati", with writing polish on or off. History keeps what was heard.
+    static func withSpelledWords(_ transcript: String) -> String {
+        let dictionary = UserDefaults.standard.string(forKey: DictationHints.dictionaryKey) ?? ""
+        return SpelledWords.apply(to: transcript, dictionary: DictationHints.keywords(in: dictionary))
+    }
+
     static func finalizeTranscript(rawTranscript: String) async -> String {
         let configuration = WritingPolishConfiguration.loadFromUserDefaults()
-        return await polish(rawTranscript, configuration: configuration)
+        return await polish(withSpelledWords(rawTranscript), configuration: configuration)
     }
 
     /// Interactive dictation has a single deadline across cloud cleanup and any local fallback.
@@ -14,6 +20,7 @@ enum TranscriptionFinalizer {
     static func finalizeDictation(
         rawTranscript: String, onPolish: @escaping @MainActor @Sendable () -> Void
     ) async -> String {
+        let rawTranscript = withSpelledWords(rawTranscript)
         let configuration = WritingPolishConfiguration.loadFromUserDefaults()
         guard configuration.isEnabled else { return rawTranscript }
         // A local Ollama model may need to load from disk after idling, so it gets more time.
@@ -114,7 +121,7 @@ enum TranscriptionFinalizer {
     static func polishTranscriptOnDemand(_ transcript: String) async -> String {
         var configuration = WritingPolishConfiguration.loadFromUserDefaults()
         configuration.isEnabled = true
-        return await polish(transcript, configuration: configuration)
+        return await polish(withSpelledWords(transcript), configuration: configuration)
     }
 
     private static func polish(_ transcript: String, configuration: WritingPolishConfiguration) async -> String {
