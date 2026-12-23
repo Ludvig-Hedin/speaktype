@@ -33,10 +33,11 @@ enum SpelledWords {
     // MARK: - Finding the letters
 
     /// "P-A-T-I", or at least three single capitals: "P A T I", "P, A, T, I", "P. A. T. I".
+    /// Whisper also writes small letters, "p, a, t, i"; those need at least four.
     /// Not part of a longer word, address or code: "A-B-test", "G-P-T-4", "e-v.se".
     private nonisolated static let letterRun = regex(
         #"(?<![\p{L}\p{M}\p{N}@._/\\+#'’-])(?:\p{L}(?:-\p{L})+|\p{L}(?:[‐‑–]\p{L})+|\p{L}(?: [-–] \p{L})+"#
-            + #"|\p{Lu}(?: \p{Lu}){2,}|\p{Lu}(?:, \p{Lu}){2,}|\p{Lu}(?:\. ?\p{Lu}){2,})"#
+            + #"|\p{Lu}(?: \p{Lu}){2,}|\p{Lu}(?:, \p{Lu}){2,}|\p{Lu}(?:\. ?\p{Lu}){2,}|\p{Ll}(?:, \p{Ll}){3,}|\p{Ll}(?: \p{Ll}){3,})"#
             + #"(?![\p{L}\p{M}\p{N}@_/\\+#]|[-‐‑–][\p{L}\p{N}]|\.[\p{L}\p{N}])"#)
 
     private nonisolated static let word = regex(#"[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}]+)?"#)
@@ -94,17 +95,21 @@ enum SpelledWords {
         var place: Place
     }
 
-    /// "P A T I I think": the last I is the next word, not a letter in the name.
+    /// "P A T I I think", "f, a, r, o, i morgon": the last letter is the next word, not part of the name.
     private nonisolated static func bestEdit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {
         let whole = edit(for: run, in: text, dictionary: dictionary)
         let letters = (text as NSString).substring(with: run)
-        guard letters.hasSuffix(" I"), !letters.contains(where: { "-‐‑–".contains($0) }),
+        let last = letters.last ?? " ", doubled = letters.lowercased().filter(\.isLetter).suffix(2) == String([last, last]).lowercased()
+        // Only when the sentence goes on, and "a" only after another a: "Karin, c, a, r, i, n, a" is Carina.
+        guard letters.dropLast().last == " ", "Iiå".contains(last) || (last == "a" && doubled),
+              character(at: run.upperBound, in: text as NSString) == " ",
+              character(at: run.upperBound + 1, in: text as NSString)?.isLetter == true,
+              !letters.contains(where: { "-‐‑–".contains($0) }),
               letters.filter(\.isLetter).count >= 4 else { return whole }
         let shorter = letters.dropLast().reversed().drop { !$0.isLetter }.count
         guard let trimmed = edit(for: NSRange(location: run.location, length: shorter), in: text, dictionary: dictionary)
         else { return whole }
-        let doubled = letters.filter(\.isLetter).hasSuffix("II")
-        return trimmed.score > (whole?.score ?? 0) || (doubled && trimmed.score >= (whole?.score ?? 0)) ? trimmed : whole
+        return trimmed.score >= (whole?.score ?? 0) ? trimmed : whole
     }
 
     private nonisolated static func edit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {
@@ -276,8 +281,8 @@ enum SpelledWords {
         guard letters.count >= 3, heard.count >= 3 else { return nil }
         if words.count > 1 { return score >= 0.7 && sameStart(heard, letters) ? score : nil }
         if !hasCue, !isName(heard) || isStart {
-            // "Please call C-A-R-L" has no pause; "small, S, M, L" is a list.
-            if !paused || !isHyphenated { return score >= 0.8 ? score : nil }
+            // "Please call C-A-R-L" has no pause; "small, S, M, L" is a list. Four or more is spelling.
+            if !paused || (!isHyphenated && letters.count < 4) { return score >= 0.8 ? score : nil }
             return score >= (letters.count == 3 ? 0.74 : 0.6) ? score : nil
         }
         if letters.count == 3 { return score >= 0.6 ? score : nil }

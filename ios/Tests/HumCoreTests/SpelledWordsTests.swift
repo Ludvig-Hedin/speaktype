@@ -32,11 +32,27 @@ final class SpelledWordsTests: XCTestCase {
     }
 
     func testOtherWaysToWriteTheLetters() {
-        for letters in ["P A T I", "P, A, T, I", "P. A. T. I", "P.A.T.I", "P - A - T - I", "p-a-t-i", "P–A–T–I"] {
+        for letters in ["P A T I", "P, A, T, I", "P. A. T. I", "P.A.T.I", "P - A - T - I", "p-a-t-i", "P–A–T–I",
+                        "p, a, t, i", "p a t i"] {
             check("Say hi to Patty, \(letters) and Anna.", "Say hi to Pati and Anna.")
         }
         check("Say hi to Patty, P A T I I think.", "Say hi to Pati I think.")
         check("The name is Hum H U M I think.", "The name is Hum I think.")
+        check("Kolla på faro, f a r o i morgon.", "Kolla på faro i morgon.")
+        check("Kolla på Faro, f, a, r, o, i morgon.", "Kolla på Faro, i morgon.")
+        check("Ring Patty, p a t t i i morgon.", "Ring Patti i morgon.")
+        check("Ring Levi, l e v i.", "Ring Levi.")
+        check("Ring Anna, a n n a.", "Ring Anna.")
+        check("Call Hanna, h a n n a a bit later.", "Call Hanna a bit later.")
+        check("Ring Karin, c, a, r, i, n, a.", "Ring Carina.")
+        check("Ring Erik, e r i k a, och Anna.", "Ring Erika och Anna.")
+        check("Ring Erik, e r i k a och Anna.", "Ring Erika och Anna.")
+        check("Ring Sarah, s, a, r, a, i morgon.", "Ring Sara, i morgon.")
+        check("Ring Levi, l e v i och Anna.", "Ring Levi och Anna.")
+        // Word for word what Whisper wrote for spoken test audio.
+        check("Kan du kolla på den här sajten, faro, f, e, r, r, o, w, och göra något liknande.",
+              "Kan du kolla på den här sajten, ferrow, och göra något liknande.")
+        check("a dashboard like BizCap, B, I, Z, C, A, P, with fewer colors.", "a dashboard like BizCap with fewer colors.")
         check("Ring Åsa, Å-S-S-A.", "Ring Åssa.")
     }
 
@@ -81,7 +97,9 @@ final class SpelledWordsTests: XCTestCase {
             "The I-O-S is better than Android.", "The I O S is better than Android.", "Does the U-S-A use this?",
             "Vi fixade S-E-O, sen gick vi hem.", "Open the app, A-P-I, and docs.", "Everything is set, S-E-O, ads and so on.",
             "Look at what, W-A-S-M, does.", "Write the code, C-O-R-S, again.", "We use Hubble, H-T-M-L, and more.",
-            "My name is J. R. R. Tolkien.", "Punkterna heter A, C, D.", "Sizes are small, S, M, L.",
+            "My name is J. R. R. Tolkien.", "Punkterna heter A, C, D.", "Sizes are small, S, M, L.", "Sizes are small, s, m, l, xl.",
+            "Pick a, b, c, d or e.", "Punkterna är a, b, c, d och e.", "Vitamins A, B, C, D and E.", "Variables x, y, z, w are set.",
+            "Vokalerna är a, e, i, o, u, y.", "The vowels are a, e, i, o and u.",
             "Patty, P as in Peter, A, T, I.",
         ] { check(text, text) }
     }
