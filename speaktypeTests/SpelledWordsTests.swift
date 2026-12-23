@@ -11,6 +11,7 @@ final class SpelledWordsTests: XCTestCase {
         check("Maybe the name is Patty, P-A-T-I.", "Maybe the name is Pati.")
         check("My friend Patty, P-A-T-I, called me.", "My friend Pati called me.")
         check("Her name is Patty. P-A-T-I. She called.", "Her name is Pati. She called.")
+        check("Her name is Patty. P-A-T-I and she called.", "Her name is Pati and she called.")
         check("Is her name Patty? P-A-T-I.", "Is her name Pati?")
         check("Ask Patty (P-A-T-I) about it.", "Ask Pati about it.")
         check("Patty's, P-A-T-I, car is red.", "Pati's car is red.")

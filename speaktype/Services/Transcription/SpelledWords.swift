@@ -156,6 +156,7 @@ enum SpelledWords {
                     let startsOwn = end == before.count && startsSentence(run.location, in: source)
                         && character(at: run.upperBound, in: source) == " "
                         && character(at: run.upperBound + 1, in: source)?.isLowercase == true
+                        && after.first.map { !conjunctions.contains($0.plainText) } ?? false
                     candidates.append(Candidate(
                         range: union(words), score: score, place: isNegated || startsOwn ? .instead : .before))
                 }
