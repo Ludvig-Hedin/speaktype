@@ -198,8 +198,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Quitting closes every window after this. That is not the user closing the news.
-        renameWindow = nil
         scheduledUpdateChecks?.cancel()
         keyboardFocusVisibility.stopMonitoring()
     }
