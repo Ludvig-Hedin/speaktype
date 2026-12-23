@@ -92,7 +92,12 @@ final class KeyPresses {
     func began(_ id: Int, at point: CGPoint, time: TimeInterval) -> TimeInterval? {
         guard let handler else { return nil }
         cancelled(id)
-        commitPending()
+        // Another finger stops a held delete, or it would eat the new letter.
+        for press in active where press.kind == .delete && !press.isSpent {
+            press.isSpent = true
+            handler.finish(press, linger: 0)
+        }
+        commitPending(time: time)
         let key = layout.keys[layout.index(at: point)]
         let press = Press(id: id, key: key, point: point, time: time, field: handler.field, upper: handler.isUpper, page: layout.page,
                           canSwipe: key.isLetter && handler.canSwipe)
@@ -192,11 +197,11 @@ final class KeyPresses {
             commit(press, time: time)
         case .shift:
             let slid = press.character
-            if let slid, isCurrent(press) { handler.type(slid, literal: false) }
+            if let slid, isCurrent(press) { handler.type(letter(slid, of: press), literal: false) }
             handler.shiftUp(used: press.used || slid != nil)
         case .page:
             let slid = press.character
-            if let slid, isCurrent(press) { handler.type(slid, literal: false) }
+            if let slid, isCurrent(press) { handler.type(letter(slid, of: press), literal: false) }
             if press.used || slid != nil { handler.show(press.page) }
         case .emoji, .mic:
             let frame = layout.keys.first { $0.kind == press.kind }?.frame ?? .zero
@@ -223,10 +228,10 @@ final class KeyPresses {
     }
 
     /// Types what is still held, in the order the fingers came down.
-    func commitPending() {
+    func commitPending(time: TimeInterval) {
         for press in active where !press.isSpent {
             switch press.kind {
-            case .character, .space, .enter: commit(press, time: nil)
+            case .character, .space, .enter: commit(press, time: time, lingers: false)
             default: break
             }
         }
@@ -236,11 +241,16 @@ final class KeyPresses {
 
     private func isCurrent(_ press: Press) -> Bool { press.field == handler?.field }
 
-    private func commit(_ press: Press, time: TimeInterval?) {
+    /// A capital if it was one when the finger landed, also when shift was let go since.
+    private func letter(_ text: String, of press: Press) -> String {
+        press.upper && press.key?.isLetter == true ? text.uppercased() : text
+    }
+
+    private func commit(_ press: Press, time: TimeInterval, lingers: Bool = true) {
         guard let handler, !press.isSpent else { return }
         press.isSpent = true
         // The popup of a very quick tap stays long enough to be seen.
-        let linger = time.map { max(0, 0.085 - ($0 - press.began)) } ?? 0
+        let linger = lingers ? max(0, 0.085 - (time - press.began)) : 0
         defer { handler.finish(press, linger: press.options == nil && !press.isSwiping ? linger : 0) }
         guard isCurrent(press) else { return }
         switch press.kind {
@@ -263,12 +273,12 @@ final class KeyPresses {
             guard press.last.y > -layout.rowHeight * 0.8 else { return }
             let straight = hypot(press.last.x - press.start.x, press.last.y - press.start.y)
             // A fast tap that skids over to the next key is still a tap.
-            let skid = straight < layout.unit * 1.7 && time.map { $0 - press.began < 0.11 } == true
+            let skid = straight < layout.unit * 1.7 && time - press.began < 0.11
             if press.isSwiping, !skid {
                 handler.swipe(press.trace, first: text)
             } else {
                 markHeld()
-                handler.type(text, literal: false)
+                handler.type(letter(text, of: press), literal: false)
             }
         default:
             break

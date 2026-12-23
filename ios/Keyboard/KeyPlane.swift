@@ -236,7 +236,7 @@ final class KeyPlaneView: UIView, KeyPressHandler {
         clearTrail()
     }
 
-    func flush() { presses.commitPending() }
+    func flush() { presses.commitPending(time: ProcessInfo.processInfo.systemUptime) }
 
     private func schedule(_ id: Int, after delay: TimeInterval?) {
         holds.removeValue(forKey: id)?.cancel()

@@ -47,10 +47,13 @@ final class SlipTests: XCTestCase {
             XCTAssertEqual(en.correction(for: typed), want, typed)
         }
         XCTAssertNil(sv.correction(for: "i"))
+        for typed in ["goran", "hira", "nogger"] {
+            XCTAssertFalse(Lexicon.neverOffered.contains(sv.correction(for: typed) ?? ""), typed)
+        }
         // Odd little dictionary words never replace what was typed.
         var odd = sv
         odd.isWord = { $0 == "ugg" }
         XCTAssertNotEqual(odd.correction(for: "jgg"), "ugg")
-        for word in ["och", "tangentbord", "helgen", "the", "meeting", "oxå"] { XCTAssertNil(sv.correction(for: word), word) }
+        for word in ["och", "tangentbord", "helgen", "the", "meeting", "oxå", "osv", "mvh", "obs", "slut"] { XCTAssertNil(sv.correction(for: word), word) }
     }
 }

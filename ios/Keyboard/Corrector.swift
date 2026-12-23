@@ -109,8 +109,14 @@ final class Corrector {
         canLearn = fullAccess
         guard fullAccess() else {
             Self.cached = nil
-            apply(([:], [:]), WordPredictions(personal: [:]))
-            Task.detached(priority: .userInitiated) { WordPredictions.warmUp() }
+            // Correcting starts once the word list is read, so the space bar never waits for it.
+            loading = Task { [weak self] in
+                await Task.detached(priority: .userInitiated) { WordPredictions.warmUp() }.value
+                guard let self, !Task.isCancelled else { return }
+                loading = nil
+                apply(([:], [:]), WordPredictions(personal: [:]))
+                ready()
+            }
             return
         }
         let before = Self.cached
@@ -174,8 +180,11 @@ final class Corrector {
             let removedCount = typed.count + punctuation.count
             let after = String(before.dropLast(removedCount)) + corrected + punctuation + separator
             let context = KeyboardContext(document: current.document, before: after, following: current.following)
-            let edit = KeyboardEdit(replacing: typed + punctuation, with: corrected + punctuation + separator)
+            // Return goes in by itself: a chat only sends when it gets exactly that.
+            let alone = separator == "\n"
+            let edit = KeyboardEdit(replacing: typed + punctuation, with: corrected + punctuation + (alone ? "" : separator))
             edit.apply(to: proxy)
+            if alone { proxy.insertText(separator) }
             lastFix = Fix(typed: typed, corrected: corrected, context: context, made: Date(),
                           started: before, deleted: edit.deletes, tail: punctuation + separator)
             return after
@@ -275,6 +284,7 @@ final class Speller: @unchecked Sendable {
     private let checker = UITextChecker()
     private let languages: [String]
     private var cache: [String: Bool] = [:]
+    private var guessed: [String: AutoCorrect.Guesses] = [:]
 
     init() {
         let available = UITextChecker.availableLanguages
@@ -299,12 +309,16 @@ final class Speller: @unchecked Sendable {
 
     func guesses(for word: String, preferred: String?) -> AutoCorrect.Guesses {
         queue.sync {
+            let key = (preferred ?? "") + "|" + word
+            if let known = guessed[key] { return known }
             let range = NSRange(word.startIndex..., in: word)
             var result = AutoCorrect.Guesses()
             for language in languages {
                 let suggestions = checker.guesses(forWordRange: range, in: word, language: language) ?? []
                 result.add(suggestions, preferredLanguage: preferred.map { language.hasPrefix($0) } ?? false)
             }
+            if guessed.count > 200 { guessed.removeAll() }
+            guessed[key] = result
             return result
         }
     }

@@ -60,6 +60,8 @@ final class Typing: ObservableObject {
         if !isPreview, showPredictions != allowed { showPredictions = allowed }
         if field != lastField {
             lastField = field
+            // Caps lock belongs to the field it was turned on in.
+            if !shiftHeld { shift = .off }
             // Number fields open on the numbers; every other field on the letters.
             switch proxy.keyboardType ?? .default {
             case .numberPad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation, .phonePad: page = .numbers
@@ -114,6 +116,7 @@ final class Typing: ObservableObject {
         keys?.stop()
         manualShift = nil
         shiftHeld = false
+        shift = .off
         keyPreview.dismiss(after: 0)
         refresh?.cancel()
         refresh = nil
@@ -194,6 +197,7 @@ final class Typing: ObservableObject {
     func searchEmoji() {
         search = ""
         page = .letters
+        shift = .off
     }
 
     func chooseEmoji(_ emoji: String) {
@@ -239,11 +243,14 @@ final class Typing: ObservableObject {
         // in the original document. Never pass the proxy or the whole field to a worker.
         lookup = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let (words, fix) = await Task.detached(priority: .userInitiated) { () -> ([String], Corrector.Answer?) in
+            let work = Task.detached(priority: .userInitiated) { () -> ([String], Corrector.Answer?) in
+                // Fast typing outruns this; skip words nobody waits for any more.
+                guard !Task.isCancelled else { return ([], nil) }
                 let words = engine.suggestions(before: tail)
-                guard prefix.count >= 1 else { return (words, nil) }
+                guard prefix.count >= 1, !Task.isCancelled else { return (words, nil) }
                 return (words, rules.answer(for: prefix, before: String(tail.dropLast(prefix.count))))
-            }.value
+            }
+            let (words, fix) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard let self, !Task.isCancelled else { return }
             guard panel == nil, let proxy = self.proxy, proxy.documentIdentifier == context.document,
                   corrector.isAllowed(in: proxy), context.matches(KeyboardContext(proxy)) else {
@@ -291,6 +298,7 @@ final class Typing: ObservableObject {
         generatedSpace = insertion.hasSuffix(" ") ? proposal.afterInserting(insertion, choices: []) : nil
         if shift == .once { shift = .off }
         refreshSuggestions()
+        hostChanged()
     }
 
     /// Types the word a stroke over the letters means.
@@ -313,6 +321,7 @@ final class Typing: ObservableObject {
         proposalFix = nil
         proposal = result
         if shift == .once { shift = .off }
+        hostChanged()
     }
 
     // MARK: - Keys
@@ -346,11 +355,18 @@ final class Typing: ObservableObject {
     func space(playSound: Bool = true) {
         if search != nil { type(" ", playSound: playSound); return }
         swipeResult = nil
+        let written = generatedSpace
         generatedSpace = nil
         if playSound { click() }
         defer { updateAutoCapital() }
         guard let proxy else { return }
         let current = KeyboardContext(proxy)
+        // The space after a swiped or chosen word is already there.
+        if let written, (proxy.selectedText ?? "").isEmpty, written.matches(current) {
+            corrector.otherKey()
+            lastSpace = (Date(), current)
+            return
+        }
         let before = current.before
         // Two quick spaces after a word make a full stop, like Apple's keyboard. Only when the
         // cursor is still right after the first space; a moved cursor types a plain space.

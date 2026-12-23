@@ -162,6 +162,53 @@ final class KeyPressTests: XCTestCase {
         XCTAssertFalse(recorder.isUpper)
     }
 
+    func testACapitalStaysACapitalWhenShiftLiftsFirst() {
+        let (presses, recorder) = make()
+        let shift = center(.shift, presses), o = center(.character("o"), presses), k = center(.character("k"), presses)
+        presses.began(1, at: shift, time: 0)
+        presses.began(2, at: o, time: 0.2)
+        presses.ended(2, at: o, time: 0.3)
+        presses.began(3, at: k, time: 0.4)
+        presses.ended(1, at: shift, time: 0.45)
+        presses.ended(3, at: k, time: 0.5)
+        XCTAssertEqual(recorder.text, "OK")
+        // Shift was on already, at the start of a sentence, and turns off when it lifts.
+        presses.began(4, at: o, time: 1)
+        recorder.isUpper = true
+        presses.ended(4, at: o, time: 1.1)
+        recorder.isUpper = true
+        presses.began(5, at: k, time: 2)
+        recorder.isUpper = false
+        presses.ended(5, at: k, time: 2.1)
+        XCTAssertEqual(recorder.text, "OKOK")
+    }
+
+    func testALetterStopsAHeldDelete() {
+        let (presses, recorder) = make()
+        recorder.text = "xxxx"
+        presses.began(1, at: center(.delete, presses), time: 0)
+        XCTAssertNotNil(presses.hold(1))
+        let a = center(.character("a"), presses)
+        presses.began(2, at: a, time: 0.6)
+        XCTAssertNil(presses.hold(1))
+        presses.ended(2, at: a, time: 0.7)
+        presses.ended(1, at: center(.delete, presses), time: 0.8)
+        XCTAssertEqual(recorder.text, "xxa")
+        XCTAssertEqual(recorder.finished, 2)
+    }
+
+    func testASkidIsATapAlsoWhenTheNextFingerLands() {
+        let (presses, recorder) = make()
+        let a = center(.character("a"), presses), n = center(.character("n"), presses)
+        presses.began(1, at: a, time: 0)
+        presses.moved(1, to: CGPoint(x: a.x + presses.layout.unit * 1.2, y: a.y + 3))
+        presses.began(2, at: n, time: 0.08)
+        presses.ended(1, at: a, time: 0.1)
+        presses.ended(2, at: n, time: 0.14)
+        XCTAssertEqual(recorder.text, "an")
+        XCTAssertEqual(recorder.log, [])
+    }
+
     func testSlideFrom123TypesOneSignAndGoesBack() {
         let (presses, recorder) = make()
         presses.began(1, at: center(.page(.numbers), presses), time: 0)
