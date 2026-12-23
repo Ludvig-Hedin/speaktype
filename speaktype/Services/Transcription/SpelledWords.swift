@@ -59,7 +59,7 @@ enum SpelledWords {
         "not", "or", "but", "and", "versus", "vs", "than", "instead", "without",
         "inte", "ej", "eller", "utan", "men", "och", "än", "istället",
     ]
-    private nonisolated static let negations: Set<String> = ["not", "isn't", "isnt", "inte", "ej"]
+    private nonisolated static let negations: Set<String> = ["not", "isn't", "isnt", "wasn't", "wasnt", "aren't", "don't", "inte", "ej"]
     /// Names that are also ordinary words. Other places in the text may mean the ordinary word.
     private nonisolated static let commonWords: Set<String> = [
         "will", "may", "mark", "april", "june", "august", "rose", "grace", "hope", "faith", "joy", "art", "bill",
@@ -83,6 +83,7 @@ enum SpelledWords {
         var range: NSRange
         /// Part of an e-mail address, a link, a number or a hyphenated code. Never a heard word.
         var isPlain: Bool
+        var plainText: String { text.lowercased().replacingOccurrences(of: "’", with: "'") }
     }
 
     private struct Candidate {
@@ -118,7 +119,9 @@ enum SpelledWords {
         var anchorEnd = before.count
         var hasCue = false
         while anchorEnd > 0 {
-            let token = before[anchorEnd - 1].text.lowercased()
+            let token = before[anchorEnd - 1].plainText
+            // "Spelled as P-A-T-I", but not "misspell receive as R-E-C-I-E-V-E".
+            if token == "as", anchorEnd < 2 || !spellingCues.contains(before[anchorEnd - 2].plainText) { break }
             if spellingCues.contains(token) { hasCue = true } else if !fillers.contains(token) { break }
             anchorEnd -= 1
         }
@@ -129,7 +132,7 @@ enum SpelledWords {
             let isAside = hasPause(from: before[anchorEnd - 1].range.upperBound, to: first.range.location, in: source)
                 || !hasPause(from: last.range.upperBound, to: run.location, in: source)
             // "Anna and E-V-A" are two people.
-            if !isAside || before[anchorEnd...].contains(where: { contrasts.contains($0.text.lowercased()) }) {
+            if !isAside || before[anchorEnd...].contains(where: { contrasts.contains($0.plainText) }) {
                 anchorEnd = before.count
             }
         }
@@ -148,8 +151,13 @@ enum SpelledWords {
                                       hasCue: hasCue && end == anchorEnd) {
                     // "It's not Catherine, it's K-A-T-H-R-Y-N."
                     let isNegated = end < before.count && !hasCue && end > count
-                        && negations.contains(before[end - count - 1].text.lowercased())
-                    candidates.append(Candidate(range: union(words), score: score, place: isNegated ? .instead : .before))
+                        && negations.contains(before[end - count - 1].plainText)
+                    // "I like cats. C-A-T-S is the name": the letters start their own sentence.
+                    let startsOwn = end == before.count && startsSentence(run.location, in: source)
+                        && character(at: run.upperBound, in: source) == " "
+                        && character(at: run.upperBound + 1, in: source)?.isLowercase == true
+                    candidates.append(Candidate(
+                        range: union(words), score: score, place: isNegated || startsOwn ? .instead : .before))
                 }
             }
         }
@@ -161,8 +169,14 @@ enum SpelledWords {
                 guard !gap.contains(where: { ".!?…\n".contains($0) }) else { break }
                 let score = similarity(token.text, letters)
                 if token.isPlain, score >= 0.75, isName(token.text) || score >= 0.99 {
-                    let isContrast = before[(index + 1)...].contains { contrasts.contains($0.text.lowercased()) }
-                    candidates.append(Candidate(range: token.range, score: score, place: isContrast ? .instead : .further))
+                    let isContrast = before[(index + 1)...].contains { contrasts.contains($0.plainText) }
+                    // "Change Catherine to K-A-T-H-R-Y-N": without a pause the letters have their own place.
+                    let fillersStart = anchorEnd < before.count && anchorEnd > 0
+                        && hasPause(from: before[anchorEnd - 1].range.upperBound, to: before[anchorEnd].range.location, in: source)
+                    let isAside = fillersStart
+                        || hasPause(from: before[before.count - 1].range.upperBound, to: run.location, in: source)
+                    candidates.append(Candidate(
+                        range: token.range, score: score, place: isContrast || !isAside ? .instead : .further))
                 }
             }
         }
@@ -198,14 +212,14 @@ enum SpelledWords {
         case .before:
             let gap = source.substring(with: between(best.range.upperBound, run.location))
             // A quote right before the letters opens around them. Any other closes around the word.
-            let opensLetters = gap.count > 1 && gap.last.map { "\"“”«".contains($0) } == true
-            let closing = String((opensLetters ? gap.dropLast() : gap[...]).filter { "\"”»".contains($0) })
+            let opensLetters = gap.count > 1 && gap.last.map { "\"“”«'‘".contains($0) } == true
+            let closing = String((opensLetters ? gap.dropLast() : gap[...]).prefix { !$0.isLetter }.filter { "\"”»'’".contains($0) })
             let aside = asideEnd(run: run, heard: stem, letters: letters, after: after, in: source)
             let start = best.range.location
             var replacement = spelled + ending + closing
             var end = aside
             if gap.contains("("), character(at: end, in: source) == ")" { end += 1 }
-            if opensLetters, let quote = character(at: end, in: source), "\"”»".contains(quote) { end += 1 }
+            if opensLetters, let quote = character(at: end, in: source), "\"”»'’".contains(quote) { end += 1 }
             let next = character(at: end, in: source)
             if let mark = gap.first(where: { "?!".contains($0) }) {
                 replacement.append(mark)
@@ -221,7 +235,8 @@ enum SpelledWords {
             return Edit(range: between(start, end), replacement: replacement, score: best.score, correction: correction)
 
         case .instead:
-            return Edit(range: run, replacement: spelled, score: best.score, correction: nil)
+            let capital = startsSentence(run.location, in: source)
+            return Edit(range: run, replacement: capital ? capitalized(spelled) : spelled, score: best.score, correction: nil)
 
         case .further:
             // "Erik Jones, that's E-R-I-K": the little words go with the letters.

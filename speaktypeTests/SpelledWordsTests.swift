@@ -91,6 +91,14 @@ final class SpelledWordsTests: XCTestCase {
         check("Inte Patty, P-A-T-T-Y, utan P-A-T-I.", "Inte Patty utan Pati.")
         check("Is it Patty, P-A-T-T-Y, or P-A-T-I?", "Is it Patty or Pati?")
         check("Patty is spelled P-A-T-I, not P-A-T-T-Y.", "Pati, not Patty.")
+        check("Change Catherine to K-A-T-H-R-Y-N.", "Change Catherine to Kathryn.")
+        check("Byt Karin till C-A-R-I-N.", "Byt Karin till Carin.")
+        check("Vi bytte från Superbase till S-U-P-A-B-A-S-E.", "Vi bytte från Superbase till Supabase.")
+        check("We moved from Clerc to C-L-E-R-K last week.", "We moved from Clerc to Clerk last week.")
+        check("It wasn't Eric, it was E-R-I-K.", "It wasn't Eric, it was Erik.")
+        check("It isn’t Eric, it's E-R-I-K.", "It isn’t Eric, it's Erik.")
+        check("People misspell receive as R-E-C-I-E-V-E.", "People misspell receive as R-E-C-I-E-V-E.")
+        check("I like cats. C-A-T-S is the name.", "I like cats. Cats is the name.")
         check("I met Patty and P-A-T-I.", "I met Patty and Pati.")
     }
 
@@ -104,6 +112,8 @@ final class SpelledWordsTests: XCTestCase {
         check("Say hi to “Patty,” P-A-T-I. Then go.", "Say hi to “Pati”. Then go.")
         check("Say hi to \"Patty\", \"P-A-T-I\". Then go.", "Say hi to \"Pati\". Then go.")
         check("That's what Patty is, P-A-T-I, right.", "That's what Pati is, right.")
+        check("Ask 'Patty,' P-A-T-I, now.", "Ask 'Pati' now.")
+        check("Her name is Patty, spelled as P-A-T-I.", "Her name is Pati.")
         check("Call Jeff, G-E-O-F-F.", "Call Geoff.")
     }
 
