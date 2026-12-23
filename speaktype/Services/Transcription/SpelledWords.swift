@@ -99,14 +99,17 @@ enum SpelledWords {
     private nonisolated static func bestEdit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {
         let whole = edit(for: run, in: text, dictionary: dictionary)
         let letters = (text as NSString).substring(with: run)
-        guard [" I", " i", " å", " a"].contains(where: letters.hasSuffix), !letters.contains(where: { "-‐‑–".contains($0) }),
+        let last = letters.last ?? " ", doubled = letters.lowercased().filter(\.isLetter).suffix(2) == String([last, last]).lowercased()
+        // Only when the sentence goes on, and "a" only after another a: "Karin, c, a, r, i, n, a" is Carina.
+        guard letters.dropLast().last == " ", "Iiå".contains(last) || (last == "a" && doubled),
+              character(at: run.upperBound, in: text as NSString) == " ",
+              character(at: run.upperBound + 1, in: text as NSString)?.isLetter == true,
+              !letters.contains(where: { "-‐‑–".contains($0) }),
               letters.filter(\.isLetter).count >= 4 else { return whole }
         let shorter = letters.dropLast().reversed().drop { !$0.isLetter }.count
         guard let trimmed = edit(for: NSRange(location: run.location, length: shorter), in: text, dictionary: dictionary)
         else { return whole }
-        let lastTwo = letters.lowercased().filter(\.isLetter).suffix(2)
-        let doubled = lastTwo.first == lastTwo.last
-        return trimmed.score > (whole?.score ?? 0) || (doubled && trimmed.score >= (whole?.score ?? 0)) ? trimmed : whole
+        return trimmed.score >= (whole?.score ?? 0) ? trimmed : whole
     }
 
     private nonisolated static func edit(for run: NSRange, in text: String, dictionary: [String]) -> Edit? {

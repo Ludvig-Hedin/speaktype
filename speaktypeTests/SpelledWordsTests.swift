@@ -44,6 +44,11 @@ final class SpelledWordsTests: XCTestCase {
         check("Ring Levi, l e v i.", "Ring Levi.")
         check("Ring Anna, a n n a.", "Ring Anna.")
         check("Call Hanna, h a n n a a bit later.", "Call Hanna a bit later.")
+        check("Ring Karin, c, a, r, i, n, a.", "Ring Carina.")
+        check("Ring Erik, e r i k a, och Anna.", "Ring Erika och Anna.")
+        check("Ring Erik, e r i k a och Anna.", "Ring Erika och Anna.")
+        check("Ring Sarah, s, a, r, a, i morgon.", "Ring Sara, i morgon.")
+        check("Ring Levi, l e v i och Anna.", "Ring Levi och Anna.")
         // Word for word what Whisper wrote for spoken test audio.
         check("Kan du kolla på den här sajten, faro, f, e, r, r, o, w, och göra något liknande.",
               "Kan du kolla på den här sajten, ferrow, och göra något liknande.")
