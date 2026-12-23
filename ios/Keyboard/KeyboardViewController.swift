@@ -86,10 +86,13 @@ final class KeyboardViewController: UIInputViewController {
         typing.hostChanged()
         settle?.cancel()
         settle = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard let self, !Task.isCancelled else { return }
-            matchField()
-            typing.hostChanged()
+            // Usually a moment, but close to a second when the keyboard has just started.
+            for pause in [250, 750] {
+                try? await Task.sleep(for: .milliseconds(pause))
+                guard let self, !Task.isCancelled else { return }
+                matchField()
+                typing.hostChanged()
+            }
             // The first look at the emoji should be as quick as the second.
             await Task.detached(priority: .utility) { EmojiPanel.warmUp() }.value
         }
