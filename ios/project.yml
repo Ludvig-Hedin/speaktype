@@ -22,7 +22,7 @@ targets:
     platform: iOS
     sources:
       - path: App
-        excludes: ["Icon/AppIcon-1024.png"]
+        excludes: [Icon]
       - Shared
       - Core
     info:
@@ -44,15 +44,14 @@ targets:
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIRequiresFullScreen: true
-        CFBundleIcons:
-          CFBundlePrimaryIcon:
-            CFBundleIconFiles: [AppIcon60x60]
-            CFBundleIconName: AppIcon
+        ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
           - CFBundleURLName: com.ludvighedin.hum.ios
             CFBundleURLSchemes: [hum]
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.ludvighedin.hum.ios
         PRODUCT_NAME: Hum
     dependencies:
@@ -83,6 +82,7 @@ targets:
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.ludvighedin.hum.ios.keyboard
 schemes:
   Hum:
