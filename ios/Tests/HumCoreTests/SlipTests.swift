@@ -50,6 +50,7 @@ final class SlipTests: XCTestCase {
         for typed in ["goran", "hira", "nogger"] {
             XCTAssertFalse(Lexicon.neverOffered.contains(sv.correction(for: typed) ?? ""), typed)
         }
+        XCTAssertNil(WordPredictions.preferredLanguage(before: "btw "))
         // Odd little dictionary words never replace what was typed.
         var odd = sv
         odd.isWord = { $0 == "ugg" }

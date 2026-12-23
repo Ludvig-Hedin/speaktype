@@ -21,7 +21,7 @@ protocol KeyPressHandler: AnyObject {
     func show(_ page: KeyLayout.Page)
     /// Emoji, microphone.
     func tap(_ kind: KeyLayout.Kind)
-    func swipe(_ points: [CGPoint], first: String)
+    func swipe(_ points: [CGPoint], first: String, upper: Bool)
     func moveCursor(by offset: Int)
 
     /// The press looks different now: a new key, a popup, a swipe.
@@ -275,7 +275,7 @@ final class KeyPresses {
             // A fast tap that skids over to the next key is still a tap.
             let skid = straight < layout.unit * 1.7 && time - press.began < 0.11
             if press.isSwiping, !skid {
-                handler.swipe(press.trace, first: text)
+                handler.swipe(press.trace, first: text, upper: press.upper)
             } else {
                 markHeld()
                 handler.type(letter(text, of: press), literal: false)

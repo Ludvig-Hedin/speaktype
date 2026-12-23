@@ -171,7 +171,8 @@ final class Corrector {
         }
         let prefix = String(before.dropLast(typed.count + punctuation.count).suffix(96))
         var answer = ready
-        if answer?.typed != typed || answer?.language != WordPredictions.preferredLanguage(before: prefix) {
+        // Never read the word list here: until it is loaded, words stay as typed.
+        if isReady, answer?.typed != typed || answer?.language != WordPredictions.preferredLanguage(before: prefix) {
             answer = rules.answer(for: typed, before: prefix)
         }
         ready = nil

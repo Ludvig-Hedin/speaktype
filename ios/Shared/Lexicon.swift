@@ -26,10 +26,10 @@ enum Lexicon {
     static let neverOffered: Set<String> = ["fuck", "fucking", "fucked", "fucker", "fuckers", "motherfucker",
         "motherfuckers", "motherfucking", "shit", "shitty", "bullshit", "bitch", "bitches", "cunt", "cunts", "dick",
         "dicks", "cock", "cocks", "pussy", "asshole", "assholes", "whore", "whores", "sluts", "nigger",
-        "niggers", "nigga", "niggas", "faggot", "faggots", "fag", "fags", "retard", "retards", "retarded", "rape",
+        "niggers", "nigga", "niggas", "faggot", "faggots", "fag", "fags", "retard", "retards", "retarded", "negro", "negroes", "chink", "chinks", "spic", "spics", "tranny", "rape",
         "raped", "kuk", "kuken", "kukar", "fitta", "fittan", "fittor", "hora", "horan", "horor", "horunge", "knulla",
         "knullar", "knullade", "knullat", "bög", "bögar", "bögjävel", "jävel", "jäveln", "jävlar", "jävla", "neger",
-        "negrer", "negern", "skit", "skiten", "våldta", "våldtagen", "våldtog", "svartskalle", "slampa", "slampor"]
+        "negrer", "negern", "negrerna", "blatte", "blattar", "blatten", "knull", "knullad", "horar", "skit", "skiten", "våldta", "våldtagen", "våldtog", "svartskalle", "slampa", "slampor"]
 
     private static func load(_ language: String) -> [Substring] {
         let name = "words-" + language
@@ -80,7 +80,7 @@ enum Lexicon {
             hälsningar vän er japp drar välkomna mail halva sekunder svensk två tre fyra fem gilla gillar
             alltså menar tycker frågar ringde lägga sett jul jagar bildar barn duktig rolig vädret
             hans hennes deras vår våra minns mitt mina dina ditt självklart väljer välja pengar jobbat noga
-            mvh osv obs dvs iaf resp
+            mvh osv obs dvs iaf resp asap btw fyi tbh idk omg
             """, "sv")
         add("""
             the i you to and a is it that for in are of have on can we this was with be do my your at so will

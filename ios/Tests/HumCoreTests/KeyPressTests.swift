@@ -33,7 +33,7 @@ private final class Recorder: KeyPressHandler {
         log.append("\(page)")
     }
     func tap(_ kind: KeyLayout.Kind) { log.append("\(kind)") }
-    func swipe(_ points: [CGPoint], first: String) { log.append("swipe \(first)") }
+    func swipe(_ points: [CGPoint], first: String, upper: Bool) { log.append("swipe \(first)") }
     func moveCursor(by offset: Int) { log.append("move \(offset)") }
     func update(_ press: KeyPresses.Press) {}
     func finish(_ press: KeyPresses.Press, linger: TimeInterval) { finished += 1 }

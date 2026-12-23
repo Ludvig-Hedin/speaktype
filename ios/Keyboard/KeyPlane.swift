@@ -271,7 +271,7 @@ final class KeyPlaneView: UIView, KeyPressHandler {
     func shiftDown() { typing.shiftDown(); sync() }
     func shiftUp(used: Bool) { typing.shiftUp(used: used); sync() }
     func show(_ page: KeyLayout.Page) { typing.show(page, playSound: false); sync() }
-    func swipe(_ points: [CGPoint], first: String) { typing.finishSwipe(points, first: first); sync() }
+    func swipe(_ points: [CGPoint], first: String, upper: Bool) { typing.finishSwipe(points, first: first, upper: upper); sync() }
     func moveCursor(by offset: Int) { typing.moveCursor(by: offset) }
 
     func tap(_ kind: KeyLayout.Kind) {

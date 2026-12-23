@@ -302,7 +302,9 @@ final class Typing: ObservableObject {
     }
 
     /// Types the word a stroke over the letters means.
-    func finishSwipe(_ points: [CGPoint], first: String) {
+    func finishSwipe(_ points: [CGPoint], first: String, upper: Bool) {
+        // A capital if shift was on when the stroke began, also when it was let go since.
+        if upper, shift == .off { shift = .once }
         guard search == nil, let proxy, corrector.isAllowed(in: proxy) else { type(first, playSound: false); return }
         let context = KeyboardContext(proxy)
         guard PredictionInput.prefix(in: context.before) != nil else { type(first, playSound: false); return }
@@ -330,6 +332,7 @@ final class Typing: ObservableObject {
         if playSound { click() }
         if let query = search {
             if query.count < 48 { search?.append(key) }
+            if shift == .once, !shiftHeld { shift = .off }
             return
         }
         if let space = generatedSpace, let proxy, (proxy.selectedText ?? "").isEmpty,
@@ -365,6 +368,7 @@ final class Typing: ObservableObject {
         if let written, (proxy.selectedText ?? "").isEmpty, written.matches(current) {
             corrector.otherKey()
             lastSpace = (Date(), current)
+            if page != .letters { page = .letters }
             return
         }
         let before = current.before
