@@ -23,6 +23,10 @@ summarised at the end so the owner can see where this goes.
 - 2026-12-09: Buy an own Hum domain (agents propose free names, owner pays).
 - 2026-12-09: Site copy in section 8 approved, plus a sync mention ("Or sync with your other devices" or similar). Final FAQ line: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key, and keeps your settings and dictionary in sync on all your Macs."
 - 2026-12-09: Version one includes all three: Hum Cloud on Mac, sync between Macs (section 11) in the same release, and a parallel one-day iPhone keyboard feasibility test on a real device.
+- 2026-12-13: **Sync is free.** Accounts and sync between devices are free for everyone; only Hum Cloud is paid. One Hum account shared by Mac and iPhone, like Wispr Flow, and using Hum with no account (local only) stays possible. Backend `syncEnabled` is now true for every account (PR #8), the Mac shows sync to every signed-in account (PR #9). The approved FAQ line above still says Pro "keeps your settings and dictionary in sync"; it needs new wording before the site ships (draft: "Hum Pro is $8 a month. It adds Hum Cloud, so you don't need a key. Sync between your devices is free with a Hum account.").
+- 2026-12-13: **Hum for iPhone is a full app**, same look as the Mac app with Apple's own glass tab bar. Version one has all four parts: dictation and history (plus the keyboard), meetings (put the phone on the table and record), transcribe audio files, and settings with local or cloud models. Synced with the Mac through the Hum account. Plan: `docs/plans/open/P1-2026-12-13-hum-iphone-app.md` (PR #7).
+- 2026-12-13: **Phone calls** come in through Apple's own call recording: the user shares the recording into Hum. No own call recorder.
+- 2026-12-13: **Google Calendar** comes in through the Mac's Calendar (System Settings, Internet Accounts). Hum already reads every calendar on the Mac and knows Google Meet links; no Google sign-in in Hum.
 
 ## 1. Summary
 
@@ -139,24 +143,36 @@ $20 of OpenRouter credit with auto top-up and a monthly ceiling.
 Base URL: the Convex HTTP actions site URL (`https://<deployment>.convex.site`).
 DEBUG and test builds use the dev deployment only (compile-time constant);
 Release uses prod. Every call except `redeem` sends
-`Authorization: Bearer <deviceToken>`. Errors are JSON `{ "error": "<code>", "message": "<plain English>" }`.
+`Authorization: Bearer <deviceToken>`. Wire timestamps are Unix milliseconds. Errors are JSON `{ "error": "<code>", "message": "<plain English>" }`.
 
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash }` | `{ token, expiresAt }` (200) or `invalid_code` (400) |
+| `POST /v1/devices/redeem` | `{ code, verifier, deviceName, macHash, platform? }` | `{ token, expiresAt }` (200) or `invalid_code` (400). `platform` defaults to `macos`; `ios` accepts a per-install hash and never grants a Mac trial. |
 | `POST /v1/devices/signout` | none | 204; token revoked |
-| `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`; may return `rotatedToken` to replace the stored token |
-| `POST /v1/transcribe` | exactly what `RemoteTranscriptionClient` sends to OpenRouter today, minus the API key | the OpenRouter response body unchanged; `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `401 invalid_token` |
-| `POST /v1/polish` | exactly what `CleanupProvider` sends to OpenRouter today | OpenRouter response unchanged; same error codes |
-| `POST /v1/checkout` | `{ interval: "month" \| "year" }` | `{ url }` (Polar checkout) |
-| `POST /v1/portal` | none | `{ url }` (Polar customer portal) |
-| `GET /v1/sync` | none | `{ settings: { <key>: { value, updatedAt } }, dictionary: { <word>: { deleted, updatedAt } }, historyEnabled }` |
-| `PUT /v1/sync` | same shape, only changed entries | merged result, same shape; per-entry newest `updatedAt` wins |
-| `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204 |
+| `GET /v1/me` | none | `{ email, signInMethod, plan: "free" \| "trial" \| "pro" \| "grace", interval: "month" \| "year" \| null, periodEnd, trialEndsAt, usage: { usedSeconds, limitSeconds, resetsAt }, notice: null \| "quota_reached" \| "trial_over" \| "payment_failed" \| "pro_ended", syncEnabled }`. If it includes `rotatedToken`, save the new token. The previous token stays valid until the new token is used or 24 hours pass. |
+| `POST /v1/transcribe` | The existing OpenRouter transcription request without the API key | OpenRouter success response body. Can return `402 quota_reached`, `402 trial_over`, `403 no_entitlement`, `429 busy` or `503 trial_paused`. |
+| `POST /v1/polish` | The existing OpenRouter polish request | OpenRouter success response body. Same errors as transcription. |
+| `POST /v1/checkout` | `{ interval: "month" \| "year" }` | `{ url }` (Polar checkout). An unexpired open checkout is reused for the same account and interval. Returns `409 conflict` when a subscription is active or a new checkout is already being created. |
+| `POST /v1/portal` | none | `{ url }` (Polar customer portal) or `404 no_subscription`. |
+| `GET /v1/sync` | none | `{ settings: { <key>: { value, updatedAt } }, dictionary: { <word>: { deleted, updatedAt } }, historyEnabled, historyEnabledUpdatedAt }` |
+| `PUT /v1/sync` | Changed entries. Include `historyEnabledUpdatedAt` when the user changes `historyEnabled`. The server timestamps a boolean-only change from older clients. | Merged result in the GET shape. The newest timestamp for each entry or history preference wins. Disabling history wins ties. |
+| `GET /v1/sync/history?cursor=<cursor>` | none | `{ items: [{ clientId, text, createdAt, appName, wordCount }], cursor }`. Omit the cursor for the first page. A null cursor marks the final page. |
+| `POST /v1/sync/history` / `DELETE /v1/sync/history` | `{ items: [{ clientId, text, createdAt, appName, wordCount }] }` / none | 204. Uploads require opt-in and return `403 history_disabled` when history sync is off. |
+| `GET /v1/sync/meetings?cursor=<cursor>` | none | `{ items: [MeetingNote], cursor }`. Includes tombstones. Omit the cursor for the first page. Null means the final page. Off returns an empty page. |
+| `PUT /v1/sync/meetings` | `{ items: [MeetingNote] }` | 204. Newest `updatedAt` wins per UUID. Deletion wins ties. Off returns `403 history_disabled`. Bad input returns `400 invalid_request`. |
+| `DELETE /v1/sync/meetings` | none | 204. Clears synced meetings and turns off the shared history opt-in. Deleting synced dictation history clears both kinds of synced text. Turning the opt-in off by itself retains both. |
+| Shared errors | | `400 invalid_request` for invalid input, `401 invalid_token` for invalid credentials, `403 no_entitlement` for a paid-only operation, `413 too_large` for oversized requests, `502 upstream` after a service failure, and `503 offline` when the service is unconfigured or unavailable. |
 
-Sign-in page: `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>`,
-which ends at `speaktype://connected?code=<code>&state=<nonce>`, or
-`speaktype://connected?error=cancelled&state=<nonce>`.
+The sign-in page is `https://<domain>/account/connect?state=<nonce>&challenge=<S256>&device=<name>&scheme=<scheme>`.
+The optional `scheme` is exactly `hum` or `speaktype`. Any other value defaults to `speaktype`.
+After sign-in, the user confirms the displayed device before the page requests a link code.
+It returns to `<scheme>://connected?code=<code>&state=<nonce>` on confirmation or
+`<scheme>://connected?error=cancelled&state=<nonce>` on cancellation.
+
+`MeetingNote = { clientId: UUID string, title: string|null, transcript: string, summary: string|null, notes: string|null, createdAt: Unix ms, durationSeconds: number, folder: string|null, updatedAt: Unix ms, deleted: boolean }`.
+Use at most 50 items and 5 MB of JSON per PUT. Each item must fit within 750,000 JSON bytes.
+The transcript limit is 400,000 UTF-16 code units, summary and notes 100,000 each, title 200, and folder 60.
+UUIDs are compared case-insensitively and returned lowercase. Tombstones have blank text and null optional text fields.
 
 Synced settings allowlist (keys): `hotkey`, `spokenLanguage`, `polishEnabled`,
 `polishStyle`, `removeFillerWords`. Never keys, consent, microphone, model
@@ -193,7 +209,7 @@ choices or downloads.
 
 ## 11. Later plans, in brief
 
-**Sync (phase 2, a few days of agent work).** Pro only. An allowlist of settings
+**Sync (phase 2, a few days of agent work).** Free for every account since 2026-12-13 (was Pro only). An allowlist of settings
 (hotkey, language, polish style, filler-word removal, personal dictionary),
 each field stored with its own timestamp so the newest change to that field
 wins and unrelated edits on two Macs never overwrite each other. First sync
